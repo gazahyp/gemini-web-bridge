@@ -188,8 +188,9 @@ function toast(msg) {
   toast._t = setTimeout(() => t.classList.remove("show"), 2600);
 }
 
-async function api(path, body) {
+async function api(path, body, signal = null) {
   const opt = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
+  if (signal) opt.signal = signal;
   const r = await fetch(BRIDGE + path, opt);
   return r.json();
 }
@@ -386,9 +387,10 @@ function renderBootSplash(s) {
   syncSpinners(splash);
 
   const elapsed = Date.now() - splashStart;
+  const minWait = $("#bootSplash")?.classList.contains("fast") ? 760 : 2500;
   const readyToHide =
     elapsed >= 9000 ||
-    (elapsed >= 2500 && (s === null || s?.browser_sleeping || hasAnyEmail || (s && !warmingUp)));
+    (elapsed >= minWait && (s === null || s?.browser_sleeping || hasAnyEmail || (s && !warmingUp)));
 
   clearTimeout(splashTimer);
   if (readyToHide) {
@@ -396,34 +398,37 @@ function renderBootSplash(s) {
     splash.classList.add("out");
     revealCards();
     requestAnimationFrame(() => { syncModeThumb(true); syncAcctLockRing(true); });
-    setTimeout(() => syncAcctLockRing(true), 560);
+    setTimeout(() => { splash.classList.remove("fast"); syncAcctLockRing(true); }, 520);
   } else {
-    const wait = Math.max(220, 2550 - elapsed);
+    const wait = Math.max(140, (minWait + 40) - elapsed);
     splashTimer = setTimeout(() => renderBootSplash(state), wait);
   }
 }
 
-function playBootSplash(force = false) {
+function playBootSplash(force = false, fast = false) {
   const splash = $("#bootSplash");
   if (!splash) return;
   if (!force && splashDone) return;
   if (force) lastBootAcctsKey = "";
   splashDone = false;
   splashStart = Date.now();
-  splash.classList.remove("out", "play");
+  splash.classList.remove("out", "play", "fast");
+  if (fast) splash.classList.add("fast");
   void splash.offsetWidth;
   splash.classList.add("play");
   renderBootSplash(state);
 }
 
-window.__gwbPlayOpen = (withSplash = false) => {
+window.__gwbPlayOpen = (withSplash = false, fastSplash = false, skipBodyFade = false) => {
   closingAnim = false;
-  document.body.classList.remove("app-closing", "app-opening");
-  void document.body.offsetWidth;
-  document.body.classList.add("app-opening");
-  clearTimeout(openAnimTimer);
-  openAnimTimer = setTimeout(() => document.body.classList.remove("app-opening"), 280);
-  if (withSplash || !splashDone) playBootSplash(withSplash);
+  document.body.classList.remove("app-closing", "app-opening", "app-reloading");
+  if (!skipBodyFade) {
+    void document.body.offsetWidth;
+    document.body.classList.add("app-opening");
+    clearTimeout(openAnimTimer);
+    openAnimTimer = setTimeout(() => document.body.classList.remove("app-opening"), 340);
+  }
+  if (withSplash || !splashDone) playBootSplash(withSplash, fastSplash);
 };
 
 function closeWithAnim(notifyNative = true) {
@@ -1335,6 +1340,8 @@ function paintStatic() {
   $("#loginBtn").innerHTML = icon("user") + "Login Akun";
   const hs = $("#hermesSend");
   if (hs) hs.innerHTML = icon("send") + "Kirim";
+  const hst = $("#hermesStopBtn");
+  if (hst) hst.innerHTML = icon("square") + "Hentikan";
   const hm = $("#hermesMic");
   if (hm) hm.innerHTML = icon("mic");
   const hc = $("#hermesCopy");
@@ -1567,11 +1574,12 @@ document.addEventListener("click", async (ev) => {
     try {
       const [r] = await Promise.all([
         fetch(BRIDGE + "/health", { cache: "no-store" }),
-        new Promise((res) => setTimeout(res, 220)),
+        new Promise((res) => setTimeout(res, 180)),
       ]);
       if (r.ok) {
+        try { sessionStorage.setItem("gwb_soft_reload", "1"); } catch (_) {}
         document.body.classList.add("app-reloading");
-        setTimeout(() => location.reload(), 230);
+        setTimeout(() => location.reload(), 275);
         return;
       }
     } catch (_) {}
@@ -1837,7 +1845,8 @@ document.addEventListener("click", async (ev) => {
     if (qEl) qEl.placeholder = hermesMode === "direct" ? "Kirim langsung ke Hermes…" : "Tanya Gemini (bisa ke Hermes)…";
     return;
   }
-  if (b.id === "hermesSend") return sendAskHermes();
+  if (b.id === "hermesSend") return hermesBusy ? stopAskHermes() : sendAskHermes();
+  if (b.id === "hermesStopBtn") return stopAskHermes();
   if (b.id === "hermesMic" || b.id === "hermesRecSend") return toggleVoiceRecord();
   if (b.id === "hermesRecCancel") return cancelVoiceRecord();
   if (b.id === "hermesCopy") {
@@ -1851,18 +1860,7 @@ document.addEventListener("click", async (ev) => {
     }
     return;
   }
-  if (b.id === "hermesClear") {
-    hermesSessionId = "";
-    clarifyState = null;
-    hidePanelSmooth($("#clarifyBox"));
-    hidePanelSmooth($("#hermesAnsBox"), () => {
-      hermesFullAnswer = "";
-      if ($("#hermesAnsText")) $("#hermesAnsText").textContent = "";
-      if ($("#hermesAnsMedia")) { $("#hermesAnsMedia").innerHTML = ""; $("#hermesAnsMedia").hidden = true; }
-    });
-    toast("Sesi Hermes ditutup");
-    return;
-  }
+  if (b.id === "hermesClear" || b.id === "hermesEndSess") return endAskSession();
   if (b.dataset.openMedia) {
     api("/ext/action", { action: "open_path", path: b.dataset.openMedia }).catch(() => {});
     return;
@@ -1897,40 +1895,192 @@ document.addEventListener("click", async (ev) => {
 
 let hermesMode = "gemini";
 let hermesSessionId = "";
+let hermesConvoMsgs = [];
 let hermesBusy = false;
 let hermesFullAnswer = "";
 let hermesTypeTimer = null;
+let hermesAbort = null;
+let hermesReqId = "";
+let hermesCancelled = false;
 let clarifyState = null;
 let recState = null;
 
-function setRecUi(active, sec = 0) {
+function syncAskActionBtns() {
+  const btn = $("#hermesSend"), stopBtn = $("#hermesStopBtn"), endBtn = $("#hermesEndSess");
+  const hasSess = !!(hermesSessionId || hermesConvoMsgs.length);
+  if (btn) {
+    btn.disabled = false;
+    btn.classList.toggle("is-stop", hermesBusy);
+    btn.innerHTML = hermesBusy ? (icon("square") + "Hentikan") : (icon("send") + "Kirim");
+    btn.dataset.tip = hermesBusy ? "Hentikan proses percakapan" : "Kirim (Ctrl+Enter)";
+  }
+  if (stopBtn) stopBtn.hidden = !hermesBusy;
+  if (endBtn) endBtn.hidden = hermesBusy || !hasSess;
+}
+
+function stopAskHermes() {
+  if (!hermesBusy) return;
+  hermesCancelled = true;
+  clearTimeout(hermesTypeTimer);
+  const reqId = hermesReqId;
+  try { hermesAbort?.abort(); } catch (_) {}
+  api("/ext/action", { action: "stop_ask_hermes", req_id: reqId }).catch(() => {});
+  const box = $("#hermesAnsBox"), meta = $("#hermesAnsMeta"), body = $("#hermesAnsText");
+  if (box) {
+    box.classList.remove("is-loading", "is-arriving");
+    box.classList.add("is-err");
+  }
+  if (meta) meta.textContent = "Percakapan dihentikan";
+  if (body && body.querySelector(".ask-think-skel")) body.textContent = "Proses dihentikan oleh pengguna.";
+  toast("Percakapan dihentikan");
+}
+
+function endAskSession() {
+  if (hermesBusy) {
+    hermesCancelled = true;
+    const reqId = hermesReqId;
+    try { hermesAbort?.abort(); } catch (_) {}
+    api("/ext/action", { action: "stop_ask_hermes", req_id: reqId }).catch(() => {});
+    hermesBusy = false;
+  }
+  clearTimeout(hermesTypeTimer);
+  hermesSessionId = "";
+  hermesConvoMsgs = [];
+  clarifyState = null;
+  if ($("#hermesQ")) $("#hermesQ").disabled = false;
+  syncAskActionBtns();
+  hidePanelSmooth($("#clarifyBox"));
+  hidePanelSmooth($("#hermesAnsBox"), () => {
+    hermesFullAnswer = "";
+    if ($("#hermesAnsText")) $("#hermesAnsText").textContent = "";
+    if ($("#hermesAnsMedia")) { $("#hermesAnsMedia").innerHTML = ""; $("#hermesAnsMedia").hidden = true; }
+  });
+  toast("Sesi percakapan dihentikan & direset");
+}
+
+function setRecUi(active, sec = 0, voiceDetected = false) {
   const mic = $("#hermesMic"), bar = $("#hermesRecBar"), secEl = $("#hermesRecSec");
+  const stEl = $("#hermesRecStatus"), badgeEl = $("#hermesRecBadge");
   if (mic) {
     mic.classList.toggle("rec", active);
+    mic.classList.toggle("is-voice", active && voiceDetected);
     mic.innerHTML = icon(active ? "square" : "mic");
     mic.dataset.tip = active ? "Selesai rekam & kirim voice note" : "Rekam voice note suara";
   }
-  if (bar) bar.hidden = !active;
+  if (bar) {
+    bar.hidden = !active;
+    bar.classList.toggle("is-voice", active && voiceDetected);
+  }
+  if (stEl) stEl.textContent = voiceDetected ? "Suara terdeteksi" : "Menunggu suara…";
+  if (badgeEl) badgeEl.textContent = voiceDetected ? "Suara aktif" : "Senyap";
   if (secEl) {
     const m = Math.floor(sec / 60), s = String(sec % 60).padStart(2, "0");
     secEl.textContent = `${m}:${s}`;
   }
+  if (!active) {
+    $("#hermesRecWave")?.querySelectorAll("span").forEach((sp) => { sp.style.transform = "scaleY(0.24)"; });
+  }
+}
+
+function stopRecMeter(st) {
+  if (!st) return;
+  if (st.raf) cancelAnimationFrame(st.raf);
+  st.raf = 0;
+  try { st.audioCtx?.close(); } catch (_) {}
+  st.audioCtx = null;
 }
 
 function cancelVoiceRecord() {
   if (!recState) return;
   recState.cancelled = true;
   clearInterval(recState.timer);
+  stopRecMeter(recState);
   try { if (recState.mr.state !== "inactive") recState.mr.stop(); } catch (_) {}
   try { recState.stream.getTracks().forEach((t) => t.stop()); } catch (_) {}
   recState = null;
   setRecUi(false);
 }
 
+function encodeWavBase64(audioBuf, targetRate = 16000) {
+  const srcRate = audioBuf.sampleRate || 48000;
+  const chCount = Math.max(1, audioBuf.numberOfChannels || 1);
+  const srcLen = audioBuf.length;
+  const mono = new Float32Array(srcLen);
+  for (let c = 0; c < chCount; c++) {
+    const data = audioBuf.getChannelData(c);
+    for (let i = 0; i < srcLen; i++) mono[i] += data[i] / chCount;
+  }
+  const rate = srcRate > targetRate ? targetRate : srcRate;
+  const ratio = srcRate / rate;
+  const outLen = Math.max(1, Math.floor(srcLen / ratio));
+  const buf = new ArrayBuffer(44 + outLen * 2);
+  const view = new DataView(buf);
+  const wStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+  wStr(0, "RIFF");
+  view.setUint32(4, 36 + outLen * 2, true);
+  wStr(8, "WAVE");
+  wStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  wStr(36, "data");
+  view.setUint32(40, outLen * 2, true);
+  let pos = 44;
+  for (let i = 0; i < outLen; i++) {
+    const idx = Math.min(srcLen - 1, Math.floor(i * ratio));
+    const s = Math.max(-1, Math.min(1, mono[idx]));
+    view.setInt16(pos, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    pos += 2;
+  }
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return `data:audio/wav;base64,${btoa(bin)}`;
+}
+
+async function blobToVoiceAttach(blob, mimeHint = "") {
+  const ts = Date.now();
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (Ctx) {
+      const ctx = new Ctx();
+      try {
+        const ab = await blob.arrayBuffer();
+        const decoded = await ctx.decodeAudioData(ab);
+        const wavUrl = encodeWavBase64(decoded);
+        return { audio_data: wavUrl, audio_name: `voice_${ts}.wav` };
+      } finally {
+        try { await ctx.close(); } catch (_) {}
+      }
+    }
+  } catch (_) {}
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const dataUrl = String(reader.result || "");
+      if (dataUrl.startsWith("data:")) {
+        const ext = (mimeHint || blob.type || "").includes("ogg") ? "ogg" : "webm";
+        resolve({ audio_data: dataUrl, audio_name: `voice_${ts}.${ext}` });
+      } else {
+        resolve(null);
+      }
+    };
+    reader.readAsDataURL(blob);
+  });
+}
+
 async function toggleVoiceRecord() {
   if (hermesBusy) return;
   if (recState) {
     clearInterval(recState.timer);
+    stopRecMeter(recState);
     try { recState.mr.stop(); } catch (_) { cancelVoiceRecord(); }
     return;
   }
@@ -1945,33 +2095,74 @@ async function toggleVoiceRecord() {
       : (MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "");
     const mr = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
     const chunks = [];
-    const st = { mr, stream, chunks, sec: 0, cancelled: false, timer: null };
+    const st = { mr, stream, chunks, sec: 0, cancelled: false, timer: null, audioCtx: null, raf: 0, lastVoiceAt: 0, isVoice: false };
     recState = st;
+
+    // Live audio level & voice detection meter
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (Ctx) {
+        const audioCtx = new Ctx();
+        const src = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.65;
+        src.connect(analyser);
+        st.audioCtx = audioCtx;
+        const bins = new Uint8Array(analyser.frequencyBinCount);
+        const spans = [...document.querySelectorAll("#hermesRecWave span")];
+        const bandRanges = [[2, 5], [5, 10], [10, 17], [17, 26], [26, 38]];
+        const tickMeter = () => {
+          if (!recState || recState !== st || st.cancelled) return;
+          analyser.getByteFrequencyData(bins);
+          let peak = 0, sum = 0, cnt = 0;
+          for (let i = 2; i < 42 && i < bins.length; i++) {
+            const v = bins[i];
+            if (v > peak) peak = v;
+            sum += v;
+            cnt++;
+          }
+          const avg = cnt ? sum / cnt : 0;
+          const detectedNow = peak > 24 || avg > 12;
+          if (detectedNow) st.lastVoiceAt = Date.now();
+          const voiceOn = detectedNow || (Date.now() - st.lastVoiceAt < 380);
+          if (voiceOn !== st.isVoice) {
+            st.isVoice = voiceOn;
+            setRecUi(true, st.sec, voiceOn);
+          }
+          spans.forEach((sp, idx) => {
+            const [lo, hi] = bandRanges[idx % bandRanges.length];
+            let bSum = 0;
+            for (let k = lo; k < hi && k < bins.length; k++) bSum += bins[k];
+            const bAvg = bSum / Math.max(1, hi - lo);
+            const lvl = Math.min(1.28, Math.max(0.22, 0.22 + (bAvg / 135) * 1.1));
+            sp.style.transform = `scaleY(${lvl.toFixed(2)})`;
+          });
+          st.raf = requestAnimationFrame(tickMeter);
+        };
+        st.raf = requestAnimationFrame(tickMeter);
+      }
+    } catch (_) {}
+
     mr.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
-    mr.onstop = () => {
+    mr.onstop = async () => {
       clearInterval(st.timer);
+      stopRecMeter(st);
       try { stream.getTracks().forEach((t) => t.stop()); } catch (_) {}
       const wasCancelled = st.cancelled;
       recState = null;
       setRecUi(false);
       if (wasCancelled || !chunks.length) return;
       const blob = new Blob(chunks, { type: mr.mimeType || "audio/webm" });
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const dataUrl = String(reader.result || "");
-        if (dataUrl.startsWith("data:")) {
-          const ext = (mr.mimeType || "").includes("ogg") ? "ogg" : "webm";
-          sendAskHermes(null, { audio_data: dataUrl, audio_name: `voice_${Date.now()}.${ext}` });
-        }
-      };
-      reader.readAsDataURL(blob);
+      const attach = await blobToVoiceAttach(blob, mr.mimeType || "");
+      if (attach) sendAskHermes(null, attach);
     };
     mr.start(200);
-    setRecUi(true, 0);
+    setRecUi(true, 0, false);
     st.timer = setInterval(() => {
       if (!recState) return;
       recState.sec++;
-      setRecUi(true, recState.sec);
+      setRecUi(true, recState.sec, recState.isVoice);
       if (recState.sec >= 90) toggleVoiceRecord();
     }, 1000);
   } catch (e) {
@@ -2243,11 +2434,14 @@ async function sendAskHermes(contMessages = null, voiceAttach = null) {
   const hasAudio = !!(voiceAttach && voiceAttach.audio_data);
   const q = isCont ? "" : (qEl?.value || "").trim();
   if (!isCont && !q && !hasAudio) { toast("Tulis pertanyaan atau rekam suara dulu"); qEl?.focus(); return; }
-  const btn = $("#hermesSend"), box = $("#hermesAnsBox"), meta = $("#hermesAnsMeta"), body = $("#hermesAnsText"), mediaEl = $("#hermesAnsMedia");
+  const box = $("#hermesAnsBox"), meta = $("#hermesAnsMeta"), body = $("#hermesAnsText"), mediaEl = $("#hermesAnsMedia");
   clearTimeout(hermesTypeTimer);
   hermesBusy = true;
+  hermesCancelled = false;
+  hermesReqId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  hermesAbort = new AbortController();
   if (!isCont) { clarifyState = null; hidePanelSmooth($("#clarifyBox")); }
-  if (btn) { btn.disabled = true; btn.innerHTML = icon("loader", "spin") + "Kirim"; }
+  syncAskActionBtns();
   if (qEl) qEl.disabled = true;
   showPanelSmooth(box);
   if (box) {
@@ -2263,16 +2457,36 @@ async function sendAskHermes(contMessages = null, voiceAttach = null) {
   }
   syncSpinners($("#askHermesCard"));
   try {
+    let followMsgs = null;
+    if (!isCont && viaGem && hermesConvoMsgs.length) {
+      let uContent = q;
+      if (hasAudio) {
+        uContent = [
+          { type: "text", text: q || "Dengarkan voice note audio terlampir ini lalu tanggapi dengan jelas." },
+          { type: "audio", filename: voiceAttach.audio_name, file_data: voiceAttach.audio_data },
+        ];
+      }
+      followMsgs = [...hermesConvoMsgs, { role: "user", content: uContent }];
+    }
     const payload = isCont
-      ? { action: "ask_hermes", via_gemini: true, messages: contMessages }
-      : {
-          action: "ask_hermes",
-          question: q,
-          via_gemini: viaGem,
-          session_id: viaGem ? "" : hermesSessionId,
-          ...(hasAudio ? { audio_data: voiceAttach.audio_data, audio_name: voiceAttach.audio_name } : {}),
-        };
-    const r = await api("/ext/action", payload);
+      ? { action: "ask_hermes", via_gemini: true, req_id: hermesReqId, messages: contMessages }
+      : followMsgs
+        ? { action: "ask_hermes", via_gemini: true, req_id: hermesReqId, messages: followMsgs }
+        : {
+            action: "ask_hermes",
+            question: q,
+            via_gemini: viaGem,
+            req_id: hermesReqId,
+            session_id: viaGem ? "" : hermesSessionId,
+            ...(hasAudio ? { audio_data: voiceAttach.audio_data, audio_name: voiceAttach.audio_name } : {}),
+          };
+    const r = await api("/ext/action", payload, hermesAbort.signal);
+    if (hermesCancelled || r?.cancelled) {
+      if (box) { box.classList.remove("is-loading", "is-arriving"); box.classList.add("is-err"); }
+      if (meta) meta.textContent = "Percakapan dihentikan";
+      if (body && body.querySelector(".ask-think-skel")) body.textContent = "Proses dihentikan oleh pengguna.";
+      return;
+    }
     if (box) box.classList.remove("is-loading");
     if (!r || !r.ok) {
       if (box) box.classList.add("is-err", "is-arriving");
@@ -2280,12 +2494,14 @@ async function sendAskHermes(contMessages = null, voiceAttach = null) {
       if (body) body.textContent = r?.error || "Tidak ada respons";
     } else if (r.clarify && Array.isArray(r.clarify.questions) && r.clarify.questions.length) {
       if (qEl && !isCont) qEl.value = "";
+      if (Array.isArray(r.messages)) hermesConvoMsgs = r.messages;
       openClarify(r);
       refresh();
     } else {
+      if (viaGem && Array.isArray(r.messages)) hermesConvoMsgs = r.messages;
       if (!viaGem && r.session_id) hermesSessionId = r.session_id;
       const secs = r.ms ? ` (${(r.ms / 1000).toFixed(1).replace(".", ",")}d)` : "";
-      const sess = (!viaGem && hermesSessionId) ? " · sesi aktif" : "";
+      const sess = ((!viaGem && hermesSessionId) || (viaGem && hermesConvoMsgs.length)) ? " · sesi aktif" : "";
       if (meta) meta.textContent = (viaGem ? "Gemini → Hermes" : "Hermes") + secs + sess;
       if (box) {
         box.classList.remove("is-arriving");
@@ -2298,15 +2514,22 @@ async function sendAskHermes(contMessages = null, voiceAttach = null) {
       refresh();
     }
   } catch (e) {
-    if (box) {
-      box.classList.remove("is-loading");
-      box.classList.add("is-err", "is-arriving");
+    if (hermesCancelled || e?.name === "AbortError") {
+      if (box) { box.classList.remove("is-loading", "is-arriving"); box.classList.add("is-err"); }
+      if (meta) meta.textContent = "Percakapan dihentikan";
+      if (body && body.querySelector(".ask-think-skel")) body.textContent = "Proses dihentikan oleh pengguna.";
+    } else {
+      if (box) {
+        box.classList.remove("is-loading");
+        box.classList.add("is-err", "is-arriving");
+      }
+      if (meta) meta.textContent = "Gagal menghubungi server";
+      if (body) body.textContent = String(e || "error");
     }
-    if (meta) meta.textContent = "Gagal menghubungi server";
-    if (body) body.textContent = String(e || "error");
   } finally {
     hermesBusy = false;
-    if (btn) { btn.disabled = false; btn.innerHTML = icon("send") + "Kirim"; }
+    hermesAbort = null;
+    syncAskActionBtns();
     if (qEl) qEl.disabled = false;
   }
 }
@@ -2523,7 +2746,12 @@ initSelects();
 initTooltips();
 initSmoothScroll();
 window.addEventListener("resize", () => { syncModeThumb(true); syncAcctLockRing(true); });
-window.__gwbPlayOpen(true);
+let isSoftReload = false;
+try {
+  isSoftReload = sessionStorage.getItem("gwb_soft_reload") === "1";
+  if (isSoftReload) sessionStorage.removeItem("gwb_soft_reload");
+} catch (_) {}
+window.__gwbPlayOpen(true, isSoftReload, isSoftReload);
 render();
 refresh().then(() => {
   if (!state?.accounts?.some((a) => a.email) && !state?.needs_captcha) {
