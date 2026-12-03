@@ -963,6 +963,7 @@ async def status():
             "crashguard": crashguard.get_status(),
             "update": updater.get_status(),
             "active_jobs": active_jobs,
+            "ask_hermes": _ask_hermes_status_summary(),
             "queue": S.queue.qsize(), "activity": S.activity[-25:][::-1],
             "tool_logs": S.tool_logs[-20:][::-1]}
 
@@ -982,6 +983,38 @@ def _split_voice_transcript(text: str) -> tuple[str, str]:
 
 
 _ASK_TASKS: dict[str, asyncio.Task] = {}
+_ASK_JOBS: dict[str, dict[str, Any]] = {}
+_ASK_LAST_ID: str = ""
+
+
+def _prune_ask_jobs() -> None:
+    finished = [k for k, v in _ASK_JOBS.items() if v.get("status") != "running"]
+    if len(finished) <= 8:
+        return
+    finished.sort(key=lambda k: float(_ASK_JOBS[k].get("updated_at") or 0))
+    for k in finished[:-8]:
+        _ASK_JOBS.pop(k, None)
+
+
+def _ask_hermes_status_summary() -> dict[str, Any] | None:
+    now = time.time()
+    running = [v for v in _ASK_JOBS.values() if v.get("status") == "running"]
+    job = None
+    if running:
+        running.sort(key=lambda v: float(v.get("started_at") or 0), reverse=True)
+        job = running[0]
+    elif _ASK_LAST_ID and _ASK_LAST_ID in _ASK_JOBS:
+        job = _ASK_JOBS[_ASK_LAST_ID]
+    if not job:
+        return None
+    return {
+        "req_id": job["req_id"],
+        "status": job["status"],
+        "has_audio": bool(job.get("has_audio")),
+        "question": job.get("question") or "",
+        "elapsed_ms": round((now - float(job.get("started_at") or now)) * 1000, 1),
+        "updated_at": float(job.get("updated_at") or 0),
+    }
 
 
 @app.post("/ext/settings")
@@ -1055,6 +1088,7 @@ async def ext_settings(req: Request):
 
 @app.post("/ext/action")
 async def ext_action(req: Request):
+    global _ASK_LAST_ID
     if not _is_ui_or_ext(req):
         return JSONResponse(status_code=403, content={})
     data = await req.json()
@@ -1093,6 +1127,14 @@ async def ext_action(req: Request):
             if t and not t.done():
                 t.cancel()
                 cancelled += 1
+            j = _ASK_JOBS.get(k)
+            if j and j.get("status") == "running":
+                j["status"] = "cancelled"
+                j["updated_at"] = time.time()
+                j["result"] = {"ok": False, "cancelled": True, "via_gemini": True, "error": "Percakapan dihentikan"}
+                ev = j.get("event")
+                if isinstance(ev, asyncio.Event):
+                    ev.set()
         eng = active_engine()
         if eng is not None:
             for a_idx in list(eng.busy_accts or []):
@@ -1102,28 +1144,72 @@ async def ext_action(req: Request):
                     pass
                 clear_progress(a_idx)
         return {"ok": True, "cancelled": cancelled, "stopped_cli": stopped_cli}
+    if act == "ask_hermes_status":
+        req_id = str(data.get("req_id") or "").strip() or _ASK_LAST_ID
+        job = _ASK_JOBS.get(req_id) if req_id else None
+        if not job:
+            return {"ok": True, "found": False}
+        return {
+            "ok": True,
+            "found": True,
+            "req_id": job["req_id"],
+            "status": job["status"],
+            "has_audio": bool(job.get("has_audio")),
+            "question": job.get("question") or "",
+            "live_text": job.get("live_text") or "",
+            "dur_sec": int(job.get("dur_sec") or 0),
+            "elapsed_ms": round((time.time() - float(job.get("started_at") or time.time())) * 1000, 1),
+            "updated_at": float(job.get("updated_at") or 0),
+            "result": job.get("result"),
+        }
+    if act == "ask_hermes_clear":
+        req_id = str(data.get("req_id") or "").strip()
+        if req_id:
+            j = _ASK_JOBS.get(req_id)
+            if j and j.get("status") != "running":
+                _ASK_JOBS.pop(req_id, None)
+            if _ASK_LAST_ID == req_id and (req_id not in _ASK_JOBS):
+                _ASK_LAST_ID = ""
+        else:
+            for k in [k for k, v in _ASK_JOBS.items() if v.get("status") != "running"]:
+                _ASK_JOBS.pop(k, None)
+            if _ASK_LAST_ID not in _ASK_JOBS:
+                _ASK_LAST_ID = ""
+        return {"ok": True}
     if act == "ask_hermes":
         via_gemini = bool(data.get("via_gemini"))
         sid = str(data.get("session_id") or "").strip()
         req_id = str(data.get("req_id") or uuid.uuid4().hex[:10]).strip()
-        cur_task = asyncio.current_task()
-        if cur_task:
-            _ASK_TASKS[req_id] = cur_task
+        existing = _ASK_JOBS.get(req_id)
+        if existing and existing.get("status") == "running":
+            ev = existing.get("event")
+            if isinstance(ev, asyncio.Event):
+                await ev.wait()
+            return existing.get("result") or {"ok": False, "error": "Tidak ada respons"}
+        if existing and existing.get("result") is not None:
+            return existing["result"]
+
+        q = str(data.get("question") or "").strip()
+        live_text = str(data.get("live_text") or "").strip()
+        dur_sec = int(data.get("dur_sec") or 0)
+        has_audio = False
+        msgs: list[dict[str, Any]] = []
         if via_gemini:
             raw_msgs = data.get("messages")
-            has_audio = False
             if isinstance(raw_msgs, list) and raw_msgs:
                 msgs = raw_msgs
                 last_u = next((m for m in reversed(msgs) if isinstance(m, dict) and m.get("role") == "user"), None)
-                if last_u and isinstance(last_u.get("content"), list):
-                    has_audio = any(isinstance(p, dict) and p.get("type") == "audio" for p in last_u["content"])
+                if last_u:
+                    uc = last_u.get("content")
+                    if isinstance(uc, list):
+                        has_audio = any(isinstance(p, dict) and p.get("type") == "audio" for p in uc)
+                    elif isinstance(uc, str) and not q:
+                        q = uc.strip()[:240]
             else:
-                q = str(data.get("question") or "").strip()
                 audio_data = str(data.get("audio_data") or "").strip()
                 audio_name = str(data.get("audio_name") or "voice_note.webm").strip()
                 has_audio = bool(audio_data)
                 if not q and not audio_data:
-                    _ASK_TASKS.pop(req_id, None)
                     return {"ok": False, "error": "Pertanyaan kosong"}
                 user_content: Any = q
                 if audio_data:
@@ -1153,66 +1239,98 @@ async def ext_action(req: Request):
                     },
                     {"role": "user", "content": user_content},
                 ]
-            t0 = time.perf_counter()
-            try:
-                model = str(data.get("model") or DEFAULT_ALIAS)
-                text, calls = await generate(model, msgs, [_POPUP_CLARIFY_TOOL], allow_local=True, force_local=True)
-                ms = round((time.perf_counter() - t0) * 1000, 1)
-                transcript = ""
-                if has_audio:
-                    transcript, clean_text = _split_voice_transcript(text)
-                    if clean_text:
-                        text = clean_text
-                clar = next((c for c in (calls or []) if (c.get("function") or {}).get("name") == "clarify"), None)
-                if clar:
-                    try:
-                        cargs = json.loads((clar.get("function") or {}).get("arguments") or "{}")
-                    except Exception:
-                        cargs = {}
-                    cargs = _normalize_clarify_args(cargs)
-                    return {
-                        "ok": True,
-                        "via_gemini": True,
-                        "transcript": transcript,
-                        "clarify": {
-                            "call_id": clar.get("id") or "call_clarify",
-                            "assistant_text": text,
-                            "questions": cargs.get("questions") or [],
-                            "tool_calls": calls,
-                        },
-                        "messages": msgs,
-                        "ms": ms,
-                    }
-                return {
-                    "ok": True,
-                    "via_gemini": True,
-                    "transcript": transcript,
-                    "answer": text,
-                    "media": _extract_answer_media(text),
-                    "messages": msgs + [{"role": "assistant", "content": text}],
-                    "ms": ms,
-                }
-            except asyncio.CancelledError:
-                return {"ok": False, "cancelled": True, "via_gemini": True, "error": "Percakapan dihentikan"}
-            except Exception as e:
-                return {"ok": False, "via_gemini": True, "error": str(e)}
-            finally:
-                _ASK_TASKS.pop(req_id, None)
-        q = str(data.get("question") or "").strip()
-        if not q:
-            _ASK_TASKS.pop(req_id, None)
+        elif not q:
             return {"ok": False, "error": "Pertanyaan kosong"}
-        try:
-            res = await asyncio.to_thread(local_tools.ask_hermes, q, sid, "", 120, req_id)
-            if res.get("answer"):
-                res["media"] = _extract_answer_media(res["answer"])
-            _log_tool_exec(acct, "gwb_ask_hermes", {"question": q}, res, float(res.get("ms") or 0))
-            return res
-        except asyncio.CancelledError:
-            await asyncio.to_thread(local_tools.stop_hermes, req_id)
-            return {"ok": False, "cancelled": True, "error": "Percakapan dihentikan"}
-        finally:
-            _ASK_TASKS.pop(req_id, None)
+
+        job_ev = asyncio.Event()
+        job: dict[str, Any] = {
+            "req_id": req_id,
+            "status": "running",
+            "started_at": time.time(),
+            "updated_at": time.time(),
+            "has_audio": has_audio,
+            "question": q[:240],
+            "live_text": live_text,
+            "dur_sec": dur_sec,
+            "result": None,
+            "event": job_ev,
+            "task": None,
+        }
+        _ASK_JOBS[req_id] = job
+        _ASK_LAST_ID = req_id
+        _prune_ask_jobs()
+
+        async def _run_ask_job() -> dict[str, Any]:
+            t0 = time.perf_counter()
+            out: dict[str, Any] = {"ok": False, "error": "Tidak ada respons"}
+            try:
+                if via_gemini:
+                    model = str(data.get("model") or DEFAULT_ALIAS)
+                    text, calls = await generate(model, msgs, [_POPUP_CLARIFY_TOOL], allow_local=True, force_local=True)
+                    ms = round((time.perf_counter() - t0) * 1000, 1)
+                    transcript = ""
+                    if has_audio:
+                        transcript, clean_text = _split_voice_transcript(text)
+                        if clean_text:
+                            text = clean_text
+                    clar = next((c for c in (calls or []) if (c.get("function") or {}).get("name") == "clarify"), None)
+                    if clar:
+                        try:
+                            cargs = json.loads((clar.get("function") or {}).get("arguments") or "{}")
+                        except Exception:
+                            cargs = {}
+                        cargs = _normalize_clarify_args(cargs)
+                        out = {
+                            "ok": True,
+                            "via_gemini": True,
+                            "transcript": transcript,
+                            "clarify": {
+                                "call_id": clar.get("id") or "call_clarify",
+                                "assistant_text": text,
+                                "questions": cargs.get("questions") or [],
+                                "tool_calls": calls,
+                            },
+                            "messages": msgs,
+                            "ms": ms,
+                        }
+                    else:
+                        out = {
+                            "ok": True,
+                            "via_gemini": True,
+                            "transcript": transcript,
+                            "answer": text,
+                            "media": _extract_answer_media(text),
+                            "messages": msgs + [{"role": "assistant", "content": text}],
+                            "ms": ms,
+                        }
+                    job["status"] = "done"
+                else:
+                    res = await asyncio.to_thread(local_tools.ask_hermes, q, sid, "", 120, req_id)
+                    if res.get("answer"):
+                        res["media"] = _extract_answer_media(res["answer"])
+                    _log_tool_exec(acct, "gwb_ask_hermes", {"question": q}, res, float(res.get("ms") or 0))
+                    out = res
+                    job["status"] = "done" if res.get("ok") else "error"
+            except asyncio.CancelledError:
+                if not via_gemini:
+                    await asyncio.to_thread(local_tools.stop_hermes, req_id)
+                job["status"] = "cancelled"
+                out = {"ok": False, "cancelled": True, "via_gemini": via_gemini, "error": "Percakapan dihentikan"}
+            except Exception as e:
+                job["status"] = "error"
+                out = {"ok": False, "via_gemini": via_gemini, "error": str(e)}
+            finally:
+                job["result"] = out
+                job["updated_at"] = time.time()
+                _ASK_TASKS.pop(req_id, None)
+                job_ev.set()
+            return out
+
+        task = asyncio.create_task(_run_ask_job())
+        job["task"] = task
+        _ASK_TASKS[req_id] = task
+        await job_ev.wait()
+        return job.get("result") or {"ok": False, "error": "Tidak ada respons"}
     if act == "open_path":
         p = str(data.get("path") or "").strip()
         return await asyncio.to_thread(local_tools.execute, "gwb_open", {"target": p})

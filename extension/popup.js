@@ -1297,7 +1297,8 @@ async function refresh() {
   fastPollTimer = 0;
   try { state = await api("/status"); } catch (_) { state = null; }
   render();
-  if (state?.active_jobs?.length || Object.values(testing).some(Boolean) || state?.update?.applying || updatingNow) {
+  maybeResumeAskSession(state);
+  if (state?.active_jobs?.length || state?.ask_hermes?.status === "running" || Object.values(testing).some(Boolean) || state?.update?.applying || updatingNow) {
     fastPollTimer = setTimeout(refresh, (state?.update?.applying || updatingNow) ? 450 : 750);
   }
 }
@@ -1575,6 +1576,8 @@ document.addEventListener("click", async (ev) => {
         new Promise((res) => setTimeout(res, 180)),
       ]);
       if (r.ok) {
+        windowReloading = true;
+        saveAskUiState();
         try { sessionStorage.setItem("gwb_soft_reload", "1"); } catch (_) {}
         document.body.classList.add("app-reloading");
         setTimeout(() => location.reload(), 275);
@@ -1881,6 +1884,14 @@ document.addEventListener("click", async (ev) => {
   if (b.id === "clearLog") { await api("/ext/action", { action: "clear_log" }); refresh(); }
 });
 
+const ASK_STORE_KEY = "gwb_ask_state_v1";
+let windowReloading = false;
+let askBootChecked = false;
+let askRestoring = false;
+let askPollTimer = 0;
+let askPollingReqId = "";
+let askVoiceMeta = null;
+let lastAskMedia = null;
 let hermesSessionId = "";
 let hermesConvoMsgs = [];
 let hermesBusy = false;
@@ -1891,6 +1902,63 @@ let hermesReqId = "";
 let hermesCancelled = false;
 let clarifyState = null;
 let recState = null;
+
+function trimMsgsForStore(msgs) {
+  if (!Array.isArray(msgs)) return [];
+  return msgs.slice(-24).map((m) => {
+    if (!m || typeof m !== "object") return m;
+    if (!Array.isArray(m.content)) return m;
+    return {
+      ...m,
+      content: m.content.map((p) => (p && typeof p === "object" && p.type === "audio" ? { type: "text", text: "[Voice note audio]" } : p)),
+    };
+  });
+}
+
+function readAskUiState() {
+  try {
+    const raw = sessionStorage.getItem(ASK_STORE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function saveAskUiState(extra = {}) {
+  try {
+    const box = $("#hermesAnsBox");
+    const clar = clarifyState ? {
+      call_id: clarifyState.call_id,
+      assistant_text: clarifyState.assistant_text,
+      tool_calls: clarifyState.tool_calls,
+      messages: trimMsgsForStore(clarifyState.messages),
+      questions: clarifyState.questions,
+      idx: clarifyState.idx,
+      selected: (clarifyState.selected || []).map((s) => [...s]),
+      otherText: clarifyState.otherText || [],
+    } : null;
+    const payload = {
+      req_id: hermesReqId || "",
+      busy: !!hermesBusy,
+      session_id: hermesSessionId || "",
+      question: $("#hermesQ")?.value || "",
+      meta: $("#hermesAnsMeta")?.textContent || "",
+      answer: hermesFullAnswer || "",
+      media: extra.media !== undefined ? extra.media : lastAskMedia,
+      voice: extra.voice !== undefined ? extra.voice : askVoiceMeta,
+      is_err: !!box?.classList.contains("is-err"),
+      box_open: !!(box && !box.hidden && !box.classList.contains("leaving")),
+      clarify: clar,
+      convo_msgs: trimMsgsForStore(hermesConvoMsgs),
+    };
+    sessionStorage.setItem(ASK_STORE_KEY, JSON.stringify(payload));
+  } catch (_) {}
+}
+
+window.addEventListener("beforeunload", () => {
+  windowReloading = true;
+  saveAskUiState();
+});
 
 function syncAskActionBtns() {
   const btn = $("#hermesSend"), endBtn = $("#hermesEndSess");
@@ -1907,9 +1975,14 @@ function syncAskActionBtns() {
 function stopAskHermes() {
   if (!hermesBusy) return;
   hermesCancelled = true;
+  hermesBusy = false;
   clearTimeout(hermesTypeTimer);
+  clearTimeout(askPollTimer);
+  askPollTimer = 0;
+  askPollingReqId = "";
   const reqId = hermesReqId;
   try { hermesAbort?.abort(); } catch (_) {}
+  hermesAbort = null;
   api("/ext/action", { action: "stop_ask_hermes", req_id: reqId }).catch(() => {});
   const box = $("#hermesAnsBox"), meta = $("#hermesAnsMeta"), body = $("#hermesAnsText");
   if (box) {
@@ -1918,21 +1991,32 @@ function stopAskHermes() {
   }
   if (meta) meta.textContent = "Percakapan dihentikan";
   if (body && body.querySelector(".ask-think-skel")) body.textContent = "Proses dihentikan oleh pengguna.";
+  if ($("#hermesQ")) $("#hermesQ").disabled = false;
+  syncAskActionBtns();
+  saveAskUiState();
   toast("Percakapan dihentikan");
 }
 
 function endAskSession() {
+  clearTimeout(askPollTimer);
+  askPollTimer = 0;
+  askPollingReqId = "";
+  const prevReq = hermesReqId;
   if (hermesBusy) {
     hermesCancelled = true;
-    const reqId = hermesReqId;
     try { hermesAbort?.abort(); } catch (_) {}
-    api("/ext/action", { action: "stop_ask_hermes", req_id: reqId }).catch(() => {});
+    api("/ext/action", { action: "stop_ask_hermes", req_id: prevReq }).catch(() => {});
     hermesBusy = false;
   }
+  api("/ext/action", { action: "ask_hermes_clear", req_id: prevReq }).catch(() => {});
   clearTimeout(hermesTypeTimer);
+  hermesReqId = "";
   hermesSessionId = "";
   hermesConvoMsgs = [];
+  askVoiceMeta = null;
+  lastAskMedia = null;
   clarifyState = null;
+  try { sessionStorage.removeItem(ASK_STORE_KEY); } catch (_) {}
   if ($("#hermesQ")) $("#hermesQ").disabled = false;
   syncAskActionBtns();
   hidePanelSmooth($("#clarifyBox"));
@@ -2329,13 +2413,13 @@ function bindVoicePlayers(root) {
   }
 }
 
-function streamAnswerText(el, fullText) {
+function streamAnswerText(el, fullText, instant = false) {
   if (!el) return;
   clearTimeout(hermesTypeTimer);
   hermesFullAnswer = fullText || "";
   const cleaned = hermesFullAnswer.replace(/(?:^|\n)[ \t]*MEDIA:[ \t]*"?[^\n"]+"?/g, "").trim();
   const txt = cleaned || (hermesFullAnswer ? "Media siap ditampilkan:" : "");
-  if (!txt || txt.length < 4) {
+  if (instant || !txt || txt.length < 4) {
     el.classList.remove("typing");
     el.textContent = txt;
     return;
@@ -2446,19 +2530,50 @@ async function submitClarify(skipped) {
   await sendAskHermes(msgs);
 }
 
-async function sendAskHermes(contMessages = null, voiceAttach = null) {
-  if (hermesBusy) return;
+function syncVoiceUserBanner(voice, isCont = false) {
+  const hasAudio = !!voice?.has_audio;
+  if (!isCont) {
+    askVoiceMeta = hasAudio ? {
+      has_audio: true,
+      dur_sec: Number(voice?.dur_sec || 0),
+      live_text: String(voice?.live_text || ""),
+      audio_data: voice?.audio_data || "",
+    } : null;
+  }
+  const vuBox = $("#hermesVoiceUser"), vuTag = $("#hermesVoiceTag"), vuAudio = $("#hermesVoiceAudio"), vuTxt = $("#hermesVoiceTxt");
+  if (!vuBox || isCont) return;
+  if (!hasAudio) {
+    vuBox.hidden = true;
+    if (vuAudio) { vuAudio.removeAttribute("src"); vuAudio.hidden = true; }
+    return;
+  }
+  vuBox.hidden = false;
+  const ds = Number(voice?.dur_sec || 0);
+  const durLbl = ds > 0 ? ` (${Math.floor(ds / 60)}:${String(ds % 60).padStart(2, "0")})` : "";
+  if (vuTag) vuTag.innerHTML = icon("mic") + `Suara kamu${durLbl}`;
+  if (vuAudio) {
+    if (voice?.audio_data) {
+      vuAudio.src = voice.audio_data;
+      vuAudio.hidden = false;
+    } else {
+      vuAudio.removeAttribute("src");
+      vuAudio.hidden = true;
+    }
+  }
+  if (vuTxt) {
+    const lt = String(voice?.live_text || "").trim();
+    vuTxt.classList.toggle("is-pending", !lt);
+    vuTxt.textContent = lt ? `"${lt}"` : "Mengenali ucapan suara…";
+  }
+}
+
+function setAskLoadingUi({ reqId, isCont = false, voice = null } = {}) {
   const qEl = $("#hermesQ");
-  const isCont = Array.isArray(contMessages) && contMessages.length > 0;
-  const hasAudio = !!(voiceAttach && voiceAttach.audio_data);
-  const q = isCont ? "" : (qEl?.value || "").trim();
-  if (!isCont && !q && !hasAudio) { toast("Tulis pertanyaan atau rekam suara dulu"); qEl?.focus(); return; }
   const box = $("#hermesAnsBox"), meta = $("#hermesAnsMeta"), body = $("#hermesAnsText"), mediaEl = $("#hermesAnsMedia");
   clearTimeout(hermesTypeTimer);
   hermesBusy = true;
   hermesCancelled = false;
-  hermesReqId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  hermesAbort = new AbortController();
+  if (reqId) hermesReqId = reqId;
   if (!isCont) { clarifyState = null; hidePanelSmooth($("#clarifyBox")); }
   syncAskActionBtns();
   if (qEl) qEl.disabled = true;
@@ -2468,37 +2583,229 @@ async function sendAskHermes(contMessages = null, voiceAttach = null) {
     box.classList.add("is-loading");
   }
   if (mediaEl) { mediaEl.innerHTML = ""; mediaEl.hidden = true; }
-  const vuBox = $("#hermesVoiceUser"), vuTag = $("#hermesVoiceTag"), vuAudio = $("#hermesVoiceAudio"), vuTxt = $("#hermesVoiceTxt");
-  if (vuBox && !isCont) {
-    if (hasAudio) {
-      vuBox.hidden = false;
-      const ds = Number(voiceAttach.dur_sec || 0);
-      const durLbl = ds > 0 ? ` (${Math.floor(ds / 60)}:${String(ds % 60).padStart(2, "0")})` : "";
-      if (vuTag) vuTag.innerHTML = icon("mic") + `Suara kamu${durLbl}`;
-      if (vuAudio) {
-        vuAudio.src = voiceAttach.audio_data;
-        vuAudio.hidden = false;
-      }
-      if (vuTxt) {
-        const lt = String(voiceAttach.live_text || "").trim();
-        vuTxt.classList.toggle("is-pending", !lt);
-        vuTxt.textContent = lt ? `"${lt}"` : "Mengenali ucapan suara…";
-      }
-    } else {
-      vuBox.hidden = true;
-      if (vuAudio) { vuAudio.removeAttribute("src"); vuAudio.hidden = true; }
-    }
-  }
-  const viaGem = true;
+  syncVoiceUserBanner(voice, isCont);
+  const hasAudio = !!voice?.has_audio;
   if (meta) meta.textContent = hasAudio ? "Mengirim voice note ke Gemini…" : "Gemini → Hermes memproses…";
   if (body) {
     body.classList.remove("typing");
     body.innerHTML = `<div class="ask-think-skel"><span></span><span></span></div>`;
   }
   syncSpinners($("#askHermesCard"));
+  saveAskUiState({ voice: askVoiceMeta });
+}
+
+function applyAskResult(r, { isCont = false, hasAudio = false, voiceMeta = null, instant = false, clearInput = true } = {}) {
+  const qEl = $("#hermesQ");
+  const box = $("#hermesAnsBox"), meta = $("#hermesAnsMeta"), body = $("#hermesAnsText"), mediaEl = $("#hermesAnsMedia");
+  if (hasAudio && voiceMeta && box?.hidden) syncVoiceUserBanner(voiceMeta, isCont);
+  const vuTxt = $("#hermesVoiceTxt");
+  if (hermesCancelled || r?.cancelled) {
+    showPanelSmooth(box);
+    if (box) { box.classList.remove("is-loading", "is-arriving"); box.classList.add("is-err"); }
+    if (meta) meta.textContent = "Percakapan dihentikan";
+    if (body && (body.querySelector(".ask-think-skel") || !body.textContent)) body.textContent = "Proses dihentikan oleh pengguna.";
+    saveAskUiState();
+    return;
+  }
+  if (box) box.classList.remove("is-loading");
+  if (!r || !r.ok) {
+    showPanelSmooth(box);
+    if (hasAudio && vuTxt && vuTxt.classList.contains("is-pending")) {
+      vuTxt.textContent = "(gagal memproses audio)";
+    }
+    if (box) {
+      box.classList.add("is-err");
+      if (!instant) box.classList.add("is-arriving");
+    }
+    if (meta) meta.textContent = "Gagal lewat Gemini → Hermes";
+    if (body) body.textContent = r?.error || "Tidak ada respons";
+    saveAskUiState();
+    return;
+  }
+  if (hasAudio && vuTxt) {
+    const trTxt = String(r.transcript || voiceMeta?.live_text || "").trim();
+    vuTxt.classList.remove("is-pending");
+    vuTxt.textContent = trTxt ? `"${trTxt}"` : "(audio terkirim)";
+    if (askVoiceMeta) askVoiceMeta.live_text = trTxt;
+  }
+  if (r.clarify && Array.isArray(r.clarify.questions) && r.clarify.questions.length) {
+    if (clearInput && qEl && !isCont) qEl.value = "";
+    if (Array.isArray(r.messages)) hermesConvoMsgs = r.messages;
+    openClarify(r);
+    saveAskUiState();
+    if (!instant) refresh();
+    return;
+  }
+  showPanelSmooth(box);
+  if (Array.isArray(r.messages)) hermesConvoMsgs = r.messages;
+  const viaGem = r.via_gemini !== false;
+  if (!viaGem && r.session_id) hermesSessionId = r.session_id;
+  const secs = r.ms ? ` (${(r.ms / 1000).toFixed(1).replace(".", ",")}d)` : "";
+  const sess = ((!viaGem && hermesSessionId) || (viaGem && hermesConvoMsgs.length)) ? " · sesi aktif" : "";
+  if (meta) meta.textContent = (viaGem ? "Gemini → Hermes" : "Hermes") + secs + sess;
+  if (box && !instant) {
+    box.classList.remove("is-arriving");
+    void box.offsetWidth;
+    box.classList.add("is-arriving");
+  }
+  streamAnswerText(body, r.answer || "(kosong)", instant);
+  renderAnswerMedia(mediaEl, r.answer || "", r.media);
+  lastAskMedia = Array.isArray(r.media) ? r.media : null;
+  if (clearInput && qEl && !isCont) qEl.value = "";
+  saveAskUiState({ media: lastAskMedia });
+  if (!instant) refresh();
+}
+
+function pollAskJob(reqId, voiceMeta = null) {
+  if (!reqId || askPollingReqId === reqId) return;
+  clearTimeout(askPollTimer);
+  askPollingReqId = reqId;
+  const step = async () => {
+    if (windowReloading || askPollingReqId !== reqId) return;
+    try {
+      const st = await api("/ext/action", { action: "ask_hermes_status", req_id: reqId });
+      if (windowReloading || askPollingReqId !== reqId) return;
+      if (!st || !st.found) {
+        askPollingReqId = "";
+        hermesBusy = false;
+        if ($("#hermesQ")) $("#hermesQ").disabled = false;
+        syncAskActionBtns();
+        return;
+      }
+      if (st.status === "running") {
+        askPollTimer = setTimeout(step, 650);
+        return;
+      }
+      askPollingReqId = "";
+      hermesBusy = false;
+      hermesAbort = null;
+      const vm = {
+        has_audio: !!st.has_audio,
+        live_text: st.live_text || voiceMeta?.live_text || "",
+        dur_sec: st.dur_sec || voiceMeta?.dur_sec || 0,
+      };
+      applyAskResult(st.result || { ok: false, error: "Sesi selesai tanpa respons" }, {
+        hasAudio: !!st.has_audio,
+        voiceMeta: vm,
+        instant: false,
+      });
+      syncAskActionBtns();
+      if ($("#hermesQ")) $("#hermesQ").disabled = false;
+    } catch (_) {
+      if (!windowReloading && askPollingReqId === reqId) {
+        askPollTimer = setTimeout(step, 1000);
+      }
+    }
+  };
+  askPollTimer = setTimeout(step, 500);
+}
+
+async function maybeResumeAskSession(s) {
+  const srvAsk = s?.ask_hermes;
+  if (!askBootChecked) {
+    if (!s || askRestoring) return;
+    askRestoring = true;
+    try {
+      askBootChecked = true;
+      const stored = readAskUiState();
+      if (srvAsk?.req_id) {
+        const st = await api("/ext/action", { action: "ask_hermes_status", req_id: srvAsk.req_id }).catch(() => null);
+        if (st && st.found) {
+          hermesReqId = st.req_id;
+          if (Array.isArray(stored?.convo_msgs) && stored.convo_msgs.length) hermesConvoMsgs = stored.convo_msgs;
+          if (stored?.session_id) hermesSessionId = stored.session_id;
+          const vm = {
+            has_audio: !!st.has_audio,
+            dur_sec: st.dur_sec || stored?.voice?.dur_sec || 0,
+            live_text: st.live_text || stored?.voice?.live_text || "",
+          };
+          if (st.status === "running") {
+            const qEl = $("#hermesQ");
+            if (qEl && (stored?.question || st.question)) qEl.value = stored?.question || st.question;
+            setAskLoadingUi({ reqId: st.req_id, voice: vm });
+            pollAskJob(st.req_id, vm);
+            return;
+          }
+          if (st.result) {
+            const alreadySeen = !!(stored && stored.req_id === st.req_id && !stored.busy);
+            applyAskResult(st.result, {
+              hasAudio: !!st.has_audio,
+              voiceMeta: vm,
+              instant: alreadySeen,
+              clearInput: !alreadySeen || !(stored?.question),
+            });
+            if (alreadySeen && stored?.question && $("#hermesQ") && !$("#hermesQ").value) {
+              $("#hermesQ").value = stored.question;
+            }
+            syncAskActionBtns();
+            return;
+          }
+        }
+      }
+      if (stored && !stored.busy) {
+        if (stored.req_id) hermesReqId = stored.req_id;
+        if (Array.isArray(stored.convo_msgs)) hermesConvoMsgs = stored.convo_msgs;
+        if (stored.session_id) hermesSessionId = stored.session_id;
+        if (stored.question && $("#hermesQ")) $("#hermesQ").value = stored.question;
+        if (stored.clarify && Array.isArray(stored.clarify.questions) && stored.clarify.questions.length) {
+          const c = stored.clarify;
+          clarifyState = {
+            call_id: c.call_id || "call_clarify",
+            assistant_text: c.assistant_text || "",
+            tool_calls: c.tool_calls || [],
+            messages: c.messages || [],
+            questions: c.questions,
+            idx: Number(c.idx || 0),
+            selected: (c.selected || []).map((arr) => new Set(arr)),
+            otherText: c.otherText || c.questions.map(() => ""),
+          };
+          showPanelSmooth($("#clarifyBox"));
+          renderClarify();
+        } else if (stored.box_open && stored.answer) {
+          const box = $("#hermesAnsBox"), meta = $("#hermesAnsMeta"), body = $("#hermesAnsText"), mediaEl = $("#hermesAnsMedia");
+          if (stored.voice?.has_audio) syncVoiceUserBanner(stored.voice);
+          showPanelSmooth(box);
+          if (box) box.classList.toggle("is-err", !!stored.is_err);
+          if (meta && stored.meta) meta.textContent = stored.meta;
+          streamAnswerText(body, stored.answer, true);
+          renderAnswerMedia(mediaEl, stored.answer, stored.media);
+        }
+        syncAskActionBtns();
+      }
+    } finally {
+      askRestoring = false;
+    }
+    return;
+  }
+  if (!hermesBusy && srvAsk?.status === "running" && srvAsk.req_id && askPollingReqId !== srvAsk.req_id && !askRestoring) {
+    hermesReqId = srvAsk.req_id;
+    setAskLoadingUi({ reqId: srvAsk.req_id, voice: { has_audio: !!srvAsk.has_audio } });
+    pollAskJob(srvAsk.req_id);
+  }
+}
+
+async function sendAskHermes(contMessages = null, voiceAttach = null) {
+  if (hermesBusy) return;
+  const qEl = $("#hermesQ");
+  const isCont = Array.isArray(contMessages) && contMessages.length > 0;
+  const hasAudio = !!(voiceAttach && voiceAttach.audio_data);
+  const q = isCont ? "" : (qEl?.value || "").trim();
+  if (!isCont && !q && !hasAudio) { toast("Tulis pertanyaan atau rekam suara dulu"); qEl?.focus(); return; }
+  clearTimeout(askPollTimer);
+  askPollingReqId = "";
+  const reqId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  hermesAbort = new AbortController();
+  const voiceMeta = hasAudio ? {
+    has_audio: true,
+    dur_sec: Number(voiceAttach?.dur_sec || 0),
+    live_text: String(voiceAttach?.live_text || ""),
+    audio_data: voiceAttach?.audio_data || "",
+  } : null;
+  setAskLoadingUi({ reqId, isCont, voice: voiceMeta });
+  const box = $("#hermesAnsBox"), meta = $("#hermesAnsMeta"), body = $("#hermesAnsText");
   try {
     let followMsgs = null;
-    if (!isCont && viaGem && hermesConvoMsgs.length) {
+    if (!isCont && hermesConvoMsgs.length) {
       let uContent = q;
       if (hasAudio) {
         const txtInstr = (q ? `${q}\n\n` : "") +
@@ -2510,65 +2817,22 @@ async function sendAskHermes(contMessages = null, voiceAttach = null) {
       }
       followMsgs = [...hermesConvoMsgs, { role: "user", content: uContent }];
     }
+    const baseAudio = hasAudio ? {
+      audio_data: voiceAttach.audio_data,
+      audio_name: voiceAttach.audio_name,
+      live_text: voiceAttach.live_text || "",
+      dur_sec: Number(voiceAttach.dur_sec || 0),
+    } : {};
     const payload = isCont
       ? { action: "ask_hermes", via_gemini: true, req_id: hermesReqId, messages: contMessages }
       : followMsgs
-        ? { action: "ask_hermes", via_gemini: true, req_id: hermesReqId, messages: followMsgs }
-        : {
-            action: "ask_hermes",
-            question: q,
-            via_gemini: viaGem,
-            req_id: hermesReqId,
-            session_id: viaGem ? "" : hermesSessionId,
-            ...(hasAudio ? { audio_data: voiceAttach.audio_data, audio_name: voiceAttach.audio_name } : {}),
-          };
+        ? { action: "ask_hermes", via_gemini: true, req_id: hermesReqId, messages: followMsgs, ...baseAudio }
+        : { action: "ask_hermes", question: q, via_gemini: true, req_id: hermesReqId, ...baseAudio };
     const r = await api("/ext/action", payload, hermesAbort.signal);
-    if (hermesCancelled || r?.cancelled) {
-      if (box) { box.classList.remove("is-loading", "is-arriving"); box.classList.add("is-err"); }
-      if (meta) meta.textContent = "Percakapan dihentikan";
-      if (body && body.querySelector(".ask-think-skel")) body.textContent = "Proses dihentikan oleh pengguna.";
-      return;
-    }
-    if (box) box.classList.remove("is-loading");
-    if (!r || !r.ok) {
-      if (hasAudio && vuTxt && vuTxt.classList.contains("is-pending")) {
-        vuTxt.textContent = "(gagal memproses audio)";
-      }
-      if (box) box.classList.add("is-err", "is-arriving");
-      if (meta) meta.textContent = viaGem ? "Gagal lewat Gemini → Hermes" : "Hermes gagal menjawab";
-      if (body) body.textContent = r?.error || "Tidak ada respons";
-    } else if (r.clarify && Array.isArray(r.clarify.questions) && r.clarify.questions.length) {
-      if (hasAudio && vuTxt) {
-        const trTxt = String(r.transcript || voiceAttach?.live_text || "").trim();
-        vuTxt.classList.remove("is-pending");
-        vuTxt.textContent = trTxt ? `"${trTxt}"` : "(audio terkirim)";
-      }
-      if (qEl && !isCont) qEl.value = "";
-      if (Array.isArray(r.messages)) hermesConvoMsgs = r.messages;
-      openClarify(r);
-      refresh();
-    } else {
-      if (hasAudio && vuTxt) {
-        const trTxt = String(r.transcript || voiceAttach?.live_text || "").trim();
-        vuTxt.classList.remove("is-pending");
-        vuTxt.textContent = trTxt ? `"${trTxt}"` : "(audio terkirim)";
-      }
-      if (viaGem && Array.isArray(r.messages)) hermesConvoMsgs = r.messages;
-      if (!viaGem && r.session_id) hermesSessionId = r.session_id;
-      const secs = r.ms ? ` (${(r.ms / 1000).toFixed(1).replace(".", ",")}d)` : "";
-      const sess = ((!viaGem && hermesSessionId) || (viaGem && hermesConvoMsgs.length)) ? " · sesi aktif" : "";
-      if (meta) meta.textContent = (viaGem ? "Gemini → Hermes" : "Hermes") + secs + sess;
-      if (box) {
-        box.classList.remove("is-arriving");
-        void box.offsetWidth;
-        box.classList.add("is-arriving");
-      }
-      streamAnswerText(body, r.answer || "(kosong)");
-      renderAnswerMedia(mediaEl, r.answer || "", r.media);
-      if (qEl && !isCont) qEl.value = "";
-      refresh();
-    }
+    if (windowReloading) return;
+    applyAskResult(r, { isCont, hasAudio, voiceMeta });
   } catch (e) {
+    if (windowReloading) return;
     if (hermesCancelled || e?.name === "AbortError") {
       if (box) { box.classList.remove("is-loading", "is-arriving"); box.classList.add("is-err"); }
       if (meta) meta.textContent = "Percakapan dihentikan";
@@ -2581,11 +2845,14 @@ async function sendAskHermes(contMessages = null, voiceAttach = null) {
       if (meta) meta.textContent = "Gagal menghubungi server";
       if (body) body.textContent = String(e || "error");
     }
+    saveAskUiState();
   } finally {
-    hermesBusy = false;
-    hermesAbort = null;
-    syncAskActionBtns();
-    if (qEl) qEl.disabled = false;
+    if (!windowReloading) {
+      hermesBusy = false;
+      hermesAbort = null;
+      syncAskActionBtns();
+      if (qEl) qEl.disabled = false;
+    }
   }
 }
 
