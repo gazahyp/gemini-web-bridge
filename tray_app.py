@@ -349,16 +349,44 @@ def _style_window(win: webview.Window):
 
 
 def _allow_local_mic(win: webview.Window):
-    """Auto-grant Microphone permission & attach ProcessFailed recovery on the local bridge WebView2."""
+    """Auto-grant Microphone permission & attach ProcessFailed/NavigationCompleted self-heal on popup WebView2."""
     try:
         native = getattr(win, "native", None)
         wv = getattr(native, "webview", None)
         if native is None or wv is None:
             return
 
+        def _heal_navigation(target_core):
+            def _retry():
+                try:
+                    _ensure_server()
+                    time.sleep(0.25)
+                    def _nav():
+                        try:
+                            cur_src = str(getattr(wv, "Source", "") or "")
+                            if not cur_src or cur_src.startswith(("chrome-error://", "about:blank")):
+                                target_core.Navigate(f"http://127.0.0.1:{server.PORT}/ui")
+                        except Exception:
+                            pass
+                    _run_on_ui(win, _nav)
+                except Exception:
+                    pass
+            threading.Thread(target=_retry, daemon=True, name="gwb-popup-nav-heal").start()
+
         def _hook():
             core = getattr(wv, "CoreWebView2", None)
             if core is None:
+                if not getattr(native, "_gwb_init_hooked", False):
+                    def _on_init(_sender, args):
+                        try:
+                            if not getattr(args, "IsSuccess", True):
+                                _crash_log(f"[{time.strftime('%H:%M:%S')}] POPUP WebView2 InitFailed: {getattr(args, 'InitializationException', '')}\n")
+                                return
+                            _hook()
+                        except Exception:
+                            pass
+                    wv.CoreWebView2InitializationCompleted += _on_init
+                    native._gwb_init_hooked = True
                 return
             if not getattr(native, "_gwb_mic_hooked", False):
                 from Microsoft.Web.WebView2.Core import CoreWebView2PermissionKind, CoreWebView2PermissionState
@@ -377,6 +405,26 @@ def _allow_local_mic(win: webview.Window):
 
                 core.PermissionRequested += _on_perm
                 native._gwb_mic_hooked = True
+
+            if not getattr(native, "_gwb_nav_hooked", False):
+                def _on_nav_done(_sender, args):
+                    try:
+                        src = str(getattr(wv, "Source", "") or "")
+                        ok = bool(getattr(args, "IsSuccess", True))
+                        if (not ok) or src.startswith(("chrome-error://", "about:blank")):
+                            err_st = getattr(args, "WebErrorStatus", "")
+                            tries = int(getattr(native, "_gwb_nav_retries", 0))
+                            if tries < 4:
+                                native._gwb_nav_retries = tries + 1
+                                _crash_log(f"[{time.strftime('%H:%M:%S')}] POPUP Navigation failed ({err_st}, src={src!r}) -> retrying #{tries + 1}\n")
+                                _heal_navigation(core)
+                        else:
+                            native._gwb_nav_retries = 0
+                    except Exception:
+                        pass
+
+                core.NavigationCompleted += _on_nav_done
+                native._gwb_nav_hooked = True
 
             if not getattr(native, "_gwb_pf_hooked", False):
                 def _on_pf(_sender, args):
@@ -809,8 +857,8 @@ def main():
             time.sleep(delay)
             w = win_holder[0]
             if w is not None and anim_seq[0] == seq and not visible_flag[0] and not quitting[0]:
-                wvengine.set_wv_mem_state(w, low=True, suspend=True)
-                wvengine.trim_process_ws()
+                # Keep popup WebView2 at Normal memory target so Chromium never evicts its GPU compositor surface while hidden.
+                wvengine.set_wv_mem_state(w, low=False, suspend=False)
         threading.Thread(target=_job, daemon=True).start()
 
     def _is_popup_visible() -> bool:
@@ -830,20 +878,17 @@ def main():
         if w is None:
             return
         anim_seq[0] += 1
-        seq = anim_seq[0]
         visible_flag[0] = True
+        _ensure_server()
         wvengine.set_wv_mem_state(w, low=False, suspend=False)
-        _set_opacity(w, 0.0)
+        _set_opacity(w, 1.0)
         try:
-            def _restore_if_iconic():
-                native = getattr(w, "native", None)
-                if native is not None:
-                    hwnd = wt.HWND(int(native.Handle.ToInt64()))
-                    u32 = ctypes.WinDLL("user32", use_last_error=True)
-                    if u32.IsIconic(hwnd):
-                        u32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            def _restore_if_iconic(hwnd):
+                u32 = ctypes.WinDLL("user32", use_last_error=True)
+                if u32.IsIconic(wt.HWND(hwnd)):
+                    u32.ShowWindow(wt.HWND(hwnd), 9)  # SW_RESTORE
 
-            _run_on_ui(w, _restore_if_iconic)
+            _run_ui(_restore_if_iconic)
         except Exception:
             pass
         px, py = _popup_pos()
@@ -853,32 +898,51 @@ def main():
             pass
         w.show()
         _style_window(w)
+        _allow_local_mic(w)
         try:
-            def _focus_hwnd():
+            def _focus_and_repaint(hwnd):
+                u32 = ctypes.WinDLL("user32", use_last_error=True)
+                u32.SetForegroundWindow(wt.HWND(hwnd))
                 native = getattr(w, "native", None)
                 if native is not None:
-                    hwnd = int(native.Handle.ToInt64())
-                    ctypes.WinDLL("user32").SetForegroundWindow(wt.HWND(hwnd))
+                    try:
+                        import System.Windows.Forms as wf
+                        native.Opacity = 1.0
+                        if not native.Visible:
+                            native.Show()
+                        wv = getattr(native, "webview", None)
+                        if wv is not None:
+                            wv.Visible = True
+                            wv.Dock = wf.DockStyle.Fill
+                            wv.BringToFront()
+                            core = getattr(wv, "CoreWebView2", None)
+                            if core is not None:
+                                src = str(getattr(wv, "Source", "") or "")
+                                if (not src) or src.startswith(("chrome-error://", "about:blank")):
+                                    core.Navigate(f"http://127.0.0.1:{server.PORT}/ui")
+                                else:
+                                    core.ExecuteScriptAsync("requestAnimationFrame(()=>{document.body.style.opacity='1';document.body.offsetHeight;})")
+                            wv.PerformLayout()
+                            wv.Invalidate(True)
+                            wv.Update()
+                            wv.Refresh()
+                        native.PerformLayout()
+                        native.Invalidate(True)
+                        native.Update()
+                        native.Refresh()
+                        # RDW_INVALIDATE (0x1) | RDW_ERASE (0x4) | RDW_UPDATENOW (0x100) | RDW_ALLCHILDREN (0x80)
+                        u32.RedrawWindow(wt.HWND(hwnd), None, 0, 0x0001 | 0x0004 | 0x0100 | 0x0080)
+                    except Exception:
+                        pass
 
-            _run_on_ui(w, _focus_hwnd)
+            _run_ui(_focus_and_repaint)
         except Exception:
             pass
         try:
-            first_open = not played_open_splash[0]
             played_open_splash[0] = True
-            js_call = "window.__gwbPlayOpen && window.__gwbPlayOpen(true, true)" if first_open else "window.__gwbPlayOpen && window.__gwbPlayOpen()"
-            w.evaluate_js(js_call)
+            w.evaluate_js("window.__gwbPlayOpen && window.__gwbPlayOpen(false, true); typeof refresh === 'function' && refresh();")
         except Exception:
             pass
-
-        def _fade_in():
-            for step in (0.18, 0.36, 0.56, 0.76, 0.90, 1.0):
-                if anim_seq[0] != seq or quitting[0]:
-                    return
-                _set_opacity(w, step)
-                time.sleep(0.016)
-
-        threading.Thread(target=_fade_in, daemon=True).start()
 
     def hide_popup(animate: bool = True):
         w = win_holder[0]
@@ -904,11 +968,7 @@ def main():
                 w.evaluate_js("window.__gwbStartClose && window.__gwbStartClose()")
             except Exception:
                 pass
-            for step in (0.86, 0.70, 0.52, 0.35, 0.18, 0.05, 0.0):
-                if anim_seq[0] != seq or quitting[0]:
-                    return
-                _set_opacity(w, step)
-                time.sleep(0.020)
+            time.sleep(0.14)
             if anim_seq[0] != seq:
                 return
             w.hide()
@@ -1014,8 +1074,18 @@ def main():
             win.move(px, py)
         except Exception:
             pass
-        if start_hidden and not visible_flag[0]:
-            _suspend_hidden_popup(anim_seq[0], 1.0)
+        try:
+            def _layout():
+                native = getattr(win, "native", None)
+                wv = getattr(native, "webview", None) if native else None
+                if wv is not None:
+                    wv.Visible = True
+                    wv.PerformLayout()
+                if native is not None:
+                    native.PerformLayout()
+            _run_on_ui(win, _layout)
+        except Exception:
+            pass
 
     def on_minimized():
         visible_flag[0] = False
@@ -1033,7 +1103,7 @@ def main():
         if not quitting[0]:
             _exit_note("main window closed while quitting=False")
 
-    win.events.before_show += lambda: _prestyle_window(win)
+    win.events.before_show += lambda: (_prestyle_window(win), _allow_local_mic(win))
     win.events.closing += on_closing
     win.events.closed += on_closed
     win.events.loaded += on_loaded

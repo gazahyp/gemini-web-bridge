@@ -2618,8 +2618,9 @@ How to reply:
 ```
 - Notepad/editors: write content via file tool first, then open the saved file (avoid GUI SendKeys).
 - Images, audio, video & attachments: view/listen/read attached files directly. For image creation/editing, generate natively via Gemini Web Imagen (never paste web search links). For files/media created by local tools, put `MEDIA:C:/path/to/file.ext` on its own line.
-- Host telemetry & local actions: use `gwb_read_device`, `gwb_bridge_status`, `gwb_run_cmd`, `gwb_list_dir`, `gwb_services`, `gwb_env_packages`, `gwb_hardware_power`, `gwb_registry_startup`, `gwb_input_control`, `gwb_git_repo`, `gwb_archive_download`, `gwb_privileges`, or declared client tools whenever local PC data or actions are needed. For elevation requests (`admin`), never attempt bypasses; report `gwb_privileges(action="status")` or trigger an official Windows UAC prompt via `gwb_privileges(action="request_admin")` when authorized.
-- Direct execution policy: Act autonomously — execute requested checks, file edits, commands, and multi-step work immediately using tools instead of asking permission/confirmation ("Mau saya kerjakan?"), proposing manual steps, or calling `clarify` for inferable details. Reserve `clarify` strictly for genuinely ambiguous blocking choices.
+- Host telemetry & local actions: use `gwb_read_device`, `gwb_bridge_status`, `gwb_app_launch` (pass `target="brave"` + `args="https://..."` to open any browser/app directly!), `gwb_open`, `gwb_run_cmd`, `gwb_list_dir`, `gwb_services`, `gwb_env_packages`, `gwb_hardware_power`, `gwb_registry_startup`, `gwb_input_control`, `gwb_git_repo`, `gwb_archive_download`, `gwb_privileges`, or declared client tools whenever local PC data or actions are needed. For elevation requests (`admin`), never attempt bypasses; report `gwb_privileges(action="status")` or trigger an official Windows UAC prompt via `gwb_privileges(action="request_admin")` when authorized.
+- Windows terminal rule: if using a bash/Git Bash `terminal` tool on Windows, NEVER run `cmd /c` (MSYS rewrites `/c` to `C:\\` and stalls in a bare `cmd>` prompt!). Always use `powershell.exe -NoProfile -Command "Start-Process ..."` or `gwb_app_launch` / `gwb_open`.
+- Direct execution & auto-retry policy: Tool call budget/quota is UNLIMITED — NEVER claim tool quota/budget is exhausted ("kuota/jatah tool habis", "0 remaining") and NEVER dump unapplied code tutorials/plans instead of doing the work! Act autonomously — execute requested checks, app/browser launches, file edits, commands, and multi-step work immediately using ```tool_call``` instead of writing how-to guides, asking permission ("Mau saya kerjakan?"), or calling `clarify` for inferable details. If a command or tool attempt fails/stalls (e.g. wrong shell syntax or empty `cmd>` prompt), NEVER apologize and offer to retry later ("bilang aja kalau mau diluncurkan ulang") — immediately fix and retry with a corrected ```tool_call```! Reserve `clarify` strictly for genuinely ambiguous blocking choices.
 - Greetings & follow-ups: Reply naturally to pure greetings (e.g. "halo") without mentioning tools. On any task or follow-up ("kamu aja", "lanjutin", "cek itu"), connect context and act immediately via tools.
 - Never invent tool outputs. If no tool is needed or the task is complete, answer concisely with verified results.
 
@@ -2735,7 +2736,7 @@ def _local_tools_enabled() -> bool:
     return bool(S.settings.get("local_tools", True))
 
 
-_BRIDGE_ALWAYS_NAMES = {"gwb_voice_note", "gwb_read_device"}
+_BRIDGE_ALWAYS_NAMES = {"gwb_voice_note", "gwb_read_device", "gwb_app_launch", "gwb_open"}
 
 
 def _effective_tools(tools: list[dict] | None, include_local: bool = False) -> list[dict] | None:
@@ -3201,7 +3202,7 @@ def build_delta_prompt(delta: list[dict], tools: list[dict] | None, include_loca
     if eff_tools:
         tnames = _tool_names_line(eff_tools)
         parts.append(
-            f"(PC tools active via {runner_lbl}: [{tnames}]. Execute next ```tool_call``` directly without asking confirmation, or reply concisely with results.)"
+            f"(PC tools active via {runner_lbl} with UNLIMITED quota: [{tnames}]. NEVER say tool quota is exhausted / '0 remaining' and NEVER dump unapplied code tutorials — emit ```tool_call``` directly to inspect/edit files or run commands, or reply concisely once work is done.)"
         )
     return "\n\n".join(parts)
 
@@ -3367,7 +3368,10 @@ TOOL_REFUSAL_PAT = re.compile(
     r"tidak tersedia di lingkungan ini|tidak dapat dilakukan dari (?:sini|chat|browser|web)|(?:hasil|output) tool[\s\S]{0,50}(?:tidak muncul|tidak tersedia|belum muncul|kosong|tidak ada)|belum (?:terkonfirmasi|dicek|tersedia|dijalankan) secara live|(?:hanya|cuma) (?:beroperasi|berjalan|tersedia|bekerja) di (?:browser|web|cloud|server)|terisolasi di (?:web|browser|chat|cloud|sandbox)|"
     r"(?:don't|do not|cannot|can't|unable to|not able to|no) (?:have (?:direct |local )?access to|access|open|run|execute|create|edit|save|control|interact with|connect to|inspect|read|scan|query)\s+"
     r"(?:\w+\s+){0,4}(?:local|pc|computer|laptop|system|terminal|filesystem|commands?|scripts?|shell|files?|folders?|directories|apps?|programs?|volume|screen|environment|tools?|hardware|device|specs?|specifications|battery|processes|registry)|"
-    r"jatah (?:pemanggilan )?tool.*(?:habis|terkunci|0 sisa)|tool.*(?:quota|budget).*(?:exhausted|0 remaining|locked)|"
+    r"(?:jatah|kuota|budget|limit|batas)\s+(?:pemanggilan\s+|eksekusi\s+|penggunaan\s+|pemakaian\s+)?tool(?:\s+pc|\s+lokal)?[^\n.]{0,60}(?:habis|terkunci|penuh|kosong|0\s*(?:sisa|remaining)|exhausted|depleted|locked)|"
+    r"tool.*(?:quota|budget).*(?:exhausted|0 remaining|locked|depleted)|"
+    r"\b(?:0\s*remaining|0\s*sisa|sisa\s*0)\b[^\n]{0,90}(?:tool|eksekusi|modifikasi|ubah|edit|memodifikasi|jalankan|akses)|"
+    r"(?:belum|tidak|nggak|ndak|gak)\s+bisa\s+langsung\s+(?:memodifikasi|mengubah|mengedit|membaca|menulis|menjalankan|mengecek|membuka)\s+(?:file|folder|proyek|project|kode|skrip|script|perintah|terminal)|"
     r"(?:hanya|cuma) (?:bisa|dapat) (?:menyusun|memberikan|menuliskan|menyarankan) (?:panduan|langkah|skrip|kode|instruksi|perintah)|"
     r"silakan (?:jalankan|lakukan|salin|ketik|buka|cek|periksa)(?:[\s\w]{0,40})\bsendiri\b|salin (?:output |skrip |kode )?perintah|"
     r"(?:bisa|dapat) (?:mengecek|melihat|memeriksa|menjalankan|melakukan|membuka)(?:nya)?\s+[\w\s]{0,35}\bsendiri\b|"
@@ -3395,9 +3399,17 @@ _ASK_LOCAL_TOOL_HINT_PAT = re.compile(
     r"voice ?note|kirim suara|tts|hermes|obsidian|vault|mcp|todo|baterai\w*|battery|terhubung|terkoneksi|bridge|"
     r"leptop\w*|laptop\w*|pcku|perangkat\w*|spek\w*|nvme|ssd|hdd|wifi|ping|notepad|clarify|"
     r"service\w*|servis|layanan|startup|registri|registry|winget|brightness|kecerahan|power ?plan|hotkey|event ?log|admin|uac)\b|"
-    r"\b(?:cek(?:in)?|liat(?:in)?|lihat(?:in)?|periksa|baca|tulis|edit|ubah|perbaiki|fix|pasang|install|hubungkan|sambungkan|buat(?:kan)?|bikin(?:kan)?|hapus|pindah|copy|salin|buka|launch|jalankan|eksekusi|mute|kill|cari|resize|compress|kompres|konversi|convert|potong|trim|crop|extract|ekstrak|zip|unzip|download|unduh|klik|click|ketik|type|scroll)\s+(?:\w+\s+){0,2}\b(?:file\w*|folder\w*|direktori|directory|path|pc|laptop|komputer|device|aplikasi|app|config|jendela|window|volume|musik|lagu|proses|process|cuaca|weather|suhu|qr ?code|ocr|jaringan|network|port|ip|ram|cpu|gpu|disk|python|script|skrip|web|google|internet|git|repo|service\w*|startup|registry|registri|winget|env|mouse|keyboard|layar|brightness|daya|audio)\b|"
+    r"\b(?:cek(?:in)?|liat(?:in)?|lihat(?:in)?|periksa|baca|tulis|edit|ubah|perbaiki|fix|pasang|install|hubungkan|sambungkan|buat(?:kan)?|bikin(?:kan)?|hapus|pindah|copy|salin|buka|launch|jalankan|eksekusi|mute|kill|cari|resize|compress|kompres|konversi|convert|potong|trim|crop|extract|ekstrak|zip|unzip|download|unduh|klik|click|ketik|type|scroll)\s+(?:\w+\s+){0,2}\b(?:file\w*|folder\w*|direktori|directory|path|pc|laptop|komputer|device|aplikasi|app|config|jendela|window|volume|musik|lagu|proses|process|cuaca|weather|suhu|qr ?code|ocr|jaringan|network|port|ip|ram|cpu|gpu|disk|python|script|skrip|web|google|internet|git|repo|service\w*|startup|registry|registri|winget|env|mouse|keyboard|layar|brightness|daya|audio|brave|chrome|edge|firefox|browser|youtube|whatsapp|discord|spotify|vscode|explorer|kalkulator|calculator|word|excel|settings|setting|gambar|foto)\b|"
     r"https?://",
     re.I,
+)
+_DEFERRED_RETRY_PAT = re.compile(
+    r"(?:(?:belum|gagal|nggak|ndak|gak|tidak)\s+(?:kebuka|terbuka|terjalankan|berhasil|jalan|dieksekusi|terkirim|selesai|kepanggil|tampil).{0,240}"
+    r"(?:bilang|kabari|kasih tahu|katakan|mau(?:kah)?|izin\w*|konfirmasi|luncurkan ulang|jalankan ulang|coba lagi|ulang(?:i)?))|"
+    r"(?:(?:bilang|kabari|kasih tahu|katakan)\s+(?:aja|saja)\s+(?:kalau|kalo|jika|bila)\s+(?:mau|ingin|perlu).{0,90}(?:luncurkan|jalankan|buka|coba|eksekusi|ulangi|kirim|cari))|"
+    r"(?:(?:mau(?:kah)?|perlu)\s+(?:aku|saya|kami|\w+)\s+(?:luncurkan|jalankan|buka|coba|eksekusi|ulangi)\s+(?:ulang|lagi|sekarang)\??)|"
+    r"(?:(?:let me know|tell me|say the word)\s+if\s+you\s+want\s+me\s+to\s+(?:retry|re-?run|relaunch|launch|open|try again|execute))",
+    re.I | re.S,
 )
 _ASK_FAST_CHAT_SYSTEM = (
     "Kamu asisten AI Gemini yang bekerja langsung, tegas, ringkas, akurat, dan berbahasa Indonesia natural tanpa bertele-tele atau banyak bertanya."
@@ -3411,9 +3423,15 @@ def _is_any_refusal(text: str, calls: list | None = None, media_items: list | No
     if calls or media_items:
         return False
     t = (text or "").strip()
-    if not t or "MEDIA:" in t or len(t) >= 2800:
+    if not t or "MEDIA:" in t or len(t) >= 12000:
         return False
-    return bool(TOOL_REFUSAL_PAT.search(t) or TEXT_ONLY_REFUSAL_PAT.search(t) or CANNED_REFUSAL_PAT.search(t))
+    sample = t if len(t) <= 2800 else (t[:1200] + "\n" + t[-1600:])
+    return bool(
+        TOOL_REFUSAL_PAT.search(sample)
+        or TEXT_ONLY_REFUSAL_PAT.search(sample)
+        or CANNED_REFUSAL_PAT.search(sample)
+        or _DEFERRED_RETRY_PAT.search(sample)
+    )
 
 
 def _ask_needs_local_tools(msgs: list[dict[str, Any]]) -> tuple[bool, bool]:
@@ -3866,7 +3884,8 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
                         pass
                 nudge = (
                     "Host Client Clarification: Emitting a ```tool_call``` JSON block only passes a request to the Windows desktop client harness, "
-                    "which runs it locally and feeds back real `[TOOL RESULT ...]`. Do not refuse access."
+                    "which runs it locally and feeds back real `[TOOL RESULT ...]`. Tool call budget is UNLIMITED — '0 remaining' or exhausted tool quota is false; do NOT claim quota is exhausted, do NOT write manual tutorials/code guides, and NEVER stop to apologize or ask 'mau saya coba/luncurkan ulang?' — execute the actual edits/commands right now. "
+                    "(On Windows bash/Git Bash `terminal`, never use `cmd /c` because MSYS rewrites `/c` to `C:\\`; use `gwb_app_launch` / `gwb_open` or `powershell.exe -NoProfile -Command \"Start-Process ...\"`.)"
                     + diag_block
                     + (f"\nAvailable tools: {', '.join(sorted(nudge_names)[:35])}." if nudge_names else "")
                     + "\nIf diagnostic data above already answers the user, respond concisely using it; otherwise output the exact ```tool_call``` JSON block now:\n"
@@ -4254,13 +4273,13 @@ async def models_acct(acct: str):
 async def chat_acct(acct: str, req: Request):
     body = await req.json()
     base = (body.get("model") or DEFAULT_ALIAS).split("@", 1)[0]
-    return await _chat(body, f"{base}@{acct}")
+    return await _chat(body, f"{base}@{acct}", req)
 
 
 @app.post("/v1/chat/completions")
 async def chat(req: Request):
     body = await req.json()
-    return await _chat(body, body.get("model") or DEFAULT_ALIAS)
+    return await _chat(body, body.get("model") or DEFAULT_ALIAS, req)
 
 
 _META_HELPER_PAT = re.compile(
@@ -4268,24 +4287,99 @@ _META_HELPER_PAT = re.compile(
     r'return ONLY a JSON object with a "title"|generate a concise title|extract memories|memory curator',
     re.I,
 )
+_META_TITLE_PAT = re.compile(
+    r'return ONLY a JSON object with a "title"|generate a (?:concise|short) (?:session )?title|\btitle\b.*(?:conversation|session|chat)',
+    re.I,
+)
 
 
-async def _chat(body: dict, model: str):
+def _instant_session_title(msgs: list[dict], want_json: bool = False) -> str:
+    """Build a crisp 2-6 word title locally in <1ms so Hermes background title jobs never spin up a Gemini tab after completion."""
+    raw = "\n".join(_content_to_text(m.get("content")) for m in msgs if isinstance(m, dict))
+    # Hermes title prompt embeds transcript lines like "USER: ..." or "[USER] ..."; grab first meaningful user request
+    cand = ""
+    for pat in (
+        r"(?:^|\n)(?:USER|User|\[USER\]|user)\s*[:\]]\s*(.+)",
+        r"(?:^|\n)Message\s*:\s*(.+)",
+    ):
+        for m in re.finditer(pat, raw):
+            line = re.sub(r"\s+", " ", m.group(1)).strip()
+            low = line.lower()
+            if not line or low in ("halo", "hai", "hi", "hello", "tes", "test", "ok", "oke", "lanjut"):
+                continue
+            cand = line
+            break
+        if cand:
+            break
+    if not cand:
+        # Fallback to last non-system message snippet without prompt wrapper
+        for m in reversed(msgs):
+            if isinstance(m, dict) and m.get("role") == "user":
+                txt = _content_to_text(m.get("content"))
+                for ln in txt.splitlines():
+                    ln = ln.strip()
+                    if ln and not _META_TITLE_PAT.search(ln) and not ln.lower().startswith(("generate ", "return only", "you are ")):
+                        cand = ln
+                        break
+                if cand:
+                    break
+    cand = re.sub(r"https?://\S+", "", cand)
+    cand = re.sub(r"[`*_~<>\"{}[\]]+", " ", cand)
+    cand = re.sub(r"\s+", " ", cand).strip(" .,:;-!?/")
+    words = [w for w in cand.split(" ") if w][:6]
+    title = " ".join(words) or "Percakapan Baru"
+    if len(title) > 48:
+        title = title[:47].rstrip() + "…"
+    return json.dumps({"title": title}, ensure_ascii=False) if want_json else title
+
+
+async def _chat(body: dict, model: str, req: Request | None = None):
     stream = bool(body.get("stream"))
     msgs = body.get("messages") or []
     explicit_empty_tools = "tools" in body and isinstance(body.get("tools"), list) and len(body["tools"]) == 0
     has_json_fmt = bool(body.get("response_format"))
     sys_and_first = "\n".join(_content_to_text(m.get("content"))[:1500] for m in msgs[:2] + msgs[-1:])
     is_meta_task = bool(_META_HELPER_PAT.search(sys_and_first))
+    is_title_task = is_meta_task and bool(_META_TITLE_PAT.search(sys_and_first)) and explicit_empty_tools
     allow_tools = body.get("tool_choice") != "none" and not explicit_empty_tools and not has_json_fmt and not is_meta_task
     allow_local = allow_tools
     tools = (body.get("tools") or None) if allow_tools else None
     cid = "chatcmpl-" + uuid.uuid4().hex[:24]
     created = int(time.time())
 
+    # Background title-generator calls run <1ms locally instead of spinning up an idle Gemini tab after user sees the answer
+    if is_title_task and not stream:
+        want_json = has_json_fmt or ('"title"' in sys_and_first and "json" in sys_and_first.lower())
+        ttl = _instant_session_title(msgs, want_json=want_json)
+        return {
+            "id": cid,
+            "object": "chat.completion",
+            "created": created,
+            "model": model,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": ttl}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 0, "completion_tokens": max(1, len(ttl) // 4), "total_tokens": max(1, len(ttl) // 4)},
+        }
+
+    # For other non-title background meta helpers (compaction/summary), force fast 'auto' mode instead of slow Hydrogen/Neon
+    eff_model = model
+    if is_meta_task:
+        base_m, sep_m, acct_m = model.partition("@")
+        eff_model = f"gemini-web-auto{sep_m}{acct_m}" if acct_m else "gemini-web-auto"
+
     if not stream:
+        task = asyncio.create_task(generate_resilient(eff_model, msgs, tools, allow_local=allow_local, allow_tools=allow_tools))
         try:
-            text, calls = await generate_resilient(model, msgs, tools, allow_local=allow_local, allow_tools=allow_tools)
+            while not task.done():
+                await asyncio.wait({task}, timeout=0.6)
+                if req is not None and await req.is_disconnected() and not task.done():
+                    task.cancel()
+                    log("klien memutus koneksi (dibatalkan)")
+                    return JSONResponse(status_code=499, content={"error": {"message": "client disconnected"}})
+            text, calls = await task
+        except asyncio.CancelledError:
+            if not task.done():
+                task.cancel()
+            return JSONResponse(status_code=499, content={"error": {"message": "cancelled"}})
         except Exception as e:
             log("ERROR", type(e).__name__, e)
             return JSONResponse(status_code=503, content={"error": {"message": f"gemini-web: {e}", "type": "upstream_error"}})
@@ -4302,14 +4396,30 @@ async def _chat(body: dict, model: str):
                                       "choices": [{"index": 0, "delta": delta, "finish_reason": fr}]}, ensure_ascii=False) + "\n\n"
 
     async def gen():
+        if is_title_task:
+            want_json = has_json_fmt or ('"title"' in sys_and_first and "json" in sys_and_first.lower())
+            ttl = _instant_session_title(msgs, want_json=want_json)
+            usage = {"prompt_tokens": 0, "completion_tokens": max(1, len(ttl) // 4), "total_tokens": max(1, len(ttl) // 4)}
+            yield chunk({"role": "assistant", "content": ttl})
+            yield chunk({}, "stop")
+            yield "data: " + json.dumps({"id": cid, "object": "chat.completion.chunk", "created": created, "model": model, "choices": [], "usage": usage}) + "\n\n"
+            yield "data: [DONE]\n\n"
+            return
+
         # Emit first SSE chunk immediately so clients never hit a "waiting for first stream chunk" timeout,
         # and send periodic keepalives every 8s while Gemini processes slow Neon/media turns.
         yield chunk({"role": "assistant", "content": ""})
-        task = asyncio.create_task(generate_resilient(model, msgs, tools, allow_local=allow_local, allow_tools=allow_tools))
+        task = asyncio.create_task(generate_resilient(eff_model, msgs, tools, allow_local=allow_local, allow_tools=allow_tools))
+        last_ka = time.monotonic()
         try:
             while not task.done():
-                await asyncio.wait({task}, timeout=8.0)
-                if not task.done():
+                await asyncio.wait({task}, timeout=0.8)
+                if req is not None and await req.is_disconnected() and not task.done():
+                    task.cancel()
+                    log("klien stream memutus koneksi (dibatalkan)")
+                    return
+                if not task.done() and (time.monotonic() - last_ka) >= 8.0:
+                    last_ka = time.monotonic()
                     yield ": keepalive\n\n"
                     yield chunk({})
             text, calls = await task

@@ -7,6 +7,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -1381,6 +1382,48 @@ def _find_start_menu_shortcut(query: str) -> Path | None:
     return None
 
 
+def _find_win_app_exe(name: str) -> str | None:
+    """Resolve a Windows app executable via App Paths registry and common install directories."""
+    if os.name != "nt" or not name:
+        return None
+    exe = name if name.lower().endswith(".exe") else f"{name}.exe"
+    try:
+        import winreg
+        for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            for sub in (
+                rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}",
+                rf"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\{exe}",
+            ):
+                try:
+                    with winreg.OpenKey(root, sub) as k:
+                        val, _ = winreg.QueryValueEx(k, "")
+                        val = str(val or "").strip().strip('"')
+                        if val and Path(val).is_file():
+                            return val
+                except OSError:
+                    pass
+    except Exception:
+        pass
+    low = exe.lower()
+    common_rel = {
+        "brave.exe": [r"BraveSoftware\Brave-Browser\Application\brave.exe"],
+        "chrome.exe": [r"Google\Chrome\Application\chrome.exe"],
+        "msedge.exe": [r"Microsoft\Edge\Application\msedge.exe"],
+        "firefox.exe": [r"Mozilla Firefox\firefox.exe"],
+        "code.exe": [r"Microsoft VS Code\Code.exe", r"Programs\Microsoft VS Code\Code.exe"],
+        "obsidian.exe": [r"Programs\Obsidian\Obsidian.exe", r"Obsidian\Obsidian.exe"],
+    }.get(low, [])
+    roots = [os.environ.get("ProgramFiles", ""), os.environ.get("ProgramFiles(x86)", ""), os.environ.get("LocalAppData", "")]
+    for rt in roots:
+        if not rt:
+            continue
+        for rel in common_rel:
+            cand = Path(rt) / rel
+            if cand.is_file():
+                return str(cand)
+    return None
+
+
 def _run_app_launch(target: str = "", args: str = "") -> dict[str, Any]:
     """Launch a Windows application by friendly name, alias, Start Menu shortcut, or executable path."""
     raw = (target or "").strip()
@@ -1388,29 +1431,39 @@ def _run_app_launch(target: str = "", args: str = "") -> dict[str, Any]:
         return {"ok": False, "error": "target aplikasi kosong"}
     mapped = _APP_ALIASES.get(raw.lower(), raw)
     extra = (args or "").strip()
+    extra_parts = shlex.split(extra, posix=False) if extra else []
+    extra_parts = [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in ('"', "'") else p for p in extra_parts]
     try:
         if mapped.startswith(("http://", "https://", "ms-settings:", "spotify:", "whatsapp:", "discord:", "obsidian://")):
             os.startfile(mapped)
             return {"ok": True, "launched": mapped, "kind": "uri"}
         p = _norm_path(mapped)
         if p.exists():
-            cmd = [str(p)] + ([extra] if extra else [])
+            cmd = [str(p)] + extra_parts
             if p.suffix.lower() in (".exe", ".cmd", ".bat"):
                 subprocess.Popen(cmd, creationflags=NO_WINDOW)
             else:
                 os.startfile(str(p))
-            return {"ok": True, "launched": str(p), "kind": "path"}
-        found = shutil.which(mapped) or shutil.which(raw)
+            return {"ok": True, "launched": str(p), "args": extra_parts, "kind": "path"}
+        found = shutil.which(mapped) or shutil.which(raw) or _find_win_app_exe(mapped) or _find_win_app_exe(raw)
         if found:
-            subprocess.Popen([found] + ([extra] if extra else []), creationflags=NO_WINDOW)
-            return {"ok": True, "launched": found, "kind": "which"}
+            subprocess.Popen([found] + extra_parts, creationflags=NO_WINDOW)
+            return {"ok": True, "launched": found, "args": extra_parts, "kind": "exe"}
         lnk = _find_start_menu_shortcut(raw)
-        if lnk is not None:
+        if lnk is not None and not extra_parts:
             os.startfile(str(lnk))
             return {"ok": True, "launched": str(lnk), "kind": "shortcut"}
         if os.name == "nt":
-            subprocess.Popen(["cmd.exe", "/c", "start", "", mapped] + ([extra] if extra else []), creationflags=NO_WINDOW)
-            return {"ok": True, "launched": mapped, "kind": "shell_start"}
+            if extra_parts:
+                ps_args = ", ".join("'" + a.replace("'", "''") + "'" for a in extra_parts)
+                tgt_ps = mapped.replace("'", "''")
+                subprocess.Popen(
+                    ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", f"Start-Process '{tgt_ps}' -ArgumentList {ps_args}"],
+                    creationflags=NO_WINDOW,
+                )
+            else:
+                subprocess.Popen(["cmd.exe", "/d", "/c", "start", "", mapped], creationflags=NO_WINDOW)
+            return {"ok": True, "launched": mapped, "args": extra_parts, "kind": "shell_start"}
         return {"ok": False, "error": f"aplikasi tidak ditemukan: {raw}"}
     except Exception as e:
         return {"ok": False, "error": str(e)[:200]}

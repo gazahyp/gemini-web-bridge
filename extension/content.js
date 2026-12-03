@@ -1213,24 +1213,92 @@
     }
     return null;
   }
+  const _UPGRADE_CTA_RE = /\b(?:upgrade|tingkatkan|coba|try|get|dapatkan|subscribe|berlangganan|kelola|manage)\b/i;
+  function _matchExplicitPlan(txt) {
+    const u = String(txt || "").toUpperCase();
+    if (!u) return "";
+    if (/\b(?:GOOGLE\s+)?AI\s+ULTRA\b|\bGEMINI\s+ULTRA\b|^\s*ULTRA\s*$/.test(u)) return "ultra";
+    if (/\b(?:GOOGLE\s+)?AI\s+PRO\b|\bGEMINI\s+ADVANCED\b|^\s*PRO\s*$/.test(u)) return "pro";
+    if (/\b(?:GOOGLE\s+)?AI\s+PLUS\b|\bGEMINI\s+PLUS\b|^\s*PLUS\s*$/.test(u)) return "plus";
+    return "";
+  }
+  function _wizTierText() {
+    try {
+      const w = window.WIZ_global_data;
+      if (!w || typeof w !== "object") return "";
+      const out = [];
+      for (const [k, v] of Object.entries(w)) {
+        if (typeof v === "string" && /plus|pro|ultra|advanced|upsell|tier|plan|one\.google/i.test(v)) out.push(`${k}:${v}`);
+      }
+      return out.join("\n");
+    } catch (_) { return ""; }
+  }
   function tierFromDom() {
     try {
-      const hdr = document.querySelector('[class*="attribution"], [class*="pill-ui-logo"], bard-mode-switcher, header');
-      const t = (hdr?.innerText || "").toUpperCase();
-      if (/\bAI\s+ULTRA\b|\bULTRA\b/.test(t)) return "ultra";
-      if (/\bAI\s+PRO\b|\bPRO\b/.test(t)) return "pro";
-      if (document.querySelector('[data-mode-id="upsell_MODE_CATEGORY_ULTRA"]')) return "pro";
-      if (document.querySelector('[data-mode-id*="upsell_"]')) return "free";
+      // 1) Explicit active plan pill / attribution badge (excluding upgrade buttons/links)
+      const badgeSels = '[class*="attribution"], [class*="pill-ui-logo"], bard-logo, [data-test-id*="attribution"], [class*="plan-badge"], [class*="tier-badge"]';
+      for (const el of deepAll(document, badgeSels)) {
+        if (el.closest?.('a[href*="one.google.com"], [class*="upsell" i], [data-test-id*="upsell" i], [data-test-id*="upgrade" i]')) continue;
+        const txt = (el.innerText || el.textContent || "").trim();
+        if (!txt || txt.length > 60 || _UPGRADE_CTA_RE.test(txt)) continue;
+        const p = _matchExplicitPlan(txt);
+        if (p) return p;
+      }
+      // 2) Inspect WIZ_global_data session flags/strings for current plan
+      const wiz = _wizTierText();
+      if (wiz) {
+        if (/"?(?:Google\s+)?AI\s+Ultra"?|Gemini\s+Ultra/i.test(wiz) && !/upsell.*ultra/i.test(wiz)) return "ultra";
+        if (/"?(?:Google\s+)?AI\s+Plus"?|Gemini\s+Plus|AI_PLUS|PLUS_PLAN/i.test(wiz) && !/upsell.*plus/i.test(wiz)) return "plus";
+        if (/"?(?:Google\s+)?AI\s+Pro"?|Gemini\s+Advanced/i.test(wiz) && !/upsell.*pro/i.test(wiz)) return "pro";
+      }
+      // 3) Inspect upgrade CTAs & upsell mode IDs to infer current rank below the offered upgrade
+      let offersPlus = !!deepAll(document, '[data-mode-id*="upsell_MODE_CATEGORY_PLUS"]').length;
+      let offersPro = !!deepAll(document, '[data-mode-id*="upsell_MODE_CATEGORY_PRO"], [data-mode-id*="upsell_MODE_CATEGORY_THINKING"], [data-mode-id*="upsell_MODE_CATEGORY_ADVANCED"]').length;
+      let offersUltra = !!deepAll(document, '[data-mode-id="upsell_MODE_CATEGORY_ULTRA"]').length;
+      for (const el of deepAll(document, 'a[href*="one.google.com"], [data-test-id*="upsell"], [data-test-id*="upgrade"], [class*="upsell" i], header button, header a, bard-sidenav button, bard-sidenav a')) {
+        const txt = `${el.innerText || ""} ${el.getAttribute?.("aria-label") || ""}`.trim();
+        if (!txt || txt.length > 140) continue;
+        if (!_UPGRADE_CTA_RE.test(txt) && !/one\.google\.com/i.test(el.getAttribute?.("href") || "")) continue;
+        if (/\b(?:AI\s+)?Plus\b/i.test(txt)) offersPlus = true;
+        if (/\b(?:AI\s+)?Pro\b|\bAdvanced\b/i.test(txt)) offersPro = true;
+        if (/\b(?:AI\s+)?Ultra\b/i.test(txt)) offersUltra = true;
+      }
+      if (offersPlus) return "free";
+      if (offersPro) return "plus";
+      if (offersUltra) return "pro";
       return tierFromHtml(document.documentElement?.innerHTML || "");
     } catch (_) {}
     return "";
   }
   function tierFromHtml(html) {
     if (!html) return "";
-    if (/upsell_MODE_CATEGORY_ULTRA/i.test(html)) return "pro";
-    if (/upsell_MODE_CATEGORY_(PRO|THINKING|ADVANCED|PLUS)/i.test(html)) return "free";
-    if (/"AI Ultra"|"Google AI Ultra"|Gemini Ultra/i.test(html)) return "ultra";
-    if (/"AI Pro"|"Google AI Pro"|Gemini Advanced/i.test(html)) return "pro";
+    // Prefer attribution / pill snippets & WIZ_global_data block over static marketing JS templates
+    const attrM = html.match(/class="[^"]*(?:attribution|pill-ui-logo|plan-badge|tier-badge)[^"]*"[^>]*>([\s\S]{1,160}?)<\//gi) || [];
+    for (const seg of attrM) {
+      const clean = seg.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+      if (clean && !_UPGRADE_CTA_RE.test(clean)) {
+        const p = _matchExplicitPlan(clean);
+        if (p) return p;
+      }
+    }
+    const wizM = html.match(/window\.WIZ_global_data\s*=\s*(\{[\s\S]*?\});\s*<\/script>/i);
+    const scope = wizM ? wizM[1] : "";
+    const check = scope || html;
+    if (/upsell_MODE_CATEGORY_PLUS/i.test(check) || /(?:upgrade|tingkatkan|coba|try|get|dapatkan)[^"'<]{0,40}(?:Google\s+)?(?:AI\s+)?Plus\b/i.test(html)) {
+      return "free";
+    }
+    const hasUltraUpsell = /upsell_MODE_CATEGORY_ULTRA/i.test(check);
+    const hasProUpsell = /upsell_MODE_CATEGORY_(PRO|THINKING|ADVANCED)/i.test(check);
+    const mentionsPlus = /"(?:Google\s+)?AI\s+Plus"|Gemini\s+Plus|Google\s+One\s+AI\s+Plus|\bAI_PLUS\b/i.test(html);
+    if (mentionsPlus && (hasProUpsell || /(?:upgrade|tingkatkan|coba|dapatkan)[^"'<]{0,40}(?:Google\s+)?(?:AI\s+)?Pro\b/i.test(html))) {
+      return "plus";
+    }
+    if (mentionsPlus && !hasUltraUpsell && !/upsell_MODE_CATEGORY_PLUS/i.test(html)) return "plus";
+    if (hasProUpsell) return "free";
+    if (hasUltraUpsell) return "pro";
+    if (/"AI Ultra"|"Google AI Ultra"|Gemini Ultra/i.test(check)) return "ultra";
+    if (/"AI Pro"|"Google AI Pro"|Gemini Advanced/i.test(check)) return "pro";
+    if (mentionsPlus) return "plus";
     return "";
   }
   function normalizePhotoUrl(raw) {
@@ -1283,7 +1351,7 @@
     const curPhoto = curEm ? photoFromDom() : "";
     if (curEm && !IGNORED_EMAIL_RE.test(curEm) && curTier && curPhoto) {
       seen.add(curEm);
-      out.push({ index: curIdx, email: curEm, key: "dom", tier: curTier, photo: curPhoto });
+      out.push({ index: curIdx, email: curEm, key: "dom", tier: curTier, tier_source: "dom", photo: curPhoto });
     }
     for (let n = 0; n < max; n++) {
       if (out.some((x) => x.index === n)) continue;
@@ -1299,7 +1367,7 @@
       const found = emailFromHtml(html);
       if (!found || (n > 0 && landedIdx !== n) || seen.has(found.email)) break; // no more accounts
       seen.add(found.email);
-      out.push({ index: n, email: found.email, key: found.key, tier: tierFromHtml(html), photo: photoFromHtml(html) });
+      out.push({ index: n, email: found.email, key: found.key, tier: tierFromHtml(html), tier_source: "html", photo: photoFromHtml(html) });
     }
     return out.sort((a, b) => a.index - b.index);
   }
@@ -1322,7 +1390,7 @@
 
   function pingInfo() {
     const inp = first(SEL.input);
-    return { ready: document.readyState === "complete" || !!inp, hasInput: !!inp, account: account(), email: email(), signedOut: signedOut() };
+    return { ready: document.readyState === "complete" || !!inp, hasInput: !!inp, account: account(), email: email(), tier: tierFromDom(), signedOut: signedOut() };
   }
 
   // Native WebView2 entry point (called from wvengine.py via evaluate_js)
@@ -1420,7 +1488,7 @@
     lastStableKey = "";
   }
 
-  const PC_HINT_RE = /(?:[a-z]:\\|~\/|\bgwb_\w+|\b(?:leptop\w*|laptop\w*|komputer\w*|pcku|pc\s+(?:ini|saya|ku|gw|gue)|my\s+(?:pc|computer|laptop)|device\s+(?:ini|info|status)|perangkat\w*|spek\w*|specs?|terhubung\s+(?:ke|dgn|dengan)\s*(?:pc|laptop|bridge|komputer)?|terkoneksi|bridge\s*(?:pc|status)|cmd|powershell|terminal|screenshot|tangkap layar|clipboard|voice ?note|obsidian|hermes\s*(?:memori|vault|skill)|mcp|todo|disk|ssd|hdd|baterai\w*|battery|service\w*|servis|layanan|startup|registri|registry|winget|brightness|kecerahan|power ?plan|hotkey|event ?log|admin|uac)\b|(?:baca|tulis|edit|ubah|perbaiki|fix|pasang|install|hapus|simpan|buat(?:kan)?|bikin(?:kan)?|cek(?:in)?|liat(?:in)?|lihat(?:in)?|periksa|buka|tutup|jalankan|run|ekstrak|zip|unzip|download|unduh|klik|click|ketik|type|scroll)\s+(?:\w+\s+){0,2}\b(?:file\w*|folder\w*|direktori|desktop|downloads|documents|dokumen|aplikasi|app|jendela|window|volume|wifi|jaringan|proses|process|notepad|python|script|skrip|memori|catatan|git|repo|service\w*|startup|registri|registry|winget|env|mouse|keyboard|layar|brightness|daya|audio)\b)/i;
+  const PC_HINT_RE = /(?:[a-z]:\\|~\/|\bgwb_\w+|\b(?:leptop\w*|laptop\w*|komputer\w*|pcku|pc\s+(?:ini|saya|ku|gw|gue)|my\s+(?:pc|computer|laptop)|device\s+(?:ini|info|status)|perangkat\w*|spek\w*|specs?|terhubung\s+(?:ke|dgn|dengan)\s*(?:pc|laptop|bridge|komputer)?|terkoneksi|bridge\s*(?:pc|status)|cmd|powershell|terminal|screenshot|tangkap layar|clipboard|voice ?note|obsidian|hermes\s*(?:memori|vault|skill)|mcp|todo|disk|ssd|hdd|baterai\w*|battery|service\w*|servis|layanan|startup|registri|registry|winget|brightness|kecerahan|power ?plan|hotkey|event ?log|admin|uac)\b|(?:baca|tulis|edit|ubah|perbaiki|fix|pasang|install|hapus|simpan|buat(?:kan)?|bikin(?:kan)?|cek(?:in)?|liat(?:in)?|lihat(?:in)?|periksa|buka|tutup|jalankan|run|ekstrak|zip|unzip|download|unduh|klik|click|ketik|type|scroll)\s+(?:\w+\s+){0,2}\b(?:file\w*|folder\w*|direktori|desktop|downloads|documents|dokumen|aplikasi|app|jendela|window|volume|wifi|jaringan|proses|process|notepad|python|script|skrip|memori|catatan|git|repo|service\w*|startup|registri|registry|winget|env|mouse|keyboard|layar|brightness|daya|audio|brave|chrome|edge|firefox|browser|youtube|whatsapp|discord|spotify|vscode|explorer|kalkulator|calculator|settings|setting|gambar|foto)\b)/i;
   const DEVICE_PREFLIGHT_RE = /\b(?:leptop\w*|laptop\w*|komputer\w*|pcku|perangkat\w*|spek\w*|specs?|baterai\w*|battery|uptime|bridge\s*status|(?:ram|cpu|gpu)\s+(?:pc|laptop|komputer|saya|ku|nya)|(?:cek|liat|lihat|periksa|status)\s+(?:\w+\s+){0,2}(?:pc|laptop|komputer|device|perangkat|ram|cpu|gpu|disk|wifi|jaringan|ip|bridge|admin|hak akses))\b/i;
 
   const BRIDGE_FOOTER = [

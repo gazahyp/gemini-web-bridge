@@ -379,9 +379,12 @@ class WebViewEngine:
             if not isinstance(data, dict):
                 return
             ts = float(data.get("saved_at") or 0)
+            tier_ver = int(data.get("tier_ver") or 0)
             glist = data.get("google_accounts") or []
             accts = data.get("accounts") or {}
             if isinstance(glist, list) and glist:
+                if tier_ver < 2:
+                    glist = [{**g, "tier": ""} if isinstance(g, dict) else g for g in glist]
                 self.server.S.google_accounts = glist
                 self.needs_login = False
             if isinstance(accts, dict):
@@ -395,7 +398,7 @@ class WebViewEngine:
                     except Exception:
                         pass
             self._cache_loaded_at = ts
-            if self.server.S.google_accounts:
+            if self.server.S.google_accounts and tier_ver >= 2:
                 self._last_reg_ok = ts
         except Exception:
             pass
@@ -404,6 +407,7 @@ class WebViewEngine:
         try:
             payload = {
                 "saved_at": time.time(),
+                "tier_ver": 2,
                 "google_accounts": self.server.S.google_accounts,
                 "accounts": {str(k): v for k, v in self.server.S.accounts.items()},
             }
@@ -1222,6 +1226,7 @@ class WebViewEngine:
                     "email": em,
                     "url": cur,
                     "last_seen": now,
+                    "tier": ping.get("tier") or prev.get("tier") or "",
                     "quota": prev.get("quota"),
                 }
                 self._refresh_slot_quotas(w, [acct], fresh=fresh)
@@ -1230,7 +1235,7 @@ class WebViewEngine:
             if isinstance(raw_list, list) and raw_list:
                 self.needs_login = False
                 self._last_reg_ok = time.time()
-                desc = [(g.get("index"), g.get("email"), g.get("key")) for g in raw_list if isinstance(g, dict)]
+                desc = [(g.get("index"), g.get("email"), g.get("key"), g.get("tier")) for g in raw_list if isinstance(g, dict)]
                 if desc != getattr(self.server.S, "_last_gacc", None):
                     self.server.S._last_gacc = desc
                     self.log("akun Google di WebView2:", desc)
@@ -1242,6 +1247,7 @@ class WebViewEngine:
                         "name": str(g.get("name") or ""),
                         "photo": str(g.get("photo") or prev_photos.get(int(g.get("index", 0)), "")),
                         "tier": str(g.get("tier") or ""),
+                        "tier_source": str(g.get("tier_source") or "html"),
                     }
                     for g in raw_list if isinstance(g, dict)
                 ]
