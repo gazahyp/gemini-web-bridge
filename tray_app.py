@@ -215,15 +215,13 @@ def _enable_dark_menus(*hwnds: int | None):
 
 
 def _prestyle_window(win: webview.Window):
-    """Apply WS_EX_TOOLWINDOW and app icon before Show() so no Python taskbar button ever appears."""
+    """Apply app icon before Show() so the taskbar/window button shows the Gemini Web Bridge icon."""
     try:
         native = getattr(win, "native", None)
         if native is None:
             return
         hwnd = int(native.Handle.ToInt64())
         u32 = ctypes.WinDLL("user32", use_last_error=True)
-        ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)
-        u32.SetWindowLongW(wt.HWND(hwnd), -20, (ex & ~0x00040000) | 0x00000080)
         if ICON_ICO.exists():
             hicon_sm = u32.LoadImageW(None, str(ICON_ICO), 1, 16, 16, 0x00000010)
             hicon_lg = u32.LoadImageW(None, str(ICON_ICO), 1, 48, 48, 0x00000010)
@@ -236,7 +234,7 @@ def _prestyle_window(win: webview.Window):
 
 
 def _style_window(win: webview.Window):
-    """Apply Windows 11 dark titlebar, rounded corners, toolwindow style, and icon without RecreateHandle."""
+    """Apply frameless Win11 dark rounded style while keeping WS_MINIMIZEBOX so taskbar click minimizes/restores."""
     try:
         native = getattr(win, "native", None)
         if native is None:
@@ -246,9 +244,8 @@ def _style_window(win: webview.Window):
             hwnd = int(native.Handle.ToInt64())
             u32 = ctypes.WinDLL("user32", use_last_error=True)
             st = u32.GetWindowLongW(wt.HWND(hwnd), -16)  # GWL_STYLE
-            u32.SetWindowLongW(wt.HWND(hwnd), -16, st & ~0x00CA0000)  # ~(WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX)
-            ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)  # GWL_EXSTYLE
-            u32.SetWindowLongW(wt.HWND(hwnd), -20, (ex & ~0x00040000) | 0x00000080)  # ~WS_EX_APPWINDOW | WS_EX_TOOLWINDOW
+            # Keep WS_MINIMIZEBOX (0x00020000) & WS_SYSMENU (0x00080000) so clicking the taskbar icon minimizes/restores
+            u32.SetWindowLongW(wt.HWND(hwnd), -16, (st & ~0x00C00000) | 0x000A0000)  # ~WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
             if ICON_ICO.exists():
                 hicon = u32.LoadImageW(None, str(ICON_ICO), 1, 32, 32, 0x00000010)  # IMAGE_ICON, LR_LOADFROMFILE
                 if hicon:
@@ -690,6 +687,18 @@ def main():
                 wvengine.trim_process_ws()
         threading.Thread(target=_job, daemon=True).start()
 
+    def _is_popup_visible() -> bool:
+        w = win_holder[0]
+        native = getattr(w, "native", None) if w else None
+        if native is None:
+            return bool(visible_flag[0])
+        try:
+            hwnd = wt.HWND(int(native.Handle.ToInt64()))
+            u32 = ctypes.WinDLL("user32", use_last_error=True)
+            return bool(u32.IsWindowVisible(hwnd)) and not bool(u32.IsIconic(hwnd))
+        except Exception:
+            return bool(visible_flag[0])
+
     def show_popup():
         w = win_holder[0]
         if w is None:
@@ -699,6 +708,15 @@ def main():
         visible_flag[0] = True
         wvengine.set_wv_mem_state(w, low=False, suspend=False)
         _set_opacity(w, 0.0)
+        try:
+            native = getattr(w, "native", None)
+            if native is not None:
+                hwnd = wt.HWND(int(native.Handle.ToInt64()))
+                u32 = ctypes.WinDLL("user32", use_last_error=True)
+                if u32.IsIconic(hwnd):
+                    u32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        except Exception:
+            pass
         px, py = _popup_pos()
         try:
             w.move(px, py)
@@ -770,7 +788,7 @@ def main():
         threading.Thread(target=_fade_out, daemon=True).start()
 
     def toggle_popup(_icon=None, _item=None):
-        if visible_flag[0]:
+        if _is_popup_visible():
             hide_popup(True)
         else:
             show_popup()
@@ -864,9 +882,23 @@ def main():
         if start_hidden and not visible_flag[0]:
             _suspend_hidden_popup(anim_seq[0], 1.0)
 
+    def on_minimized():
+        visible_flag[0] = False
+        anim_seq[0] += 1
+        if not quitting[0]:
+            _suspend_hidden_popup(anim_seq[0], 0.9)
+
+    def on_restored():
+        anim_seq[0] += 1
+        visible_flag[0] = True
+        wvengine.set_wv_mem_state(win, low=False, suspend=False)
+        _style_window(win)
+
     win.events.before_show += lambda: _prestyle_window(win)
     win.events.closing += on_closing
     win.events.loaded += on_loaded
+    win.events.minimized += on_minimized
+    win.events.restored += on_restored
 
     def watch_show_event():
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -874,7 +906,7 @@ def main():
         while not quitting[0]:
             res = k32.WaitForSingleObject(show_event, 500)
             if res == 0 and not quitting[0]:
-                show_popup()
+                toggle_popup()
 
     def do_show_browser(_icon=None, _item=None):
         threading.Thread(
