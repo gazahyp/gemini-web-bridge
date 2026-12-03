@@ -1113,6 +1113,35 @@ def _prune_ask_jobs() -> None:
         _ASK_JOBS.pop(k, None)
 
 
+def _ask_live_progress(job: dict[str, Any]) -> dict[str, Any] | None:
+    """Return live execution stage/detail for a running ask_hermes job."""
+    if job.get("status") != "running":
+        return None
+    now = time.time()
+    elapsed_s = round(max(0.0, now - float(job.get("started_at") or now)), 1)
+    if S.running:
+        acct, _ts = max(S.running.items(), key=lambda kv: float(kv[1] or 0))
+        pr = S.progress.get(acct) or {}
+        gmap = {g.get("index"): g for g in (S.google_accounts or [])}
+        email = str((S.accounts.get(acct) or {}).get("email") or (gmap.get(acct) or {}).get("email") or "")
+        return {
+            "account": int(acct),
+            "email": email,
+            "stage": str(pr.get("stage") or "Sedang memproses di Gemini…"),
+            "detail": str(pr.get("detail") or "Menunggu respons dari halaman Gemini Web…"),
+            "phase": str(pr.get("phase") or "run"),
+            "elapsed_s": elapsed_s,
+        }
+    return {
+        "account": None,
+        "email": "",
+        "stage": str(job.get("stage") or "Menyiapkan permintaan…"),
+        "detail": str(job.get("detail") or "Memilih akun & membangunkan worker Gemini…"),
+        "phase": "prep",
+        "elapsed_s": elapsed_s,
+    }
+
+
 def _ask_hermes_status_summary() -> dict[str, Any] | None:
     now = time.time()
     running = [v for v in _ASK_JOBS.values() if v.get("status") == "running"]
@@ -1131,6 +1160,7 @@ def _ask_hermes_status_summary() -> dict[str, Any] | None:
         "question": job.get("question") or "",
         "elapsed_ms": round((now - float(job.get("started_at") or now)) * 1000, 1),
         "updated_at": float(job.get("updated_at") or 0),
+        "progress": _ask_live_progress(job),
     }
 
 
@@ -1277,6 +1307,7 @@ async def ext_action(req: Request):
             "dur_sec": int(job.get("dur_sec") or 0),
             "elapsed_ms": round((time.time() - float(job.get("started_at") or time.time())) * 1000, 1),
             "updated_at": float(job.get("updated_at") or 0),
+            "progress": _ask_live_progress(job),
             "result": job.get("result"),
         }
     if act == "ask_hermes_clear":
@@ -1451,6 +1482,8 @@ async def ext_action(req: Request):
                         }
                     job["status"] = "done"
                 else:
+                    job["stage"] = "Menanya Hermes Agent"
+                    job["detail"] = "Menjalankan Hermes CLI secara langsung…"
                     res = await asyncio.to_thread(local_tools.ask_hermes, q, sid, "", 120, req_id)
                     if res.get("answer"):
                         res["media"] = _extract_answer_media(res["answer"])
@@ -2350,7 +2383,22 @@ async def _run_internal_tool_loop(
     return res, text, media_items, ext_calls, clean, ran_count, dt
 
 
-def build_full_prompt(messages: list[dict], tools: list[dict] | None, include_local: bool = False, image_hint: bool = False, allow_tools: bool = True) -> str:
+MAX_COMPOSER_CHARS = 58000
+
+
+def build_full_prompt(
+    messages: list[dict],
+    tools: list[dict] | None,
+    include_local: bool = False,
+    image_hint: bool = False,
+    allow_tools: bool = True,
+    *,
+    max_recent_tool: int = 60000,
+    max_old_tool: int = 900,
+    include_skills: bool = True,
+    max_recent_turns: int = 0,
+    extra_sys_note: str = "",
+) -> str:
     sys_parts = [_content_to_text(m.get("content")) for m in messages if m.get("role") in ("system", "developer")]
     raw_convo = [m for m in messages if m.get("role") not in ("system", "developer")]
     if not allow_tools and not tools and len(raw_convo) == 1 and raw_convo[0].get("role") == "user":
@@ -2359,17 +2407,22 @@ def build_full_prompt(messages: list[dict], tools: list[dict] | None, include_lo
         if image_hint:
             prefix += "Gunakan generator gambar bawaan Gemini Web (Imagen) langsung bila diminta membuat/mengubah gambar.\n\n"
         return f"{prefix}{u_txt}".strip()
-    recent_cutoff = max(0, len(raw_convo) - 6)
+    if max_recent_turns > 0 and len(raw_convo) > max_recent_turns + 1:
+        omitted = len(raw_convo) - (max_recent_turns + 1)
+        raw_convo = [raw_convo[0], {"role": "user", "content": f"[{omitted} earlier turns compacted]"}, *raw_convo[-max_recent_turns:]]
+    recent_cutoff = max(0, len(raw_convo) - (2 if max_recent_tool < 60000 else 6))
     convo = []
     for idx, m in enumerate(raw_convo):
-        cap = 60000 if idx >= recent_cutoff else 900
+        cap = max_recent_tool if idx >= recent_cutoff else max_old_tool
         rendered = _render_msg(m, max_tool_chars=cap)
         if rendered:
             convo.append(rendered)
     out = []
-    if sys_parts:
+    if extra_sys_note:
+        out.append(extra_sys_note)
+    elif sys_parts:
         out.append("# SYSTEM INSTRUCTIONS\n" + "\n\n".join(sys_parts))
-    if allow_tools and _skills_enabled():
+    if include_skills and allow_tools and _skills_enabled():
         last_user = next((_content_to_text(m.get("content")) for m in reversed(raw_convo) if m.get("role") == "user"), "")
         skill_ctx = skills_bridge.build_prompt_context(last_user)
         if skill_ctx:
@@ -2402,6 +2455,71 @@ def build_full_prompt(messages: list[dict], tools: list[dict] | None, include_lo
     return "\n\n".join(out)
 
 
+def _make_text_file(name: str, text: str) -> dict:
+    return {
+        "name": name,
+        "mime": "text/plain",
+        "data": base64.b64encode(text.encode("utf-8", errors="replace")).decode("ascii"),
+    }
+
+
+def build_fitted_full_prompt(
+    messages: list[dict],
+    tools: list[dict] | None,
+    include_local: bool = False,
+    image_hint: bool = False,
+    allow_tools: bool = True,
+) -> tuple[str, list[dict]]:
+    prompt = build_full_prompt(messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools)
+    if len(prompt) <= MAX_COMPOSER_CHARS:
+        return prompt, []
+    orig_len = len(prompt)
+
+    # Pass 1: tighten older tool outputs and middle conversation turns without touching system instructions
+    for r_cap, o_cap, r_turns, sk in ((12000, 500, 5, True), (6000, 300, 4, False)):
+        cand = build_full_prompt(
+            messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
+            max_recent_tool=r_cap, max_old_tool=o_cap, include_skills=sk, max_recent_turns=r_turns,
+        )
+        if len(cand) <= MAX_COMPOSER_CHARS:
+            log(f"prompt dipadatkan: {orig_len} -> {len(cand)} chars")
+            return cand, []
+
+    # Pass 2: offload full system instructions + prior conversation history into a native .txt attachment
+    sys_parts = [_content_to_text(m.get("content")).strip() for m in messages if m.get("role") in ("system", "developer")]
+    raw_convo = [m for m in messages if m.get("role") not in ("system", "developer")]
+    ctx_blocks = []
+    if any(sys_parts):
+        ctx_blocks.append("# SYSTEM INSTRUCTIONS\n" + "\n\n".join(p for p in sys_parts if p))
+    if len(raw_convo) > 2:
+        earlier = [r for m in raw_convo[:-2] if (r := _render_msg(m, max_tool_chars=16000))]
+        if earlier:
+            ctx_blocks.append("# EARLIER CONVERSATION\n" + "\n\n".join(earlier))
+    if ctx_blocks:
+        ctx_file = _make_text_file("hermes_context.txt", "\n\n".join(ctx_blocks))
+        note = "# SYSTEM & CONTEXT FILE\nRead the attached file `hermes_context.txt` completely and follow all system instructions and prior conversation context in it."
+        tail_msgs = [m for m in messages if m.get("role") in ("system", "developer")][:0] + raw_convo[-2:]
+        cand = build_full_prompt(
+            tail_msgs, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
+            max_recent_tool=12000, max_old_tool=1000, include_skills=False, extra_sys_note=note,
+        )
+        if len(cand) <= MAX_COMPOSER_CHARS:
+            log(f"prompt dioffload ke hermes_context.txt: {orig_len} -> {len(cand)} chars")
+            return cand, [ctx_file]
+
+    # Pass 3: even latest turn + tool schemas exceeded limit -> offload full prompt to .txt and keep concise instructions inline
+    full_file = _make_text_file("hermes_full_prompt.txt", prompt)
+    last_u = next((_content_to_text(m.get("content")).strip() for m in reversed(raw_convo) if m.get("role") == "user"), "")
+    tail_hint = f"\n\nLatest user message:\n{last_u[:2500]}" if last_u else ""
+    short_prompt = (
+        "Read the attached file `hermes_full_prompt.txt` completely — it contains the full system instructions, "
+        "conversation context, available tools (`tool_call` JSON protocol), and the latest request. "
+        "Respond strictly following those instructions." + tail_hint
+    )
+    log(f"prompt penuh dioffload ke hermes_full_prompt.txt ({orig_len} -> {len(short_prompt)} chars)")
+    return short_prompt, [full_file]
+
+
 def build_delta_prompt(delta: list[dict], tools: list[dict] | None, include_local: bool = False, image_hint: bool = False, allow_tools: bool = True) -> str:
     parts = [r for m in delta if (r := _render_msg(m))]
     if image_hint:
@@ -2419,6 +2537,16 @@ def build_delta_prompt(delta: list[dict], tools: list[dict] | None, include_loca
             + "NEVER say 'tidak memiliki akses ke terminal/filesystem' or 'jatah tool habis' — emit ```tool_call {\"name\":..., \"arguments\":{...}}``` block(s) when an action is needed, otherwise answer normally.)"
         )
     return "\n\n".join(parts)
+
+
+def build_fitted_delta_prompt(delta: list[dict], tools: list[dict] | None, include_local: bool = False, image_hint: bool = False, allow_tools: bool = True) -> tuple[str, list[dict]]:
+    prompt = build_delta_prompt(delta, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools)
+    if len(prompt) <= MAX_COMPOSER_CHARS:
+        return prompt, []
+    f_att = _make_text_file("hermes_turn.txt", prompt)
+    short_prompt = "Read the attached file `hermes_turn.txt` completely (it contains the latest turn / tool results) and continue responding accordingly."
+    log(f"delta prompt dioffload ke hermes_turn.txt ({len(prompt)} -> {len(short_prompt)} chars)")
+    return short_prompt, [f_att]
 
 
 # ============================================================== conversation tracking
@@ -2876,12 +3004,11 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
     accts_order = pick_account(model, sticky_acct)
     for acct in accts_order:
         cont = conv is not None and conv["account"] == acct and conv.get("chat_url")
-        prompt = (
-            build_delta_prompt(delta, tools, include_local=use_local, image_hint=want_img, allow_tools=allow_tools)
-            if cont
-            else build_full_prompt(messages, tools, include_local=use_local, image_hint=want_img, allow_tools=allow_tools)
-        )
-        imgs = await asyncio.to_thread(collect_images, delta if cont else messages)
+        if cont:
+            prompt, extra_files = build_fitted_delta_prompt(delta, tools, include_local=use_local, image_hint=want_img, allow_tools=allow_tools)
+        else:
+            prompt, extra_files = build_fitted_full_prompt(messages, tools, include_local=use_local, image_hint=want_img, allow_tools=allow_tools)
+        imgs = [*(await asyncio.to_thread(collect_images, delta if cont else messages)), *extra_files]
         t0 = time.time()
         cd_secs = 60 * int(S.settings.get("cooldown_min", 30))
         S.inflight[acct] = S.inflight.get(acct, 0) + 1
@@ -2919,11 +3046,13 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
             record(acct, False, dt, len(prompt), len(text), 0, kind, "error Gemini: " + text)
             res = None
             full_imgs = await asyncio.to_thread(collect_images, messages)
+            retry_prompt, retry_extra = build_fitted_full_prompt(messages, tools, include_local=use_local, image_hint=want_img)
+            full_imgs = [*full_imgs, *retry_extra]
             async with acct_lock(acct):
                 S.running[acct] = time.time()
                 set_progress(acct, "Mencoba ulang otomatis", "Gemini sempat error, mengulang di ruang chat baru…", "retry")
                 try:
-                    res = await run_job(acct, build_full_prompt(messages, tools, include_local=use_local, image_hint=want_img), None, True, mode=gemini_mode(model), images=full_imgs)
+                    res = await run_job(acct, retry_prompt, None, True, mode=gemini_mode(model), images=full_imgs)
                 finally:
                     clear_progress(acct)
                     S.last_activity = time.time()

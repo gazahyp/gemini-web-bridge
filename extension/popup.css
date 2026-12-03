@@ -1651,6 +1651,21 @@ body.app-reloading { animation: winReloadOut .26s cubic-bezier(.4, 0, .2, 1) for
   animation: askTypingCaret .65s infinite;
 }
 .ask-think-skel { display: flex; flex-direction: column; gap: 6px; padding: 2px 0; }
+.ask-live-stat {
+  padding: 7px 9px; margin-bottom: 7px; border-radius: 9px;
+  background: linear-gradient(135deg, rgba(66,133,244,.12), rgba(155,114,203,.13));
+  border: 1px solid rgba(124,140,255,.26);
+}
+.ask-live-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 2px; }
+.ask-live-stage { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: #b9ceff; min-width: 0; }
+.ask-live-stage b { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ask-live-stage .ic { width: 12px; height: 12px; color: #7dd3fc; flex: none; }
+.ask-live-sec {
+  font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums;
+  padding: 1px 6px; border-radius: 99px; flex: none;
+  background: rgba(56,189,248,.16); color: #9fd8ff;
+}
+.ask-live-detail { font-size: 10.6px; color: #c7cde0; line-height: 1.38; }
 .ask-think-skel span {
   display: block; height: 8px; border-radius: 99px;
   background: linear-gradient(90deg, rgba(255,255,255,.04) 25%, rgba(129,140,248,.22) 50%, rgba(255,255,255,.04) 75%);

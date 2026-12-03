@@ -1508,6 +1508,11 @@ async function refresh() {
   try { state = await api("/status"); } catch (_) { state = null; }
   render();
   maybeResumeAskSession(state);
+  if (hermesBusy && $("#hermesAnsBox")?.classList.contains("is-loading")) {
+    const askPr = (state?.ask_hermes?.status === "running" && state.ask_hermes.progress)
+      || (state?.active_jobs?.[0] ? { ...state.active_jobs[0], account: state.active_jobs[0].account } : null);
+    updateAskLoadingProgress(askPr, state?.ask_hermes?.elapsed_ms ?? null);
+  }
   if (
     state?.extension_online && !state?.browser_sleeping && !state?.needs_captcha && !state?.active_jobs?.length
     && Date.now() - lastExpiredQuotaKick > 75000
@@ -1516,8 +1521,8 @@ async function refresh() {
     lastExpiredQuotaKick = Date.now();
     sendExt({ type: "GWB_REGISTER", fresh: true });
   }
-  if (state?.active_jobs?.length || state?.ask_hermes?.status === "running" || Object.values(testing).some(Boolean) || state?.update?.applying || updatingNow) {
-    fastPollTimer = setTimeout(refresh, (state?.update?.applying || updatingNow) ? 450 : 750);
+  if (hermesBusy || state?.active_jobs?.length || state?.ask_hermes?.status === "running" || Object.values(testing).some(Boolean) || state?.update?.applying || updatingNow) {
+    fastPollTimer = setTimeout(refresh, (state?.update?.applying || updatingNow) ? 450 : 650);
   }
 }
 
@@ -3027,12 +3032,46 @@ function syncVoiceUserBanner(voice, isCont = false) {
   }
 }
 
-function setAskLoadingUi({ reqId, isCont = false, voice = null } = {}) {
+let askStartedAt = 0;
+let askMetaHasAudio = false;
+let askLiveAttachCount = 0;
+
+function updateAskLoadingProgress(pr = null, elapsedMs = null) {
+  const box = $("#hermesAnsBox"), meta = $("#hermesAnsMeta"), body = $("#hermesAnsText");
+  if (!box || !box.classList.contains("is-loading") || !body) return;
+  const secNum = elapsedMs != null && isFinite(elapsedMs)
+    ? Math.max(0, elapsedMs / 1000)
+    : (askStartedAt ? Math.max(0, (Date.now() - askStartedAt) / 1000) : 0);
+  const secTxt = `${secNum.toFixed(1).replace(".", ",")}d`;
+  const who = pr?.email ? ` · ${displayEmail(pr.email)}` : (pr?.account != null ? ` · ${labelOf(pr.account)}` : "");
+  const stage = pr?.stage || (askMetaHasAudio ? "Mengirim voice note ke Gemini…" : (askLiveAttachCount ? `Mengirim ${askLiveAttachCount} lampiran ke Gemini…` : "Menyiapkan permintaan ke Gemini…"));
+  const detail = pr?.detail || (askMetaHasAudio ? "Mengunggah rekaman audio agar didengarkan Gemini…" : (askLiveAttachCount ? "Menyiapkan & mengunggah lampiran ke sesi Gemini Web…" : "Menghubungkan ke akun Gemini & ruang chat…"));
+  if (meta) {
+    meta.textContent = `${askMetaHasAudio ? "Voice note → Gemini" : "Gemini → Hermes"}${who} · ${secTxt}`;
+  }
+  let stat = body.querySelector(".ask-live-stat");
+  if (!stat) {
+    body.innerHTML = `<div class="ask-live-stat"><div class="ask-live-row"><span class="ask-live-stage">${icon("loader", "spin")}<b></b></span><span class="ask-live-sec"></span></div><div class="ask-live-detail"></div></div><div class="ask-think-skel"><span></span><span></span></div>`;
+    stat = body.querySelector(".ask-live-stat");
+    syncSpinners(stat);
+  }
+  const stEl = stat.querySelector(".ask-live-stage b");
+  const secEl = stat.querySelector(".ask-live-sec");
+  const detEl = stat.querySelector(".ask-live-detail");
+  if (stEl && stEl.textContent !== stage) stEl.textContent = stage;
+  if (secEl && secEl.textContent !== secTxt) secEl.textContent = secTxt;
+  if (detEl && detEl.textContent !== detail) detEl.textContent = detail;
+}
+
+function setAskLoadingUi({ reqId, isCont = false, voice = null, attachCount = 0 } = {}) {
   const qEl = $("#hermesQ");
   const box = $("#hermesAnsBox"), meta = $("#hermesAnsMeta"), body = $("#hermesAnsText"), mediaEl = $("#hermesAnsMedia");
   clearTimeout(hermesTypeTimer);
   hermesBusy = true;
   hermesCancelled = false;
+  askStartedAt = Date.now();
+  askMetaHasAudio = !!voice?.has_audio;
+  askLiveAttachCount = Number(attachCount || 0);
   if (reqId) hermesReqId = reqId;
   if (!isCont) { clarifyState = null; hidePanelSmooth($("#clarifyBox")); }
   syncAskActionBtns();
@@ -3044,12 +3083,11 @@ function setAskLoadingUi({ reqId, isCont = false, voice = null } = {}) {
   }
   if (mediaEl) { mediaEl.innerHTML = ""; mediaEl.hidden = true; }
   syncVoiceUserBanner(voice, isCont);
-  const hasAudio = !!voice?.has_audio;
-  if (meta) meta.textContent = hasAudio ? "Mengirim voice note ke Gemini…" : "Gemini → Hermes memproses…";
   if (body) {
     body.classList.remove("typing");
-    body.innerHTML = `<div class="ask-think-skel"><span></span><span></span></div>`;
+    body.innerHTML = "";
   }
+  updateAskLoadingProgress(null, 0);
   syncSpinners($("#askHermesCard"));
   saveAskUiState({ voice: askVoiceMeta });
 }
@@ -3188,6 +3226,7 @@ function pollAskJob(reqId, voiceMeta = null) {
         return;
       }
       if (st.status === "running") {
+        updateAskLoadingProgress(st.progress, st.elapsed_ms);
         askPollTimer = setTimeout(step, 650);
         return;
       }
@@ -3238,6 +3277,8 @@ async function maybeResumeAskSession(s) {
             const qEl = $("#hermesQ");
             if (qEl && (stored?.question || st.question)) qEl.value = stored?.question || st.question;
             setAskLoadingUi({ reqId: st.req_id, voice: vm });
+            if (st.elapsed_ms) askStartedAt = Date.now() - Number(st.elapsed_ms);
+            updateAskLoadingProgress(st.progress, st.elapsed_ms);
             pollAskJob(st.req_id, vm);
             return;
           }
@@ -3295,6 +3336,8 @@ async function maybeResumeAskSession(s) {
   if (!hermesBusy && srvAsk?.status === "running" && srvAsk.req_id && askPollingReqId !== srvAsk.req_id && !askRestoring) {
     hermesReqId = srvAsk.req_id;
     setAskLoadingUi({ reqId: srvAsk.req_id, voice: { has_audio: !!srvAsk.has_audio } });
+    if (srvAsk.elapsed_ms) askStartedAt = Date.now() - Number(srvAsk.elapsed_ms);
+    updateAskLoadingProgress(srvAsk.progress, srvAsk.elapsed_ms);
     pollAskJob(srvAsk.req_id);
   }
 }
@@ -3775,9 +3818,9 @@ async function sendAskHermes(contMessages = null, voiceAttach = null) {
     live_text: String(voiceAttach?.live_text || ""),
     audio_data: voiceAttach?.audio_data || "",
   } : null;
-  setAskLoadingUi({ reqId, isCont, voice: voiceMeta });
+  setAskLoadingUi({ reqId, isCont, voice: voiceMeta, attachCount: filesToSend.length });
   const box = $("#hermesAnsBox"), meta = $("#hermesAnsMeta"), body = $("#hermesAnsText");
-  if (meta && hasFiles && !hasAudio) meta.textContent = `Mengirim ${filesToSend.length} lampiran ke Gemini…`;
+  const kickProgress = setTimeout(() => { if (hermesBusy) refresh(); }, 350);
   try {
     let followMsgs = null;
     if (!isCont && hermesConvoMsgs.length) {
@@ -3825,6 +3868,7 @@ async function sendAskHermes(contMessages = null, voiceAttach = null) {
     }
     saveAskUiState();
   } finally {
+    clearTimeout(kickProgress);
     if (!windowReloading) {
       hermesBusy = false;
       hermesAbort = null;
