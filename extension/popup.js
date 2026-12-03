@@ -387,7 +387,7 @@ function renderBootSplash(s) {
   syncSpinners(splash);
 
   const elapsed = Date.now() - splashStart;
-  const minWait = $("#bootSplash")?.classList.contains("fast") ? 760 : 2500;
+  const minWait = $("#bootSplash")?.classList.contains("fast") ? 1150 : 2500;
   const readyToHide =
     elapsed >= 9000 ||
     (elapsed >= minWait && (s === null || s?.browser_sleeping || hasAnyEmail || (s && !warmingUp)));
@@ -1944,13 +1944,16 @@ function endAskSession() {
     hermesFullAnswer = "";
     if ($("#hermesAnsText")) $("#hermesAnsText").textContent = "";
     if ($("#hermesAnsMedia")) { $("#hermesAnsMedia").innerHTML = ""; $("#hermesAnsMedia").hidden = true; }
+    if ($("#hermesVoiceUser")) $("#hermesVoiceUser").hidden = true;
+    if ($("#hermesVoiceAudio")) { $("#hermesVoiceAudio").removeAttribute("src"); $("#hermesVoiceAudio").hidden = true; }
+    if ($("#hermesVoiceTxt")) $("#hermesVoiceTxt").textContent = "";
   });
   toast("Sesi percakapan dihentikan & direset");
 }
 
-function setRecUi(active, sec = 0, voiceDetected = false) {
+function setRecUi(active, sec = 0, voiceDetected = false, liveText = "") {
   const mic = $("#hermesMic"), bar = $("#hermesRecBar"), secEl = $("#hermesRecSec");
-  const stEl = $("#hermesRecStatus"), badgeEl = $("#hermesRecBadge");
+  const stEl = $("#hermesRecStatus"), badgeEl = $("#hermesRecBadge"), liveEl = $("#hermesRecLive");
   if (mic) {
     mic.classList.toggle("rec", active);
     mic.classList.toggle("is-voice", active && voiceDetected);
@@ -1963,6 +1966,11 @@ function setRecUi(active, sec = 0, voiceDetected = false) {
   }
   if (stEl) stEl.textContent = voiceDetected ? "Suara terdeteksi" : "Menunggu suara…";
   if (badgeEl) badgeEl.textContent = voiceDetected ? "Suara aktif" : "Senyap";
+  if (liveEl) {
+    const cleanLive = String(liveText || "").trim();
+    liveEl.hidden = !active || !cleanLive;
+    if (cleanLive) liveEl.textContent = `"${cleanLive}"`;
+  }
   if (secEl) {
     const m = Math.floor(sec / 60), s = String(sec % 60).padStart(2, "0");
     secEl.textContent = `${m}:${s}`;
@@ -1976,6 +1984,8 @@ function stopRecMeter(st) {
   if (!st) return;
   if (st.raf) cancelAnimationFrame(st.raf);
   st.raf = 0;
+  try { st.recog?.stop(); } catch (_) {}
+  st.recog = null;
   try { st.audioCtx?.close(); } catch (_) {}
   st.audioCtx = null;
 }
@@ -2085,8 +2095,31 @@ async function toggleVoiceRecord() {
       : (MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "");
     const mr = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
     const chunks = [];
-    const st = { mr, stream, chunks, sec: 0, cancelled: false, timer: null, audioCtx: null, raf: 0, lastVoiceAt: 0, isVoice: false };
+    const st = { mr, stream, chunks, sec: 0, cancelled: false, timer: null, audioCtx: null, raf: 0, lastVoiceAt: 0, isVoice: false, recog: null, liveText: "" };
     recState = st;
+
+    // Optional browser SpeechRecognition for instant live voice captioning while recording
+    try {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (SR) {
+        const recog = new SR();
+        recog.lang = "id-ID";
+        recog.continuous = true;
+        recog.interimResults = true;
+        recog.onresult = (ev) => {
+          if (!recState || recState !== st || st.cancelled) return;
+          let txt = "";
+          for (let i = 0; i < ev.results.length; i++) {
+            txt += (ev.results[i][0]?.transcript || "") + " ";
+          }
+          st.liveText = txt.replace(/\s+/g, " ").trim();
+          setRecUi(true, st.sec, st.isVoice, st.liveText);
+        };
+        recog.onerror = () => {};
+        recog.start();
+        st.recog = recog;
+      }
+    } catch (_) {}
 
     // Live audio level & voice detection meter
     try {
@@ -2118,7 +2151,7 @@ async function toggleVoiceRecord() {
           const voiceOn = detectedNow || (Date.now() - st.lastVoiceAt < 380);
           if (voiceOn !== st.isVoice) {
             st.isVoice = voiceOn;
-            setRecUi(true, st.sec, voiceOn);
+            setRecUi(true, st.sec, voiceOn, st.liveText);
           }
           spans.forEach((sp, idx) => {
             const [lo, hi] = bandRanges[idx % bandRanges.length];
@@ -2145,14 +2178,14 @@ async function toggleVoiceRecord() {
       if (wasCancelled || !chunks.length) return;
       const blob = new Blob(chunks, { type: mr.mimeType || "audio/webm" });
       const attach = await blobToVoiceAttach(blob, mr.mimeType || "");
-      if (attach) sendAskHermes(null, attach);
+      if (attach) sendAskHermes(null, { ...attach, dur_sec: st.sec, live_text: st.liveText });
     };
     mr.start(200);
-    setRecUi(true, 0, false);
+    setRecUi(true, 0, false, "");
     st.timer = setInterval(() => {
       if (!recState) return;
       recState.sec++;
-      setRecUi(true, recState.sec, recState.isVoice);
+      setRecUi(true, recState.sec, recState.isVoice, recState.liveText);
       if (recState.sec >= 90) toggleVoiceRecord();
     }, 1000);
   } catch (e) {
@@ -2439,6 +2472,27 @@ async function sendAskHermes(contMessages = null, voiceAttach = null) {
     box.classList.add("is-loading");
   }
   if (mediaEl) { mediaEl.innerHTML = ""; mediaEl.hidden = true; }
+  const vuBox = $("#hermesVoiceUser"), vuTag = $("#hermesVoiceTag"), vuAudio = $("#hermesVoiceAudio"), vuTxt = $("#hermesVoiceTxt");
+  if (vuBox && !isCont) {
+    if (hasAudio) {
+      vuBox.hidden = false;
+      const ds = Number(voiceAttach.dur_sec || 0);
+      const durLbl = ds > 0 ? ` (${Math.floor(ds / 60)}:${String(ds % 60).padStart(2, "0")})` : "";
+      if (vuTag) vuTag.innerHTML = icon("mic") + `Suara kamu${durLbl}`;
+      if (vuAudio) {
+        vuAudio.src = voiceAttach.audio_data;
+        vuAudio.hidden = false;
+      }
+      if (vuTxt) {
+        const lt = String(voiceAttach.live_text || "").trim();
+        vuTxt.classList.toggle("is-pending", !lt);
+        vuTxt.textContent = lt ? `"${lt}"` : "Mengenali ucapan suara…";
+      }
+    } else {
+      vuBox.hidden = true;
+      if (vuAudio) { vuAudio.removeAttribute("src"); vuAudio.hidden = true; }
+    }
+  }
   const viaGem = true;
   if (meta) meta.textContent = hasAudio ? "Mengirim voice note ke Gemini…" : "Gemini → Hermes memproses…";
   if (body) {
@@ -2451,8 +2505,10 @@ async function sendAskHermes(contMessages = null, voiceAttach = null) {
     if (!isCont && viaGem && hermesConvoMsgs.length) {
       let uContent = q;
       if (hasAudio) {
+        const txtInstr = (q ? `${q}\n\n` : "") +
+          "Dengarkan voice note audio terlampir ini dengan seksama. Pada BARIS PERTAMA balasanmu, WAJIB tuliskan transkrip ucapan suara pengguna dengan format persis:\n[TRANSKRIP]: \"<kata-kata yang diucapkan di audio>\"\nLalu di baris baru setelahnya tuliskan tanggapanmu secara jelas.";
         uContent = [
-          { type: "text", text: q || "Dengarkan voice note audio terlampir ini lalu tanggapi dengan jelas." },
+          { type: "text", text: txtInstr },
           { type: "audio", filename: voiceAttach.audio_name, file_data: voiceAttach.audio_data },
         ];
       }
@@ -2479,15 +2535,28 @@ async function sendAskHermes(contMessages = null, voiceAttach = null) {
     }
     if (box) box.classList.remove("is-loading");
     if (!r || !r.ok) {
+      if (hasAudio && vuTxt && vuTxt.classList.contains("is-pending")) {
+        vuTxt.textContent = "(gagal memproses audio)";
+      }
       if (box) box.classList.add("is-err", "is-arriving");
       if (meta) meta.textContent = viaGem ? "Gagal lewat Gemini → Hermes" : "Hermes gagal menjawab";
       if (body) body.textContent = r?.error || "Tidak ada respons";
     } else if (r.clarify && Array.isArray(r.clarify.questions) && r.clarify.questions.length) {
+      if (hasAudio && vuTxt) {
+        const trTxt = String(r.transcript || voiceAttach?.live_text || "").trim();
+        vuTxt.classList.remove("is-pending");
+        vuTxt.textContent = trTxt ? `"${trTxt}"` : "(audio terkirim)";
+      }
       if (qEl && !isCont) qEl.value = "";
       if (Array.isArray(r.messages)) hermesConvoMsgs = r.messages;
       openClarify(r);
       refresh();
     } else {
+      if (hasAudio && vuTxt) {
+        const trTxt = String(r.transcript || voiceAttach?.live_text || "").trim();
+        vuTxt.classList.remove("is-pending");
+        vuTxt.textContent = trTxt ? `"${trTxt}"` : "(audio terkirim)";
+      }
       if (viaGem && Array.isArray(r.messages)) hermesConvoMsgs = r.messages;
       if (!viaGem && r.session_id) hermesSessionId = r.session_id;
       const secs = r.ms ? ` (${(r.ms / 1000).toFixed(1).replace(".", ",")}d)` : "";
