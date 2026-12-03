@@ -1,7 +1,7 @@
 // Gemini Web Bridge — content script on gemini.google.com: types a prompt, waits, returns the answer as markdown.
 (() => {
   // re-injection after an extension reload must win over the orphaned old script
-  const GWB_VER = "2.35";
+  const GWB_VER = "2.41";
   const HAS_EXT = typeof chrome !== "undefined" && !!chrome.runtime?.id;
   if (window.__gwbLoaded === GWB_VER) return;
   window.__gwbLoaded = GWB_VER;
@@ -133,38 +133,54 @@
       sel.removeAllRanges();
       sel.addRange(range);
     };
-
-    clearEl();
-    let ok = false;
-    try { ok = document.execCommand("insertText", false, text); } catch (_) {}
-    if (!ok || !hasEnough()) {
+    const pasteTry = () => {
       try {
         clearEl();
         const dt = new DataTransfer();
         dt.setData("text/plain", text);
         el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
       } catch (_) {}
-    }
-    if (!hasEnough()) {
-      const nodes = text.split("\n").map((line) => {
+    };
+    const domBatchSet = () => {
+      const frag = document.createDocumentFragment();
+      for (const line of text.split("\n")) {
         const p = document.createElement("p");
         if (line) p.textContent = line;
         else p.appendChild(document.createElement("br"));
-        return p;
-      });
-      el.replaceChildren(...nodes);
-      el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+        frag.appendChild(p);
+      }
+      el.replaceChildren(frag);
+      el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "" }));
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+
+    // Never fire async ClipboardEvent("paste") before domBatchSet() — Quill runs paste asynchronously
+    // after domBatchSet() finishes, doubling prompt text 2x.
+    if (text.length > 3500) {
+      domBatchSet();
+      if (!hasEnough()) {
+        clearEl();
+        try { document.execCommand("insertText", false, text); } catch (_) {}
+      }
+      return;
     }
+
+    clearEl();
+    let ok = false;
+    try { ok = document.execCommand("insertText", false, text); } catch (_) {}
+    if (!ok || !hasEnough()) domBatchSet();
+    if (!hasEnough()) pasteTry();
   }
 
   async function clickSend() {
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 90; i++) {
       const b = first(SEL.send);
       if (b && !b.disabled && b.getAttribute("aria-disabled") !== "true") {
         b.click();
         return true;
       }
-      await sleep(150);
+      await sleep(50);
     }
     return false;
   }
@@ -174,7 +190,7 @@
     while (Date.now() - t0 < ms) {
       const el = first(SEL.input);
       if (el) return el;
-      await sleep(300);
+      await sleep(100);
     }
     return null;
   }
@@ -452,15 +468,14 @@
           return acc.includes(mt) || acc.includes(mt.split("/")[0] + "/*") || acc.includes(ext);
         });
       };
-      const seenAcc = new Set();
+      const seenEls = new Set();
       const ordered = [
         ...fiAll.filter((x) => !x.accept),
         ...fiAll.filter((x) => x.accept && matchesAccept(x)),
         ...fiAll.filter((x) => x.accept && !matchesAccept(x)),
       ].filter((x) => {
-        const key = (x.accept || "*").trim();
-        if (seenAcc.has(key)) return false;
-        seenAcc.add(key);
+        if (seenEls.has(x)) return false;
+        seenEls.add(x);
         return true;
       });
       tr(`fiAll=${fiAll.length}: ${fiAll.map((x, i) => `${i}[${(x.accept || "*").slice(0, 35)}]`).join(" | ")}`);
@@ -541,13 +556,16 @@
     if (!ok) return false;
     tr("preview: " + previewNodes(root).map((e) => `${e.tagName.toLowerCase()}(${(e.innerText || "").replace(/\s+/g, " ").trim().slice(0, 60)})`).join(","));
 
-    // Wait for upload spinner to finish and Send button to be ready
-    for (let i = 0; i < 40; i++) {
-      const busy = root.querySelector('mat-progress-spinner, [role="progressbar"]');
+    // Wait for upload spinner (including shadow DOM) to finish and Send button to be ready
+    let upI = 0, upBusy = false;
+    for (; upI < 40; upI++) {
+      upBusy = deepAll(root, 'mat-progress-spinner, mat-spinner, [role="progressbar"], [aria-busy="true"]').length > 0;
       const b = first(SEL.send);
-      if (!busy && b && !b.disabled && b.getAttribute("aria-disabled") !== "true") break;
+      if (!upBusy && b && !b.disabled && b.getAttribute("aria-disabled") !== "true") break;
       await sleep(300);
     }
+    const pImg = root.querySelector('uploader-file-preview img, img[src^="blob:"], img[src^="data:"]');
+    tr(`uploadDone i=${upI} busy=${upBusy} pCnt=${previewCount(root)} imgSrc=${(pImg?.currentSrc || pImg?.src || "-").slice(0, 32)}`);
     await sleep(300);
     return true;
   }
@@ -569,12 +587,25 @@
     return false;
   }
 
-  async function run(text, tr = () => {}, images = []) {
+  function readToastText() {
+    return (document.querySelector('simple-snack-bar, mat-snack-bar-container, [role="alert"], [role="status"]')?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 140);
+  }
+
+  async function run(text, tr = () => {}, images = [], mode = null) {
     const input = await waitForInput();
     if (!input) return { ok: false, error: signedOut() ? "belum login Gemini" : "kotak ketik Gemini tidak ditemukan" };
+    // Clear any leftover active generation (Stop button) from a previous timed-out run on a reused tab
+    if (streaming()) {
+      const sb = first(SEL.stop);
+      if (sb) {
+        tr("hentikan respons sebelumnya yg masih berjalan");
+        (typeof realClick === "function" ? realClick : (x) => x.click())(sb);
+        for (let i = 0; i < 12 && streaming(); i++) await sleep(250);
+      }
+    }
     const before = document.querySelectorAll(SEL.responses).length;
     setInput(input, text || " ");
-    await sleep(300);
+    await sleep(120);
     tr("prompt diketik len=" + (input.innerText || "").trim().length + "/" + (text || "").trim().length);
     if (images && images.length) {
       tr("lampirkan " + images.length + " gambar");
@@ -583,23 +614,39 @@
     }
     const hasMedia = !!(images && images.length);
     const hasVideo = !!(images && images.some((x) => String(x?.mime || "").startsWith("video/")));
-    if (!(await clickSend())) return { ok: false, error: "tombol kirim tidak aktif (prompt terlalu panjang / limit?)" };
+    if (!(await clickSend())) {
+      const toast = readToastText();
+      return { ok: false, error: toast ? `tombol kirim tidak aktif (${toast})` : "tombol kirim tidak aktif (prompt terlalu panjang / limit?)" };
+    }
 
     // make sure it was really sent: while an attachment (video/audio/pdf) is still uploading Gemini ignores Send.
     // Sent = input cleared or a new response appeared; otherwise keep pressing Send.
     const sentT0 = Date.now();
     let resend = 0;
+    let sendLoops = 0;
     const isSent = () => document.querySelectorAll(SEL.responses).length > before ||
       !((first(SEL.input)?.innerText || "").trim()) || streaming();
     while (!isSent()) {
-      if (Date.now() - sentT0 > (hasVideo ? 240000 : hasMedia ? 35000 : 20000)) return { ok: false, error: "pesan tidak terkirim (lampiran masih diproses Gemini?)" };
-      await sleep(1400);
+      if (Date.now() - sentT0 > (hasVideo ? 300000 : hasMedia ? 60000 : 35000)) {
+        const toast = readToastText();
+        return {
+          ok: false,
+          error: toast
+            ? `pesan tidak terkirim (${toast})`
+            : hasMedia
+            ? "pesan tidak terkirim (lampiran masih diproses Gemini?)"
+            : "pesan tidak terkirim (prompt terlalu panjang / ditolak Gemini?)",
+        };
+      }
+      await sleep(150);
       if (isSent()) break;
-      if (acceptConsentDialog(tr)) { await sleep(900); if (isSent()) break; }
+      sendLoops++;
+      if (acceptConsentDialog(tr)) { await sleep(350); if (isSent()) break; }
+      if (sendLoops % 9 !== 0) continue;
       const b = first(SEL.send);
       if (b && !b.disabled && b.getAttribute("aria-disabled") !== "true") {
         resend++;
-        if (resend % 5 === 1) tr(`kirim ulang #${resend} (lampiran masih diproses ${Math.round((Date.now() - sentT0) / 1000)}s)`);
+        if (resend % 5 === 1) tr(`kirim ulang #${resend} (menunggu terkirim ${Math.round((Date.now() - sentT0) / 1000)}s)`);
         if (resend % 2 === 0) {
           const inp = first(SEL.input);
           if (inp) { inp.focus(); for (const t of ["keydown", "keypress", "keyup"]) inp.dispatchEvent(new KeyboardEvent(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true })); }
@@ -609,18 +656,33 @@
       }
     }
     if (resend) tr(`terkirim setelah ${Math.round((Date.now() - sentT0) / 1000)}s`);
+    const uqAll = document.querySelectorAll("user-query");
+    const uqLast = uqAll.length ? uqAll[uqAll.length - 1] : null;
+    tr(`postSend uq=${uqAll.length} uqImgs=${uqLast ? uqLast.querySelectorAll("img").length : -1} resp=${document.querySelectorAll(SEL.responses).length} inpLen=${(first(SEL.input)?.innerText || "").trim().length}`);
 
-    // wait for a new model-response
+    // wait for a new model-response to appear (generous budget so Neon/media thinking never times out prematurely)
     const t0 = Date.now();
-    const respLimit = hasVideo ? 240000 : 32000;
+    const isHeavy = hasVideo || hasMedia || ["hydrogen", "neon", "pro", "thinking"].includes(mode?.model);
+    const respLimit = hasVideo ? 240000 : isHeavy ? 150000 : 75000;
     while (document.querySelectorAll(SEL.responses).length <= before) {
-      if (Date.now() - t0 > respLimit) return { ok: false, error: `Gemini tidak membalas (${respLimit / 1000}s)` };
-      await sleep(400);
+      const elapsed = Date.now() - t0;
+      if (elapsed > 3500) {
+        const earlyToast = readToastText();
+        if (earlyToast && /(error|wrong|gagal|limit|batas|terlalu panjang|unable|try again|kesalahan|something went)/i.test(earlyToast)) {
+          tr(`earlyToast uq=${document.querySelectorAll("user-query").length} toast=${earlyToast}`);
+          return { ok: false, error: `error Gemini (${earlyToast.slice(0, 120)})` };
+        }
+      }
+      if (elapsed > respLimit) {
+        tr(`timeoutResp uq=${document.querySelectorAll("user-query").length} pCnt=${previewCount(composerRoot(first(SEL.input) || document.body))} toast=${readToastText() || "-"} body=${(document.body?.innerText || "").slice(-120).replace(/\s+/g, " ")}`);
+        return { ok: false, error: `Gemini tidak membalas (${respLimit / 1000}s)` };
+      }
+      await sleep(160);
     }
     // wait until streaming finished and text/media stable
-    let last = "", lastMediaSig = "", stableSince = Date.now(), lastLog = 0, notStreamingSince = 0;
+    let last = "", lastMediaSig = "", lastFullSig = "", stableSince = Date.now(), lastLog = 0, notStreamingSince = 0;
     while (true) {
-      await sleep(700);
+      await sleep(220);
       const lrNow = lastResponse();
       const cur = responseText(lrNow);
       const strm = streaming();
@@ -631,20 +693,31 @@
       const busy = strm || (mLoad && !mediaTimedOut);
       const hasMedia = responseHasMedia(lrNow);
       const mSig = lrNow ? String(deepAll(lrNow, 'img[src], video[src], audio[src], a[download], a[href^="blob:"]').length) : "0";
-      if (cur !== last || mSig !== lastMediaSig) {
+      const fullSig = `${(lrNow?.innerText || "").length}:${mSig}`;
+      if (cur !== last || fullSig !== lastFullSig) {
         last = cur;
         lastMediaSig = mSig;
+        lastFullSig = fullSig;
         stableSince = Date.now();
       }
       if (Date.now() - lastLog > 6000) {
         lastLog = Date.now();
         tr(`wait cur=${cur.length} strm=${strm} mLoad=${mLoad} hasM=${hasMedia}`);
       }
-      const minStable = cur.length < 35 ? 4200 : 3000;
+      // Break stuck streams where response text, thoughts, and media haven't changed at all for 100s
+      if (strm && !mLoad && !hasMedia && Date.now() - stableSince > 100000) {
+        tr(`stream macet 100s di cur=${cur.length} -> hentikan`);
+        const sb = first(SEL.stop);
+        if (sb) (typeof realClick === "function" ? realClick : (x) => x.click())(sb);
+        await sleep(300);
+        if (!cur) return { ok: false, error: "stream Gemini macet (100s)" };
+        break;
+      }
+      const minStable = cur.length < 35 ? 1000 : 650;
       if (!busy && (cur || hasMedia || mediaTimedOut) && Date.now() - stableSince > minStable) break;
-      if (Date.now() - t0 > 9 * 60 * 1000) return { ok: false, error: "timeout menunggu jawaban (9 menit)" };
+      if (Date.now() - t0 > 13 * 60 * 1000) return { ok: false, error: "timeout menunggu jawaban (13 menit)" };
     }
-    await sleep(500);
+    await sleep(80);
     const lr = lastResponse();
     const final = responseText(lr) || last;
     const media = await extractResponseMedia(lr, tr);
@@ -654,7 +727,7 @@
     }
     tr("jawab len=" + final.length + " media=" + media.length + " busy=" + streaming());
     // chat URL becomes /app/<id> after the first answer
-    for (let i = 0; i < 10 && !/\/app\/[\w-]+/.test(location.pathname); i++) await sleep(300);
+    for (let i = 0; i < 8 && !/\/app\/[\w-]+/.test(location.pathname); i++) await sleep(120);
     return { ok: true, text: final, media, chatUrl: location.href.split("?")[0] };
   }
 
@@ -894,11 +967,11 @@
     ];
     for (const [how, fn] of tries) {
       fn();
-      for (let i = 0; i < 8; i++) {
-        await sleep(150);
+      for (let i = 0; i < 10; i++) {
+        await sleep(80);
         const opts = menuOptions(btn);
         if (opts.length || btn.getAttribute("aria-expanded") === "true") {
-          await sleep(250);
+          await sleep(120);
           return { btn, opts: menuOptions(btn), how };
         }
       }
@@ -952,7 +1025,7 @@
 
     let r = null;
     for (let k = 0; k < 4; k++) { // tab may still be hydrating right after load
-      if (k) { closeMenu(); await sleep(1200); }
+      if (k) { closeMenu(); await sleep(450); }
       r = await openModeMenu();
       if (r && r.opts.some((o) => o.getAttribute("data-mode-id"))) break;
     }
@@ -965,22 +1038,22 @@
     }
     if (!isChecked(pick)) {
       realClick(pick);
-      await sleep(700);
+      await sleep(320);
     }
     if (want.effort) {
       // menu may have closed after picking the model -> reopen
       let opts = menuOptions(r.btn);
       if (!opts.some((o) => EFFORT_RE[want.effort].test(txt(o)))) {
-        closeMenu(); await sleep(300);
+        closeMenu(); await sleep(140);
         r = await openModeMenu();
         opts = r?.opts || [];
       }
       const ef = opts.find((o) => !o.getAttribute("data-mode-id") && EFFORT_RE[want.effort].test(txt(o)));
       if (!ef) { closeMenu(); return { ok: false, error: `tingkat penalaran '${want.effort}' tidak ada untuk model ini` }; }
-      if (!isChecked(ef)) { realClick(ef); await sleep(500); }
+      if (!isChecked(ef)) { realClick(ef); await sleep(220); }
     }
     closeMenu();
-    await sleep(200);
+    await sleep(80);
     lastMode = key;
     return { ok: true, label: txt(modeButton()) };
   }
@@ -1099,7 +1172,7 @@
       tr("pilih model -> " + JSON.stringify(modeInfo));
       if (!modeInfo.ok) return { ok: false, error: modeInfo.error, mode: msg.mode };
     }
-    const res = await run(msg.text, tr, msg.images || []);
+    const res = await run(msg.text, tr, msg.images || [], msg.mode || null);
     tr("selesai ok=" + res?.ok);
     if (modeInfo) res.modeLabel = modeInfo.label;
     return res;

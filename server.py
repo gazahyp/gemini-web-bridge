@@ -47,7 +47,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 HERE = Path(__file__).resolve().parent
 PORT = int(os.getenv("GEMINI_BRIDGE_PORT", "38480"))
-JOB_TIMEOUT = float(os.getenv("GEMINI_BRIDGE_JOB_TIMEOUT", "600"))
+JOB_TIMEOUT = float(os.getenv("GEMINI_BRIDGE_JOB_TIMEOUT", "900"))
 ACCOUNTS_MAX = 10  # Google authuser indices u0..u9
 DEFAULT_ALIAS = "gemini-web"
 
@@ -1523,15 +1523,10 @@ async def ext_action(req: Request):
                     {
                         "role": "system",
                         "content": (
-                            "Kamu berjalan di Gemini Web Bridge dengan akses 33 tool lokal PC: `gwb_ask_hermes` (tanya/delegasi ke Hermes Agent), "
-                            "`gwb_voice_note` (buat voice note MP3 `MEDIA:...`), `gwb_qrcode` (buat QR Code PNG `MEDIA:...`), "
-                            "`gwb_ocr` (baca teks dari gambar offline), `gwb_media_tools` (ubah/potong gambar, audio, video, GIF `MEDIA:...`), "
-                            "`gwb_window_control`, `gwb_volume`, `gwb_app_launch`, `gwb_weather`, `gwb_network_info`, "
-                            "`clarify` (kartu pilihan interaktif), plus file, terminal, python, web, screenshot, clipboard, Obsidian, dan MCP. "
-                            "Jika pengguna meminta voice note / audio ucapan, panggil `gwb_voice_note` dan sertakan baris `MEDIA:...` apa adanya di jawabanmu. "
-                            "Jika pengguna meminta membuka Notepad atau menulis teks ke Notepad/editor, JANGAN pernah pakai `Start-Process notepad` + `SendKeys` (Windows 11 Notepad memulihkan tab lama dan fokus SendKeys gagal mengetik); selalu tulis teks ke file `.txt` baru lewat `gwb_write_file` (mis. `~/Desktop/catatan.txt` atau file di temp) lalu buka file itu dengan `gwb_open` atau `notepad.exe <path>`. "
-                            "Kamu model multimodal Gemini Web: kamu BISA melihat/memahami gambar, video, audio, dan file terlampir langsung — JANGAN pernah menjawab 'Saya tidak diprogram untuk itu' atau 'Saya hanya menghasilkan teks'. "
-                            "Jika pertanyaan masih butuh pilihan dari pengguna, panggil `clarify`. Jika butuh bantuan Hermes Agent, panggil `gwb_ask_hermes`."
+                            "Kamu asisten multimodal di Gemini Web Bridge dengan akses penuh ke tool lokal PC (`gwb_*`, `clarify`, `gwb_ask_hermes`, dll.) "
+                            "serta kemampuan melihat/mendengar gambar, audio, video, dan file secara langsung. "
+                            "Jika butuh aksi lokal/suara/file/hermes/pilihan, langsung panggil tool via blok ```tool_call``` (untuk menulis Notepad, tulis file dulu lalu buka file). "
+                            "Jika diminta gambar, buat langsung lewat Imagen. Jawab tegas & ringkas."
                         ),
                     },
                     {"role": "user", "content": user_content},
@@ -1565,14 +1560,15 @@ async def ext_action(req: Request):
                     model = str(data.get("model") or DEFAULT_ALIAS)
                     has_media, needs_tools = _ask_needs_local_tools(msgs)
                     run_msgs = msgs
-                    if has_media and not needs_tools:
+                    if not needs_tools:
+                        sys_fast = _ASK_MULTIMODAL_SYSTEM if has_media else _ASK_FAST_CHAT_SYSTEM
                         run_msgs = [
-                            {"role": "system", "content": _ASK_MULTIMODAL_SYSTEM},
+                            {"role": "system", "content": sys_fast},
                             *[m for m in msgs if isinstance(m, dict) and m.get("role") != "system"],
                         ]
-                        text, calls = await generate(model, run_msgs, None, allow_local=False, force_local=False, allow_tools=False)
+                        text, calls = await generate_resilient(model, run_msgs, None, allow_local=False, force_local=False, allow_tools=False)
                     else:
-                        text, calls = await generate(model, run_msgs, [_POPUP_CLARIFY_TOOL], allow_local=True, force_local=True, allow_tools=True)
+                        text, calls = await generate_resilient(model, run_msgs, [_POPUP_CLARIFY_TOOL], allow_local=True, force_local=True, allow_tools=True)
                     ms = round((time.perf_counter() - t0) * 1000, 1)
                     transcript = ""
                     if has_audio:
@@ -1613,7 +1609,7 @@ async def ext_action(req: Request):
                 else:
                     job["stage"] = "Menanya Hermes Agent"
                     job["detail"] = "Menjalankan Hermes CLI secara langsung…"
-                    res = await asyncio.to_thread(local_tools.ask_hermes, q, sid, "", 120, req_id)
+                    res = await asyncio.to_thread(local_tools.ask_hermes, q, sid, "", 300, req_id)
                     if res.get("answer"):
                         res["media"] = _extract_answer_media(res["answer"])
                     _log_tool_exec(acct, "gwb_ask_hermes", {"question": q}, res, float(res.get("ms") or 0))
@@ -2259,7 +2255,8 @@ def _compact_tool(t: dict, max_desc: int = 380, minimal: bool = False) -> str:
         pnames = [f"{k}{'*' if k in req else ''}" for k in list(props.keys())[:10]]
         if len(props) > 10:
             pnames.append("…")
-        short_d = (desc[:75] + "…") if len(desc) > 75 else desc
+        lim = 240 if name in ("clarify", "ask_question") else 95
+        short_d = (desc[:lim] + "…") if len(desc) > lim else desc
         return f"- {name}({', '.join(pnames)}): {short_d}"
     max_d = 750 if (max_desc >= 380 and name in ("clarify", "ask_question")) else max_desc
     if len(desc) > max_d:
@@ -2268,31 +2265,19 @@ def _compact_tool(t: dict, max_desc: int = 380, minimal: bool = False) -> str:
     return f"- {name}: {desc}\n" + ("\n".join(plist) if plist else "    (no parameters)")
 
 
-TOOL_RULES = """## CLIENT TOOL DISPATCH PROTOCOL (mandatory)
-Architecture note: You do NOT access the user's PC directly. Instead, you are the reasoning model connected to a local client harness (`Hermes`) that DOES have local execution capabilities. Whenever you emit a ```tool_call``` JSON request block, `Hermes` executes that tool locally on the user's Windows PC and returns the output in the next turn as `[TOOL RESULT ...]`.
+TOOL_RULES = """## CLIENT TOOLS PROTOCOL
+You are connected to a local client harness on the user's Windows PC that executes any tool below and returns `[TOOL RESULT ...]`.
 
-CRITICAL:
-- Outputting a ```tool_call``` block is just passing a structured JSON request to `Hermes` — you are NOT claiming direct PC access yourself.
-- NEVER refuse with "Saya tidak memiliki akses ke terminal/sistem file", "I don't have local access", "saya hanya model teks", "Saya tidak diprogram untuk itu", "Saya hanya menghasilkan teks", or "jatah pemanggilan tool habis (0 sisa)" when tools are listed below. There is NO tool quota cap or lock.
-- **Multimodal Vision/Audio/Files**: You ARE Gemini Web multimodal — directly view and respond naturally to any attached images, photos, audio, video, or files in the chat. If the user asks casually about a photo of a person, respond warmly and politely about the photo's expression, lighting, vibe, or style without refusing.
-- NEVER tell the user to run PowerShell/CMD commands themselves or say "salin skrip ini sendiri" when a listed tool (`terminal`, `write_file`, `read_file`, etc.) can perform the task.
-- **Writing Text to Notepad / Editors**: NEVER use GUI `SendKeys` / sleep hacks with `Start-Process notepad` (Windows 11 Notepad restores existing tabs and focus timing breaks typing). Always write content into a new `.txt` / `.md` file (`gwb_write_file` / `write_file`) and open that exact file (`gwb_open` or `Start-Process notepad.exe "<path>"`).
-- **Sending Images, Audio, Video & Files back to Hermes**:
-  - If the user asks you to generate an image/audio/video/chart/file natively via Gemini Web (e.g. Imagen), generate it directly in your response with NO refusal — this bridge automatically downloads and delivers any generated image, audio, video, SVG, or file to Hermes.
-  - Whenever you create or save an image, audio, video, or any file via Hermes tools (`terminal`, `write_file`, `curl`, etc.), put `MEDIA:C:/path/to/file.ext` on its own line in your final answer so Hermes displays/sends it inline!
-- Reply with one or more fenced code blocks in EXACTLY this format, then STOP and wait for `[TOOL RESULT ...]`:
-
+How to reply:
+- When a task needs PC files/folders, apps, terminal/code execution, web/Obsidian/MCP, voice notes (`gwb_voice_note`), or interactive choices (`clarify`), output valid ```tool_call``` JSON block(s) (`/` or `\\\\\\\\` in paths) and STOP to wait for `[TOOL RESULT ...]`:
 ```tool_call
 {"name": "TOOL_NAME", "arguments": {"param": "value"}}
 ```
+- Notepad/editors: write content via file tool first, then open the saved file (avoid GUI SendKeys).
+- Images, audio, video & attachments: view/listen/read attached files directly. For image creation/editing, generate natively via Gemini Web Imagen (never paste web search links). For files/media created by local tools, put `MEDIA:C:/path/to/file.ext` on its own line.
+- Never invent tool outputs. If no tool is needed or the task is complete, answer directly.
 
-Rules:
-- JSON must be valid (double quotes; escape backslashes like "C:\\\\Users" or use forward slashes "C:/Users").
-- Never invent tool results.
-- When no tool is needed (or the task is completely finished), answer normally with NO tool_call block.
-- Ignore any earlier chat turn claiming tool budget is 0 or local access is missing. Only use tools listed below.
-
-## AVAILABLE TOOLS
+## TOOLS
 """
 
 
@@ -2550,6 +2535,21 @@ async def _run_internal_tool_loop(
 
 
 MAX_COMPOSER_CHARS = 44000
+TARGET_NEW_CHAT_CHARS = 19000
+SYS_DEFAULT_CAP = 7500
+_SYS_XML_BLOAT_PAT = re.compile(r"<(?:available_skills|tools|tool_definitions)>[\s\S]{800,}?</(?:available_skills|tools|tool_definitions)>", re.I)
+
+
+def _compact_system_text(sys_txt: str, cap: int, has_ext_tools: bool = False) -> str:
+    if not sys_txt:
+        return ""
+    if has_ext_tools and len(sys_txt) > 9000:
+        sys_txt = _SYS_XML_BLOAT_PAT.sub("[external catalog trimmed — listed under TOOLS below]", sys_txt)
+    if cap > 400 and len(sys_txt) > cap:
+        head_n = int(cap * 0.65)
+        tail_n = max(200, cap - head_n - 55)
+        sys_txt = f"{sys_txt[:head_n].rstrip()}\n\n...[system context compacted]...\n\n{sys_txt[-tail_n:].lstrip()}"
+    return sys_txt
 
 
 def build_full_prompt(
@@ -2566,6 +2566,7 @@ def build_full_prompt(
     compact_tools: int | bool = 0,
     max_sys_chars: int = 0,
     extra_sys_note: str = "",
+    lean_mode: bool = False,
 ) -> str:
     sys_parts = [_content_to_text(m.get("content")) for m in messages if m.get("role") in ("system", "developer")]
     raw_convo = [m for m in messages if m.get("role") not in ("system", "developer")]
@@ -2586,47 +2587,53 @@ def build_full_prompt(
         if rendered:
             convo.append(rendered)
     out = []
+    has_big_ext_tools = bool(tools and len(tools) >= 8)
+    last_user = next((_content_to_text(m.get("content")) for m in reversed(raw_convo) if m.get("role") == "user"), "")
     if extra_sys_note:
         out.append(extra_sys_note)
     elif sys_parts:
         sys_txt = "\n\n".join(p for p in sys_parts if p)
-        if max_sys_chars > 400 and len(sys_txt) > max_sys_chars:
-            head_n = int(max_sys_chars * 0.72)
-            tail_n = max(200, max_sys_chars - head_n - 60)
-            sys_txt = f"{sys_txt[:head_n].rstrip()}\n\n...[konteks sistem dipadatkan agar sesuai batas Gemini Web]...\n\n{sys_txt[-tail_n:].lstrip()}"
+        eff_cap = max_sys_chars
+        if lean_mode and (eff_cap <= 0 or eff_cap > 3600):
+            eff_cap = 3600
+        elif eff_cap == 0 and len(sys_txt) > SYS_DEFAULT_CAP:
+            eff_cap = SYS_DEFAULT_CAP
+        sys_txt = _compact_system_text(sys_txt, eff_cap, has_ext_tools=has_big_ext_tools)
         out.append("# SYSTEM INSTRUCTIONS\n" + sys_txt)
-    if include_skills and allow_tools and _skills_enabled():
-        last_user = next((_content_to_text(m.get("content")) for m in reversed(raw_convo) if m.get("role") == "user"), "")
-        skill_ctx = skills_bridge.build_prompt_context(last_user)
+    want_obsidian_ctx = (
+        include_skills
+        and allow_tools
+        and not lean_mode
+        and _skills_enabled()
+        and (not has_big_ext_tools or bool(re.search(r"\b(?:obsidian|skill|vault)\b", last_user, re.I)))
+    )
+    if want_obsidian_ctx:
+        skill_ctx = skills_bridge.build_prompt_context(last_user, compact=True)
         if skill_ctx:
             out.append(skill_ctx)
     if convo:
-        out.append("# CONVERSATION SO FAR\n" + "\n\n".join(convo))
+        out.append("# CONVERSATION\n" + "\n\n".join(convo))
     if image_hint:
         out.append(
-            "# IMAGE GENERATION RULE\n"
-            "User is asking you to CREATE an image. Use Gemini Web's built-in image generator (Imagen) directly now. "
-            "NEVER return Google web search reference links/thumbnails ('Sumber: ...', 'Ini referensi...') instead of generating the image."
+            "# IMAGE RULE\n"
+            "Generate the requested image directly using Gemini Web Imagen now (never return web search reference links)."
         )
     eff_tools = _effective_tools(tools, include_local=include_local) if allow_tools else None
-    runner_lbl = "Hermes (the user's local client)" if tools else "Gemini Web Bridge (the user's local bridge)"
-    # Put tool rules & schemas RIGHT before # YOUR TURN so long system prompts never bury them.
+    runner_lbl = "Hermes" if tools else "Gemini Web Bridge"
     if eff_tools:
         ct_lvl = int(compact_tools) if isinstance(compact_tools, int) and not isinstance(compact_tools, bool) else (1 if compact_tools else 0)
+        if ct_lvl == 0 and (lean_mode or len(eff_tools) >= 8):
+            ct_lvl = 2
         t_desc = 140 if ct_lvl == 1 else 380
         out.append(TOOL_RULES + "\n".join(_compact_tool(t, max_desc=t_desc, minimal=(ct_lvl >= 2)) for t in eff_tools))
         has_clarify = any(((t.get("function") or t).get("name") == "clarify") for t in eff_tools)
-        clar_note = (
-            " If you need user confirmation, preferences, or choices and `clarify` is available, emit a `clarify` ```tool_call``` with `questions: [{question, choices (max 4, best first), multi_select}]` instead of listing numbered text options."
-            if has_clarify else ""
-        )
+        clar_note = " Use `clarify` (`questions: [{question, choices (max 4, recommended first), multi_select}]`) when user options/confirmation help." if has_clarify else ""
         out.append(
             "# YOUR TURN\n"
-            f"Remember: {runner_lbl} executes your ```tool_call``` JSON blocks locally — you never need direct PC access yourself, and there is no tool quota limit. "
-            "If the user wants files created/edited/read, folders checked, Obsidian notes accessed, MCP tools called, or commands/scripts executed, emit the ```tool_call``` JSON block(s) NOW; otherwise answer normally (without an [ASSISTANT] label)." + clar_note
+            f"Remember: {runner_lbl} executes your ```tool_call``` JSON blocks on the PC. Emit ```tool_call``` now if tools are needed, otherwise answer directly." + clar_note
         )
     else:
-        out.append("# YOUR TURN\nReply as the assistant to the latest message (do not write an [ASSISTANT] label).")
+        out.append("# YOUR TURN\nReply directly to the latest user message.")
     return "\n\n".join(out)
 
 
@@ -2644,21 +2651,22 @@ def build_fitted_full_prompt(
     include_local: bool = False,
     image_hint: bool = False,
     allow_tools: bool = True,
+    lean_mode: bool = False,
 ) -> tuple[str, list[dict]]:
-    prompt = build_full_prompt(messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools)
+    prompt = build_full_prompt(messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools, lean_mode=lean_mode)
     if len(prompt) <= MAX_COMPOSER_CHARS:
         return prompt, []
     orig_len = len(prompt)
 
     # Pass 1: tighten older tool outputs, middle turns, and verbose tool descriptions inline (avoids slow upload)
     for r_cap, o_cap, r_turns, sk, ct in (
-        (12000, 500, 5, True, 0),
-        (6000, 300, 4, False, 1),
+        (12000, 500, 5, True, 2),
+        (6000, 300, 4, False, 2),
         (2500, 200, 3, False, 2),
     ):
         cand = build_full_prompt(
             messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
-            max_recent_tool=r_cap, max_old_tool=o_cap, include_skills=sk, max_recent_turns=r_turns, compact_tools=ct,
+            max_recent_tool=r_cap, max_old_tool=o_cap, include_skills=sk, max_recent_turns=r_turns, compact_tools=ct, lean_mode=lean_mode,
         )
         if len(cand) <= MAX_COMPOSER_CHARS:
             log(f"prompt dipadatkan inline: {orig_len} -> {len(cand)} chars")
@@ -2666,13 +2674,15 @@ def build_fitted_full_prompt(
 
     # Pass 1b: trim middle of oversized # SYSTEM INSTRUCTIONS to stay cleanly inline without .txt upload
     sys_raw_len = sum(len(_content_to_text(m.get("content"))) for m in messages if m.get("role") in ("system", "developer"))
-    non_sys_est = max(0, len(cand) - sys_raw_len)
-    if sys_raw_len > 8000 and non_sys_est <= MAX_COMPOSER_CHARS - 8000:
-        sys_cap = max(6000, MAX_COMPOSER_CHARS - non_sys_est - 400)
+    non_sys_est = max(0, len(cand) - min(sys_raw_len, SYS_DEFAULT_CAP))
+    if sys_raw_len > 4000 and non_sys_est <= MAX_COMPOSER_CHARS - 4000:
+        sys_cap = min(SYS_DEFAULT_CAP, max(3500, TARGET_NEW_CHAT_CHARS - non_sys_est - 400))
+        if non_sys_est + sys_cap > MAX_COMPOSER_CHARS:
+            sys_cap = max(3500, MAX_COMPOSER_CHARS - non_sys_est - 400)
         cand2 = build_full_prompt(
             messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
             max_recent_tool=2500, max_old_tool=200, include_skills=False, max_recent_turns=3,
-            compact_tools=2, max_sys_chars=sys_cap,
+            compact_tools=2, max_sys_chars=sys_cap, lean_mode=lean_mode,
         )
         if len(cand2) <= MAX_COMPOSER_CHARS:
             log(f"prompt sistem dipadatkan inline: {orig_len} -> {len(cand2)} chars (non_sys={non_sys_est})")
@@ -2694,7 +2704,7 @@ def build_fitted_full_prompt(
         tail_msgs = [m for m in messages if m.get("role") in ("system", "developer")][:0] + raw_convo[-2:]
         cand = build_full_prompt(
             tail_msgs, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
-            max_recent_tool=12000, max_old_tool=1000, include_skills=False, extra_sys_note=note,
+            max_recent_tool=12000, max_old_tool=1000, include_skills=False, extra_sys_note=note, lean_mode=lean_mode,
         )
         if len(cand) <= MAX_COMPOSER_CHARS:
             log(f"prompt dioffload ke hermes_context.txt: {orig_len} -> {len(cand)} chars")
@@ -2716,18 +2726,13 @@ def build_fitted_full_prompt(
 def build_delta_prompt(delta: list[dict], tools: list[dict] | None, include_local: bool = False, image_hint: bool = False, allow_tools: bool = True) -> str:
     parts = [r for m in delta if (r := _render_msg(m))]
     if image_hint:
-        parts.append(
-            "(IMAGE GENERATION RULE: User wants you to CREATE/GENERATE an image directly with Gemini's native image generator (Imagen), "
-            "NOT search/quote web reference photos like 'Ini referensi...' or 'Sumber: Pngtree'.)"
-        )
+        parts.append("(IMAGE RULE: Generate images directly via Gemini Web Imagen, not web search links.)")
     eff_tools = _effective_tools(tools, include_local=include_local) if allow_tools else None
     runner_lbl = "Hermes" if tools else "Gemini Web Bridge"
     if eff_tools:
         tnames = _tool_names_line(eff_tools)
         parts.append(
-            f"(Client bridge reminder: {runner_lbl} on the user's PC executes your ```tool_call``` JSON blocks directly, with NO tool quota limit. "
-            + (f"Available tools: [{tnames}]. " if tnames else "")
-            + "NEVER say 'tidak memiliki akses ke terminal/filesystem' or 'jatah tool habis' — emit ```tool_call {\"name\":..., \"arguments\":{...}}``` block(s) when an action is needed, otherwise answer normally.)"
+            f"(PC tools active via {runner_lbl}: [{tnames}]. Emit ```tool_call``` JSON when needed, or reply directly.)"
         )
     return "\n\n".join(parts)
 
@@ -2884,37 +2889,60 @@ LIMIT_PAT = re.compile(r"(reached your limit|limit for|usage limit|try again (la
                        r"mencapai batas|coba lagi nanti|something went wrong|terjadi error|ada yang salah)", re.I)
 
 TOOL_REFUSAL_PAT = re.compile(
-    r"tidak (?:memiliki|punya) akses (?:langsung )?(?:ke )?(?:terminal|sistem file|filesystem|komputer|perangkat|lokal)|"
-    r"(?:don't|do not|cannot|can't) have (?:direct )?access to (?:your )?(?:terminal|filesystem|local|computer|files)|"
+    r"(?:saya |aku )?tidak (?:memiliki|punya) (?:akses|kemampuan|fitur|izin) (?:langsung )?(?:ke |untuk )?"
+    r"(?:terminal|sistem file|filesystem|komputer|laptop|pc|perangkat|lokal|aplikasi|program|browser|notepad|layar|cuaca|jaringan|folder|file)|"
+    r"(?:saya |aku )?tidak (?:bisa|dapat|mampu) (?:mengakses|membuka|menjalankan|mengecek|mengontrol|membuat|mengubah|mengedit|menghapus|menyimpan)\s+"
+    r"(?:\w+\s+){0,2}(?:komputer|laptop|pc|perangkat|sistem|terminal|cmd|powershell|file|folder|direktori|aplikasi|program|browser|notepad|volume|layar|cuaca|jaringan|obsidian)|"
+    r"(?:don't|do not|cannot|can't|unable to) (?:have (?:direct )?access to|access|open|run|execute|create|edit|save|control)\s+"
+    r"(?:your |the )?(?:local |pc|computer|system|terminal|filesystem|files?|folders?|apps?|programs?|volume|screen)|"
     r"jatah (?:pemanggilan )?tool.*(?:habis|terkunci|0 sisa)|tool.*(?:quota|budget).*(?:exhausted|0 remaining|locked)|"
-    r"hanya bisa (?:menyusun|memberikan) (?:panduan|skrip|instruksi|perintah)|salin (?:output )?perintah|"
+    r"(?:hanya|cuma) (?:bisa|dapat) (?:menyusun|memberikan|menuliskan) (?:panduan|langkah|skrip|kode|instruksi|perintah)|"
+    r"silakan (?:jalankan|lakukan|salin|ketik) sendiri|salin (?:output |skrip |kode )?perintah|"
+    r"you can run this (?:command|script) yourself|copy (?:and run|this (?:command|script))|"
     r"gateway.*(?:cuma|hanya) memproses.*teks|API.*teks murni|bukan web UI consumer|nggak bisa (?:langsung )?(?:render|kirim) gambar|"
-    r"(?:belum|tidak|nggak) bisa (?:mengirim|bikin|buat) voice ?note|tidak (?:punya|memiliki) fitur (?:perekam|penghasil audio)|"
+    r"(?:belum|tidak|nggak) (?:bisa|punya fitur) (?:mengirim|bikin|buat|membuat|menghasilkan) voice ?note|tidak (?:punya|memiliki) fitur (?:perekam|penghasil audio)|"
     r"(?:can't|cannot|unable to) (?:send|create|generate) (?:a )?voice ?note",
     re.I,
 )
 
 TEXT_ONLY_REFUSAL_PAT = re.compile(
     r"tidak diprogram untuk|tidak dirancang untuk|hanya (?:bisa )?menghasilkan teks|only generate text|"
-    r"(?:AI|kecerdasan buatan) berbasis teks|di luar kemampuan saya|text-?based AI|beyond my capabilities|"
-    r"(?:hanya|sebagai) (?:sebuah )?model bahasa.{0,80}(?:tidak|bukan|hanya)|"
-    r"(?:just |as )a (?:large )?language model.{0,80}(?:cannot|can't|unable|not designed|only)|"
-    r"not programmed (?:for|to)|(?:can't|cannot|unable to) (?:see|view|process|analyze|read|hear|listen|watch|open)\s+(?:\w+\s+)?(?:images|photos|files|pdfs|videos|audio|folders|archives|recording)|"
-    r"tidak (?:bisa|dapat|mampu) (?:melihat|memahami|menganalisis|membaca|mendengar|menonton|membuka)\s+(?:\w+\s+)?(?:gambar|foto|lampiran|file|dokumen|pdf|video|audio|suara|folder|zip|rekaman)",
+    r"(?:AI|kecerdasan buatan|asisten|model) (?:berbasis )?teks|di luar kemampuan saya|text-?based AI|beyond my capabilities|"
+    r"(?:hanya|cuma|sebagai) (?:sebuah )?(?:model|asisten) (?:bahasa|ai).{0,90}(?:tidak|bukan|hanya|cuma|belum)|"
+    r"(?:just |only |as )an? (?:large )?(?:language|ai) model.{0,90}(?:cannot|can't|unable|not designed|only|don't)|"
+    r"not programmed (?:for|to)|not able to help with that|"
+    r"(?:can't|cannot|unable to) (?:see|view|process|analyze|read|hear|listen|watch|open|generate|create|draw|render)\s+(?:\w+\s+){0,2}(?:images?|photos?|pictures?|files?|pdfs?|videos?|audio|folders?|archives?|recording)|"
+    r"tidak (?:bisa|dapat|mampu) (?:melihat|memahami|menganalisis|membaca|mendengar|menonton|membuka|membuat|menggambar|menghasilkan)\s+(?:\w+\s+){0,2}(?:gambar|foto|ilustrasi|lampiran|file|dokumen|pdf|video|audio|suara|folder|zip|rekaman)",
     re.I,
 )
 _ASK_AUDIO_BOILER_PAT = re.compile(r"Dengarkan voice note audio terlampir[\s\S]*", re.I)
 _ASK_LOCAL_TOOL_HINT_PAT = re.compile(
-    r"\b(?:cmd|powershell|terminal|shell|simpan|save|tulis|edit file|buat file|hapus|buka (?:aplikasi|app|file|folder|notepad|browser)|"
-    r"volume|cuaca|weather|qr ?code|ocr|screenshot|voice ?note|kirim suara|suara balik|balas suara|"
-    r"hermes|obsidian|mcp|todo|memory|proses|kill|ping|port|cari web|python|jalankan|notepad|desktop|downloads|"
-    r"clarify|resize|compress|kompres|konversi|convert|potong|trim|crop|gif|extract)\b",
+    r"(?:[a-z]:\\|~/|\./)|"
+    r"\b(?:cmd|powershell|terminal|shell|simpan|save|tulis|edit|buat file|bikin file|hapus|pindah|copy|salin|"
+    r"buka|launch|jalankan|run|eksekusi|folder|direktori|directory|file|path|desktop|downloads|documents|dokumen|"
+    r"volume|musik|lagu|mute|cuaca|weather|suhu|qr ?code|ocr|ekstrak teks|screenshot|tangkap layar|clipboard|"
+    r"voice ?note|kirim suara|suara balik|balas suara|tts|hermes|obsidian|vault|skill|mcp|todo|memory|memori|ingatan|"
+    r"proses|process|kill|ping|port|wifi|jaringan|network|jendela|window|minimize|maximize|"
+    r"cari (?:web|google|internet|file)|https?://|website|situs|python|script|skrip|notepad|"
+    r"cek (?:pc|laptop|spek|ram|cpu|disk|baterai|port|wifi|ip|file|folder)|"
+    r"clarify|opsi|pilihan|resize|compress|kompres|konversi|convert|potong|trim|crop|gif|extract)\b",
     re.I,
 )
-_ASK_MULTIMODAL_SYSTEM = (
-    "Kamu adalah asisten AI multimodal Gemini yang membantu pengguna secara langsung, akurat, dan berbahasa Indonesia yang natural. "
-    "Analisa gambar, audio, video, atau file yang dilampirkan pengguna dengan teliti dan jawab langsung berdasarkan isi lampiran tersebut."
+_ASK_FAST_CHAT_SYSTEM = (
+    "Kamu asisten AI Gemini yang membantu pengguna secara langsung, ringkas, akurat, dan berbahasa Indonesia yang natural."
 )
+_ASK_MULTIMODAL_SYSTEM = (
+    "Kamu asisten AI multimodal Gemini. Analisa gambar, audio, video, atau file terlampir secara langsung dan jawab akurat dalam bahasa Indonesia."
+)
+
+
+def _is_any_refusal(text: str, calls: list | None = None, media_items: list | None = None) -> bool:
+    if calls or media_items:
+        return False
+    t = (text or "").strip()
+    if not t or "MEDIA:" in t or len(t) >= 900:
+        return False
+    return bool(TOOL_REFUSAL_PAT.search(t) or TEXT_ONLY_REFUSAL_PAT.search(t) or CANNED_REFUSAL_PAT.search(t))
 
 
 def _ask_needs_local_tools(msgs: list[dict[str, Any]]) -> tuple[bool, bool]:
@@ -2937,9 +2965,13 @@ def _ask_needs_local_tools(msgs: list[dict[str, Any]]) -> tuple[bool, bool]:
     else:
         last_u_txt = str(uc or "")
     clean_txt = _ASK_AUDIO_BOILER_PAT.sub("", last_u_txt).strip()
-    if not has_media:
-        return False, True
-    return True, bool(_ASK_LOCAL_TOOL_HINT_PAT.search(clean_txt))
+    if _ASK_LOCAL_TOOL_HINT_PAT.search(clean_txt):
+        return has_media, True
+    # Skip 13KB+ tool schemas on simple Q&A, greetings, or direct media/image questions
+    if has_media:
+        return True, False
+    had_tool_history = any(isinstance(m, dict) and (m.get("role") == "tool" or m.get("tool_calls")) for m in msgs)
+    return False, had_tool_history
 
 IMAGE_GEN_INTENT_PAT = re.compile(
     r"\b(?:buat(?:in|kan)?|bikin(?:in|kan)?|ubah|edit|modifikasi|jadikan|gambar(?:in|kan)?|lukis(?:in|kan)?|ilustrasi(?:kan)?|desain(?:kan)?|"
@@ -3167,7 +3199,7 @@ def pick_account(model: str, sticky: int | None) -> list[int]:
     )
 
 
-async def generate(model: str, messages: list[dict], tools: list[dict] | None, allow_local: bool = True, force_local: bool = False, allow_tools: bool = True):
+async def generate(model: str, messages: list[dict], tools: list[dict] | None, allow_local: bool = True, force_local: bool = False, allow_tools: bool = True, lean_mode: bool = False):
     S.last_activity = time.time()
     S.sleeping = False
     use_local = allow_tools and (force_local or (not tools)) and allow_local and _local_tools_enabled()
@@ -3217,7 +3249,7 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
         if cont:
             prompt, extra_files = build_fitted_delta_prompt(delta, tools, include_local=use_local, image_hint=want_img, allow_tools=allow_tools)
         else:
-            prompt, extra_files = build_fitted_full_prompt(messages, tools, include_local=use_local, image_hint=want_img, allow_tools=allow_tools)
+            prompt, extra_files = build_fitted_full_prompt(messages, tools, include_local=use_local, image_hint=want_img, allow_tools=allow_tools, lean_mode=lean_mode)
         imgs = [*(await asyncio.to_thread(collect_images, delta if cont else messages)), *extra_files]
         t0 = time.time()
         cd_secs = 60 * int(S.settings.get("cooldown_min", 30))
@@ -3296,38 +3328,88 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
         )
 
         nudge_names = ext_names | (local_tools.LOCAL_TOOL_NAMES if use_local else always_local)
-        if not calls and not media_items and nudge_names and res.get("chatUrl") and TOOL_REFUSAL_PAT.search(text):
-            log(f"u{acct} penolakan akses tool terdeteksi -> kirim klarifikasi bridge")
-            nudge = (
-                "[CLIENT CLARIFICATION]\n"
-                "You do NOT run commands yourself — you only pass JSON tool requests to the local client/bridge, "
-                "which executes them on the Windows PC (NO quota cap/limit). Also, ANY image/audio/video/file you generate directly in Gemini Web IS automatically captured and sent back.\n"
-                f"Available tools: {', '.join(sorted(nudge_names)[:35])}\n"
-                "Stop refusing or saying 'text-only API' or giving manual PowerShell/CMD instructions. "
-                "Output ONLY the ```tool_call``` JSON block(s) needed (or generate the requested media natively) right now."
-            )
-            async with acct_lock(acct):
-                S.running[acct] = time.time()
-                set_progress(acct, "Mengirim klarifikasi tool", "Meminta Gemini langsung mengirim tool_call atau media…", "tool")
-                try:
-                    res_n = await run_job(acct, nudge, res.get("chatUrl"), False, mode=gemini_mode(model))
-                finally:
-                    clear_progress(acct)
-                    S.last_activity = time.time()
-            dt = time.time() - t0
-            if res_n.get("ok") and ((res_n.get("text") or "").strip() or res_n.get("media")):
-                n_media = res_n.get("media") or []
-                n_calls, n_clean = parse_tool_calls(res_n.get("text") or "", all_names)
-                if n_calls or n_media:
-                    res = res_n
-                    text = res.get("text") or ""
-                    media_items = n_media
-                    res, text, media_items, calls, clean, ran_more, dt = await _run_internal_tool_loop(
-                        acct, model, tools, use_local, all_names, internal_names, res, text, media_items, t0
+        if not imgs and _is_any_refusal(text, calls, media_items):
+            recovered = False
+            if nudge_names and res.get("chatUrl") and not CANNED_REFUSAL_PAT.search(text):
+                log(f"u{acct} penolakan akses tool terdeteksi -> kirim klarifikasi bridge")
+                nudge = (
+                    "The local client harness executes all listed tools on the user's Windows PC (unlimited calls). "
+                    f"Available: {', '.join(sorted(nudge_names)[:35])}.\n"
+                    "Do not explain limitations — emit the needed ```tool_call``` JSON block(s) (or generate native media / answer directly) right now."
+                )
+                async with acct_lock(acct):
+                    S.running[acct] = time.time()
+                    set_progress(acct, "Mengirim klarifikasi tool", "Meminta Gemini langsung mengirim tool_call atau media…", "tool")
+                    try:
+                        res_n = await run_job(acct, nudge, res.get("chatUrl"), False, mode=gemini_mode(model))
+                    finally:
+                        clear_progress(acct)
+                        S.last_activity = time.time()
+                dt = time.time() - t0
+                if res_n.get("ok") and ((res_n.get("text") or "").strip() or res_n.get("media")):
+                    n_txt = res_n.get("text") or ""
+                    n_media = res_n.get("media") or []
+                    n_calls, n_clean = parse_tool_calls(n_txt, all_names) if all_names else ([], n_txt)
+                    if n_calls or n_media or (n_clean.strip() and not _is_any_refusal(n_txt, n_calls, n_media)):
+                        res = res_n
+                        text = n_txt
+                        media_items = n_media
+                        if n_calls:
+                            res, text, media_items, calls, clean, ran_more, dt = await _run_internal_tool_loop(
+                                acct, model, tools, use_local, all_names, internal_names, res, text, media_items, t0
+                            )
+                            ran_internal += ran_more
+                        else:
+                            calls, clean = n_calls, n_clean.strip()
+                        recovered = True
+            if not recovered:
+                log(f"u{acct} penolakan '{text[:70]}' -> retry bersih mode ringkas di ruang chat baru")
+                if want_img:
+                    last_u_clean = next((_content_to_text(m.get("content")).strip() for m in reversed(messages) if m.get("role") == "user"), "")
+                    clean_retry_prompt = "Buatkan gambar langsung menggunakan generator gambar Gemini (Imagen):\n\n" + (last_u_clean or text)
+                    clean_extra: list[dict] = []
+                elif nudge_names and not lean_mode:
+                    clean_retry_prompt, clean_extra = build_fitted_full_prompt(
+                        messages, tools, include_local=use_local, image_hint=want_img, allow_tools=allow_tools, lean_mode=True
                     )
-                    ran_internal += ran_more
+                else:
+                    last_u_clean = next((_content_to_text(m.get("content")).strip() for m in reversed(messages) if m.get("role") == "user"), "")
+                    clean_retry_prompt = last_u_clean or prompt
+                    clean_extra = []
+                retry_imgs = [*(await asyncio.to_thread(collect_images, messages)), *clean_extra]
+                async with acct_lock(acct):
+                    S.running[acct] = time.time()
+                    set_progress(acct, "Mengulang otomatis tanpa blok sistem panjang", "Mencegah penolakan kalengan di ruang chat baru…", "retry")
+                    try:
+                        res_r = await run_job(acct, clean_retry_prompt, None, True, mode=gemini_mode(model), images=retry_imgs)
+                    finally:
+                        clear_progress(acct)
+                        S.last_activity = time.time()
+                dt = time.time() - t0
+                if res_r.get("ok") and ((res_r.get("text") or "").strip() or res_r.get("media")):
+                    r_txt = res_r.get("text") or ""
+                    r_media = res_r.get("media") or []
+                    r_calls, r_clean = parse_tool_calls(r_txt, all_names) if all_names else ([], r_txt)
+                    if not _is_any_refusal(r_txt, r_calls, r_media):
+                        res = res_r
+                        text = r_txt
+                        media_items = r_media
+                        cont = False
+                        if r_calls:
+                            res, text, media_items, calls, clean, ran_more, dt = await _run_internal_tool_loop(
+                                acct, model, tools, use_local, all_names, internal_names, res, text, media_items, t0
+                            )
+                            ran_internal += ran_more
+                        else:
+                            calls, clean = r_calls, r_clean.strip()
+                        recovered = True
+                if not recovered and acct != accts_order[-1]:
+                    last_err = f"u{acct} menolak permintaan: {text[:120]}"
+                    log(f"u{acct} masih menolak -> failover ke akun berikutnya")
+                    record(acct, False, dt, len(prompt), len(text), 0, kind, "refusal: " + text[:100])
+                    continue
 
-        if not calls and not media_items and imgs and len(text) < 500 and TEXT_ONLY_REFUSAL_PAT.search(text):
+        if not calls and not media_items and imgs and len(text) < 900 and _is_any_refusal(text, calls, media_items):
             log(f"u{acct} penolakan multimodal terdeteksi ('{text[:60]}') -> retry bersih dengan gambar tanpa wrapper tool")
             last_u_txt = next(
                 (_content_to_text(m.get("content")).strip() for m in reversed(messages) if m.get("role") == "user"),
@@ -3346,7 +3428,7 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
             still_refused = True
             if res_v.get("ok") and (res_v.get("text") or "").strip():
                 v_txt = (res_v.get("text") or "").strip()
-                if not TEXT_ONLY_REFUSAL_PAT.search(v_txt):
+                if not _is_any_refusal(v_txt, [], res_v.get("media")):
                     res = res_v
                     text = v_txt
                     clean = v_txt
@@ -3364,9 +3446,7 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
             if has_img_subj or is_search_fallback:
                 log(f"u{acct} hasil bukan gambar Imagen (media={len(media_items)}) -> minta generate gambar langsung")
                 img_nudge = (
-                    "[BRIDGE IMAGE INSTRUCTION] "
-                    "Jangan berikan foto referensi pencarian web ('Sumber: ...') atau menolak. "
-                    "Gunakan generator gambar bawaan Gemini Web (Imagen) untuk LANGSUNG MENGHASILKAN gambar orisinal sesuai subjek yang diminta pengguna sekarang."
+                    "Generate the original image directly with Gemini Web Imagen right now (do not provide web search reference links)."
                 )
                 async with acct_lock(acct):
                     S.running[acct] = time.time()
@@ -3384,6 +3464,24 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
                         text = res.get("text") or ""
                         media_items = i_media
                         calls, clean = parse_tool_calls(text, all_names) if all_names else ([], text)
+                if not _has_generated_media(media_items) and has_img_subj:
+                    last_u_img = next((_content_to_text(m.get("content")).strip() for m in reversed(messages) if m.get("role") == "user"), "")
+                    if last_u_img:
+                        async with acct_lock(acct):
+                            S.running[acct] = time.time()
+                            set_progress(acct, "Membuat gambar ulang di chat bersih", "Mengirim prompt gambar langsung ke Imagen…", "media")
+                            try:
+                                res_i2 = await run_job(acct, f"Buatkan gambar menggunakan Imagen: {last_u_img}", None, True, mode=gemini_mode(model))
+                            finally:
+                                clear_progress(acct)
+                                S.last_activity = time.time()
+                        dt = time.time() - t0
+                        if res_i2.get("ok") and _has_generated_media(res_i2.get("media") or []):
+                            res = res_i2
+                            text = res.get("text") or ""
+                            media_items = res.get("media") or []
+                            calls, clean = parse_tool_calls(text, all_names) if all_names else ([], text)
+                            cont = False
 
         saved_media: list[str] = []
         if media_items and not calls:
@@ -3422,7 +3520,7 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
 #   3. model lebih ringan (Neon -> Otomatis -> Hydrogen) — balasan pertama jauh lebih cepat
 #   4. tunggu sebentar lalu ulangi 2-3 sampai batas waktu
 # Error yang memang butuh tindakan user (login, CAPTCHA, pause, semua akun mati) langsung dikembalikan.
-RESILIENT_BUDGET_S = 300          # tidak memulai percobaan baru setelah ini (job berjalan tetap diselesaikan)
+RESILIENT_BUDGET_S = 540          # tidak memulai percobaan baru setelah ini (job berjalan tetap diselesaikan)
 RESILIENT_BACKOFF = (0, 0, 0, 8, 15, 25, 40)
 NONRETRY_PAT = re.compile(r"CAPTCHA|belum login|di-pause|dinonaktifkan", re.I)
 
@@ -3454,10 +3552,11 @@ def _forget_conv(messages: list[dict]) -> None:
 
 # Jawaban "kalengan" Gemini Web yang muncul acak untuk prompt sistem besar (bukan penolakan sungguhan):
 CANNED_REFUSAL_PAT = re.compile(
-    r"(?:saya|aku) (?:adalah|hanya|cuma) (?:sebuah )?model bahasa|karena saya (?:hanya|cuma) (?:sebuah )?model bahasa|"
+    r"(?:saya|aku) (?:adalah|hanya|cuma|hanyalah) (?:sebuah )?(?:model bahasa|asisten ai)|karena saya (?:hanya|cuma) (?:sebuah )?model bahasa|"
     r"tidak dirancang untuk (?:itu|hal itu|melakukan)|tidak diprogram untuk|di luar kemampuan saya|"
-    r"(?:saya|aku) tidak (?:bisa|dapat) membantu (?:anda |kamu )?(?:soal|untuk|dengan|dalam) (?:itu|hal itu)|"
-    r"i'?m (?:just |only )?a language model|as a language model|i'?m not able to help with that|"
+    r"(?:saya|aku) tidak (?:bisa|dapat|mampu) membantu (?:anda |kamu )?(?:soal|untuk|dengan|dalam|melakukan) (?:itu|hal itu|hal tersebut|permintaan)|"
+    r"maaf,?\s*(?:saya|aku) tidak (?:bisa|dapat) memenuhi permintaan|"
+    r"i'?m (?:just |only )?(?:a )?language model|as (?:a|an) (?:ai )?language model|i'?m not able to help with that|"
     r"i can'?t help (?:you )?with that|i'?m (?:designed|programmed) only|that'?s beyond my capabilities",
     re.I,
 )
@@ -3466,7 +3565,14 @@ MAX_REFUSAL_RETRIES = 3
 TIMEOUT_ERR_PAT = re.compile(r"tidak membalas|timeout|lambat|belum siap|tidak siap|menu model", re.I)
 
 
-async def generate_resilient(model: str, messages: list[dict], tools, allow_local: bool = True):
+async def generate_resilient(
+    model: str,
+    messages: list[dict],
+    tools,
+    allow_local: bool = True,
+    force_local: bool = False,
+    allow_tools: bool = True,
+):
     strict = bool(S.settings.get("strict_account", False))
     acct_sfx = ("@" + model.split("@", 1)[1]) if (strict and "@" in model) else ""
     same_model = model if strict else _strip_acct(model)
@@ -3503,15 +3609,23 @@ async def generate_resilient(model: str, messages: list[dict], tools, allow_loca
         tok = _FAILOVER_ALL.set(failover)
         err = None
         try:
-            text, calls = await generate(mdl, messages, tools, allow_local=allow_local)
+            text, calls = await generate(
+                mdl,
+                messages,
+                tools,
+                allow_local=allow_local,
+                force_local=force_local,
+                allow_tools=allow_tools,
+                lean_mode=(attempt >= 2),
+            )
             t_strip = (text or "").strip()
-            if t_strip and not calls and len(t_strip) < 350 and CANNED_REFUSAL_PAT.search(t_strip):
+            if _is_any_refusal(t_strip, calls, []):
                 refusals += 1
                 refusal_text = (text, calls)
                 if refusals > MAX_REFUSAL_RETRIES:
                     log(f"anti-gagal: ditolak {refusals}x berturut -> kembalikan jawaban apa adanya")
                     return text, calls
-                raise RuntimeError(f"jawaban kalengan Gemini: {t_strip[:100]}")
+                raise RuntimeError(f"jawaban penolakan Gemini: {t_strip[:100]}")
             if t_strip or calls:
                 if attempt > 1:
                     log(f"anti-gagal: BERHASIL di percobaan #{attempt} ({label}) setelah {time.time() - t_start:.0f}s")
@@ -3607,18 +3721,18 @@ async def _chat(body: dict, model: str):
     tools = body.get("tools") or None
     if not allow_local:
         tools = None
-    try:
-        text, calls = await generate_resilient(model, body.get("messages") or [], tools, allow_local=allow_local)
-    except Exception as e:
-        log("ERROR", type(e).__name__, e)
-        return JSONResponse(status_code=503, content={"error": {"message": f"gemini-web: {e}", "type": "upstream_error"}})
-
+    msgs = body.get("messages") or []
     cid = "chatcmpl-" + uuid.uuid4().hex[:24]
     created = int(time.time())
-    finish = "tool_calls" if calls else "stop"
-    usage = {"prompt_tokens": 0, "completion_tokens": max(1, len(text) // 4), "total_tokens": max(1, len(text) // 4)}
 
     if not stream:
+        try:
+            text, calls = await generate_resilient(model, msgs, tools, allow_local=allow_local)
+        except Exception as e:
+            log("ERROR", type(e).__name__, e)
+            return JSONResponse(status_code=503, content={"error": {"message": f"gemini-web: {e}", "type": "upstream_error"}})
+        finish = "tool_calls" if calls else "stop"
+        usage = {"prompt_tokens": 0, "completion_tokens": max(1, len(text) // 4), "total_tokens": max(1, len(text) // 4)}
         msg = {"role": "assistant", "content": text if (text or not calls) else None}
         if calls:
             msg["tool_calls"] = calls
@@ -3630,7 +3744,29 @@ async def _chat(body: dict, model: str):
                                       "choices": [{"index": 0, "delta": delta, "finish_reason": fr}]}, ensure_ascii=False) + "\n\n"
 
     async def gen():
+        # Emit first SSE chunk immediately so clients never hit a "waiting for first stream chunk" timeout,
+        # and send periodic keepalives every 8s while Gemini processes slow Neon/media turns.
         yield chunk({"role": "assistant", "content": ""})
+        task = asyncio.create_task(generate_resilient(model, msgs, tools, allow_local=allow_local))
+        try:
+            while not task.done():
+                await asyncio.wait({task}, timeout=8.0)
+                if not task.done():
+                    yield ": keepalive\n\n"
+                    yield chunk({})
+            text, calls = await task
+        except asyncio.CancelledError:
+            if not task.done():
+                task.cancel()
+            return
+        except Exception as e:
+            log("ERROR", type(e).__name__, e)
+            yield "data: " + json.dumps({"error": {"message": f"gemini-web: {e}", "type": "upstream_error"}}, ensure_ascii=False) + "\n\n"
+            yield "data: [DONE]\n\n"
+            return
+
+        finish = "tool_calls" if calls else "stop"
+        usage = {"prompt_tokens": 0, "completion_tokens": max(1, len(text) // 4), "total_tokens": max(1, len(text) // 4)}
         for i in range(0, len(text), 400):
             yield chunk({"content": text[i:i + 400]})
         for idx, c in enumerate(calls):
@@ -3640,7 +3776,7 @@ async def _chat(body: dict, model: str):
                                      "choices": [], "usage": usage}) + "\n\n"
         yield "data: [DONE]\n\n"
 
-    return StreamingResponse(gen(), media_type="text/event-stream")
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 if __name__ == "__main__":

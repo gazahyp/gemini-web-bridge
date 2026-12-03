@@ -334,7 +334,7 @@ class WebViewEngine:
             box["data"] = data
             ev.set()
 
-    def _call_any_js(self, win: webview.Window, msg: dict, timeout: float = 600.0):
+    def _call_any_js(self, win: webview.Window, msg: dict, timeout: float = 900.0):
         jid = msg.get("id") or uuid.uuid4().hex
         msg["id"] = jid
         ev = threading.Event()
@@ -472,7 +472,7 @@ class WebViewEngine:
                     raise
                 except Exception:
                     pass
-            time.sleep(0.4)
+            time.sleep(0.12)
         raise RuntimeError("halaman Gemini di WebView2 lambat / belum siap")
 
     def _destroy_win(self, w: webview.Window | None):
@@ -491,14 +491,14 @@ class WebViewEngine:
         except Exception:
             pass
 
-    def _ensure_worker(self, acct: int, target_url: str | None = None, new_chat: bool = False, show: bool = False) -> webview.Window:
+    def _ensure_worker(self, acct: int, target_url: str | None = None, new_chat: bool = False, show: bool = False, has_images: bool = False) -> webview.Window:
         # one creator per account: startup account-refresh and a job used to build two windows at once
         locks = self.__dict__.setdefault("_worker_locks", {})
         lk = locks.setdefault(acct, threading.RLock())
         with lk:
-            return self._ensure_worker_locked(acct, target_url, new_chat, show)
+            return self._ensure_worker_locked(acct, target_url, new_chat, show, has_images)
 
-    def _ensure_worker_locked(self, acct: int, target_url: str | None = None, new_chat: bool = False, show: bool = False) -> webview.Window:
+    def _ensure_worker_locked(self, acct: int, target_url: str | None = None, new_chat: bool = False, show: bool = False, has_images: bool = False) -> webview.Window:
         self.started.wait(timeout=15)
         self.last_worker_use = time.time()
         desired = target_url or f"https://gemini.google.com/u/{acct}/app"
@@ -560,13 +560,13 @@ class WebViewEngine:
                 except Exception:
                     resp_cnt = 1
                 if (not same_base or resp_cnt > 0) and not getattr(self, "_recreating", False):
-                    # Reused dirty chat tabs in WebView2 can retain stale upload handlers or hang same-URL navigation.
+                    # Reused dirty chat tabs in WebView2 can drop clicks or retain stale Angular bindings.
                     self.workers.pop(acct, None)
                     self.worker_loaded.pop(acct, None)
                     self._destroy_win(w)
                     self._recreating = True
                     try:
-                        return self._ensure_worker_locked(acct, target_url, new_chat, show)
+                        return self._ensure_worker_locked(acct, target_url, new_chat, show, has_images)
                     finally:
                         self._recreating = False
             elif (target_url and not same_base) or ("gemini.google.com" not in cur):
@@ -608,7 +608,7 @@ class WebViewEngine:
                 self._recreating = False
         return w
 
-    def _call_async_js(self, win: webview.Window, msg: dict, timeout: float = 600.0) -> dict:
+    def _call_async_js(self, win: webview.Window, msg: dict, timeout: float = 900.0) -> dict:
         res = self._call_any_js(win, msg, timeout=timeout)
         return res if isinstance(res, dict) else {"ok": False, "error": "hasil worker kosong", "raw": res}
 
@@ -1223,7 +1223,7 @@ class WebViewEngine:
                 pass
             time.sleep(5.0)
 
-    def submit_job(self, job: dict, timeout: float = 600.0) -> dict:
+    def submit_job(self, job: dict, timeout: float = 900.0) -> dict:
         kind = job.get("kind", "run")
         acct = int(job.get("account", 0))
         if kind == "cmd":
@@ -1283,7 +1283,13 @@ class WebViewEngine:
                 show = not bool(self.server.S.settings.get("hidden_browser", True))
                 if kind == "run":
                     self.server.set_progress(acct, "Menyiapkan tab WebView2", "Memuat & memeriksa kesiapan halaman Gemini…", "prep")
-                w = self._ensure_worker(acct, target_url=None if kind in ("chats", "delchats") else job.get("chatUrl"), new_chat=False if kind in ("chats", "delchats") else bool(job.get("newChat")), show=show)
+                w = self._ensure_worker(
+                    acct,
+                    target_url=None if kind in ("chats", "delchats") else job.get("chatUrl"),
+                    new_chat=False if kind in ("chats", "delchats") else bool(job.get("newChat")),
+                    show=show,
+                    has_images=bool(job.get("images")),
+                )
                 if kind in ("chats", "delchats"):
                     msg = {"id": job.get("id"), "type": "GWB_CHATS" if kind == "chats" else "GWB_DELCHATS",
                            "limit": job.get("limit") or 200, "cids": job.get("cids") or []}
