@@ -1,0 +1,36 @@
+# Runtime & user-specific data (NEVER publish)
+.venv/
+__pycache__/
+*.py[cod]
+webview-data/
+brave-profile/
+media/
+dist/
+
+# User configs, caches, & logs
+settings.json
+settings.json.*
+accounts_cache.json
+accounts_cache.json.*
+convs.json
+convs.json.*
+bridge-chats.json
+bridge-chats.json.*
+crash_history.json
+crash_history.json.*
+runstate.json
+update_state.json
+.gwb-version.json
+modes-probe*.json
+*.log
+supervisor.count
+supervisor.stop
+
+# Backups & temporary test directories
+*.bak
+*.bak-*
+_old/
+_wvtest/
+_wvtest2/
+_wvmemtest/
+Start-Gemini-Web-Bridge.vbs

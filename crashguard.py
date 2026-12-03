@@ -1,0 +1,292 @@
+"""Crash guard: deteksi & pemulihan kalau Gemini Web Bridge keluar mendadak.
+
+- runstate.json  : status sesi berjalan + heartbeat tiap 15 dtk (ditulis atomik).
+- crash_history.json : penghitung + riwayat penutupan mendadak.
+
+Saat start: kalau sesi sebelumnya masih "running" (tidak sempat menandai keluar normal)
+-> dihitung sebagai keluar mendadak. Alasan ditebak dari waktu boot Windows:
+   boot > heartbeat terakhir  => laptop mati / restart paksa / baterai habis ("power")
+   selain itu                  => app crash / dipaksa tutup ("crash")
+Shutdown/restart Windows yang NORMAL ditangkap lewat WM_QUERYENDSESSION -> tidak dihitung.
+
+Pemulihan: file JSON penting dicek; kalau rusak (terpotong saat listrik putus) dipulihkan
+dari salinan .bak terakhir yang valid. Semua penulisan memakai atomic_write_json().
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+RUNSTATE = HERE / "runstate.json"
+HISTORY = HERE / "crash_history.json"
+GUARDED = ["settings.json", "convs.json", "accounts_cache.json"]
+HEARTBEAT_SEC = 15
+
+_lock = threading.Lock()
+_started = False
+_state: dict = {}
+_status: dict = {"recovered_this_start": None, "repaired_files": []}
+_log = print
+
+REASON_TXT = {
+    "power": "Laptop mati / restart paksa / baterai habis",
+    "crash": "Aplikasi crash / dipaksa tutup",
+    "update": "Restart karena kode diperbarui",
+}
+CODE_GLOBS = ["*.py", "extension/*.js", "extension/*.html", "extension/*.css", "*.exe"]
+
+
+def _code_changed_since(ts: float) -> bool:
+    """True kalau ada file kode yang diubah setelah ts (restart developer/updater, bukan crash)."""
+    if not ts:
+        return False
+    for g in CODE_GLOBS:
+        for f in HERE.glob(g):
+            try:
+                if f.stat().st_mtime > ts + 1:
+                    return True
+            except OSError:
+                pass
+    return False
+
+
+# ------------------------------------------------------------------ atomic json
+def atomic_write_json(path: Path, obj, indent: int | None = 1, keep_bak: bool = True) -> None:
+    """Tulis JSON aman listrik-putus: tmp -> fsync -> replace; simpan .bak versi valid sebelumnya."""
+    path = Path(path)
+    data = json.dumps(obj, indent=indent, ensure_ascii=False)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    if keep_bak and path.exists():
+        try:
+            json.loads(path.read_text(encoding="utf-8"))  # hanya backup kalau versi lama valid
+            shutil.copyfile(path, path.with_name(path.name + ".bak"))
+        except Exception:
+            pass
+    os.replace(tmp, path)
+
+
+def _valid_json(p: Path) -> bool:
+    try:
+        json.loads(p.read_text(encoding="utf-8"))
+        return True
+    except Exception:
+        return False
+
+
+def repair_json_files(names=GUARDED) -> list[dict]:
+    """Cek file JSON penting; pulihkan dari .bak / .tmp kalau rusak. Return daftar perbaikan."""
+    fixed = []
+    for n in names:
+        p = HERE / n
+        tmp = p.with_name(p.name + ".tmp")
+        bak = p.with_name(p.name + ".bak")
+        if p.exists() and _valid_json(p):
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except Exception:
+                    pass
+            continue
+        if not p.exists() and not tmp.exists() and not bak.exists():
+            continue
+        src = None
+        for cand in (tmp, bak):
+            if cand.exists() and _valid_json(cand):
+                src = cand
+                break
+        if p.exists():
+            try:
+                shutil.copyfile(p, p.with_name(p.name + f".rusak-{time.strftime('%Y%m%d-%H%M%S')}"))
+            except Exception:
+                pass
+        if src is not None:
+            shutil.copyfile(src, p)
+            fixed.append({"file": n, "from": src.name})
+            _log(f"crashguard: {n} rusak/hilang -> dipulihkan dari {src.name}")
+        elif p.exists():
+            # tidak ada cadangan valid: singkirkan file rusak, app pakai default
+            try:
+                p.unlink()
+            except Exception:
+                pass
+            fixed.append({"file": n, "from": "default"})
+            _log(f"crashguard: {n} rusak tanpa cadangan -> pakai default")
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except Exception:
+                pass
+    return fixed
+
+
+# ------------------------------------------------------------------ history
+def _load_history() -> dict:
+    h = {"total": 0, "power": 0, "crash": 0, "unseen": False, "events": []}
+    for p in (HISTORY, HISTORY.with_name(HISTORY.name + ".bak")):
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                h.update(d)
+                break
+        except Exception:
+            continue
+    return h
+
+
+def _save_history(h: dict) -> None:
+    h["events"] = h.get("events", [])[-30:]
+    atomic_write_json(HISTORY, h)
+
+
+def _boot_time() -> float:
+    try:
+        import psutil
+        return float(psutil.boot_time())
+    except Exception:
+        try:
+            import ctypes
+            ms = ctypes.windll.kernel32.GetTickCount64()
+            return time.time() - ms / 1000.0
+        except Exception:
+            return 0.0
+
+
+def _pid_alive(pid: int) -> bool:
+    if not pid or pid == os.getpid():
+        return False
+    try:
+        import psutil
+        return psutil.pid_exists(pid)
+    except Exception:
+        return False
+
+
+def _write_state(**kw) -> None:
+    with _lock:
+        _state.update(kw)
+        try:
+            atomic_write_json(RUNSTATE, _state, keep_bak=False)
+        except Exception as e:
+            _log("crashguard: gagal tulis runstate:", repr(e))
+
+
+# ------------------------------------------------------------------ public
+def begin_session(log=print) -> dict | None:
+    """Panggil sekali saat app start (setelah single-instance). Return event kalau sesi lalu mati mendadak."""
+    global _started, _log
+    _log = log
+    if _started:
+        return _status.get("recovered_this_start")
+    _started = True
+
+    prev = None
+    try:
+        prev = json.loads(RUNSTATE.read_text(encoding="utf-8"))
+    except Exception:
+        prev = None
+
+    event = None
+    if prev and prev.get("state") == "running" and not _pid_alive(int(prev.get("pid") or 0)):
+        last_hb = float(prev.get("heartbeat") or prev.get("started") or 0)
+        boot = _boot_time()
+        reason = "power" if boot and last_hb and boot > last_hb else "crash"
+        if reason == "crash" and _code_changed_since(float(prev.get("started") or 0)):
+            reason = "update"
+        event = {
+            "ts": time.time(),
+            "reason": reason,
+            "reason_text": REASON_TXT[reason],
+            "last_alive": last_hb,
+            "started": float(prev.get("started") or 0),
+            "uptime_s": round(max(0.0, last_hb - float(prev.get("started") or last_hb))),
+            "boot": boot,
+        }
+    fixed = repair_json_files()
+    if event and event["reason"] == "update":
+        # dimatikan untuk memuat kode baru -> dicatat, tapi tidak dihitung sebagai mati mendadak
+        h = _load_history()
+        h["update"] = int(h.get("update", 0)) + 1
+        _save_history(h)
+        _log("crashguard: sesi lalu dimatikan setelah kode diperbarui -> dianggap restart update (tidak dihitung)")
+        event = None
+    if event:
+        event["repaired"] = fixed
+        h = _load_history()
+        h["total"] = int(h.get("total", 0)) + 1
+        h[event["reason"]] = int(h.get(event["reason"], 0)) + 1
+        h["unseen"] = True
+        h.setdefault("events", []).append(event)
+        _save_history(h)
+        _log(f"crashguard: sesi lalu keluar MENDADAK ({event['reason_text']}); "
+             f"terakhir hidup {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(event['last_alive']))}; "
+             f"total {h['total']}x; file diperbaiki: {len(fixed)}")
+    elif fixed:
+        _log(f"crashguard: {len(fixed)} file JSON diperbaiki")
+    _status["recovered_this_start"] = event
+    _status["repaired_files"] = fixed
+
+    now = time.time()
+    _write_state(state="running", pid=os.getpid(), started=now, heartbeat=now, clean=False, exit_reason=None)
+    threading.Thread(target=_heartbeat_loop, daemon=True, name="gwb-crashguard").start()
+    return event
+
+
+def _heartbeat_loop() -> None:
+    while True:
+        time.sleep(HEARTBEAT_SEC)
+        if _state.get("state") != "running":
+            return
+        _write_state(heartbeat=time.time())
+
+
+def mark_clean_exit(why: str = "keluar normal") -> None:
+    """Tandai keluar normal (menu Keluar, shutdown Windows normal, setup/uninstall)."""
+    if not _started:
+        return
+    _write_state(state="stopped", clean=True, exit_reason=why, stopped=time.time())
+
+
+def ack() -> None:
+    h = _load_history()
+    if h.get("unseen"):
+        h["unseen"] = False
+        _save_history(h)
+
+
+def reset() -> None:
+    _save_history({"total": 0, "power": 0, "crash": 0, "update": 0, "unseen": False, "events": []})
+
+
+def get_status() -> dict:
+    h = _load_history()
+    ev = h.get("events") or []
+    return {
+        "total": int(h.get("total", 0)),
+        "power": int(h.get("power", 0)),
+        "crash": int(h.get("crash", 0)),
+        "update_restarts": int(h.get("update", 0)),
+        "unseen": bool(h.get("unseen")),
+        "last": ev[-1] if ev else None,
+        "events": ev[-10:][::-1],
+        "recovered_this_start": _status.get("recovered_this_start"),
+        "repaired_files": _status.get("repaired_files") or [],
+        "session_started": _state.get("started"),
+        "restarts": _supervisor_restarts(),
+    }
+
+
+def _supervisor_restarts() -> int:
+    """Jumlah auto-restart oleh supervisor (Start-Gemini-Web-Bridge.vbs) sejak login."""
+    try:
+        return int((HERE / "supervisor.count").read_text(encoding="ascii").strip() or 0)
+    except Exception:
+        return 0

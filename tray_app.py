@@ -1,0 +1,1090 @@
+"""Windows System Tray + Popup App for Gemini Web Bridge."""
+from __future__ import annotations
+
+import atexit
+import ctypes
+import ctypes.wintypes as wt
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+import faulthandler as _fh
+try:
+    _CRASH_F = open(Path(__file__).with_name("crash.log"), "a", buffering=1, encoding="utf-8")
+    _CRASH_F.write(f"\n==== start {time.strftime('%Y-%m-%d %H:%M:%S')} pid={os.getpid()}\n")
+    _fh.enable(file=_CRASH_F, all_threads=True)
+except Exception:
+    _CRASH_F = None
+
+
+def _exit_note(why: str):
+    try:
+        import traceback
+        if _CRASH_F:
+            _CRASH_F.write(f"[{time.strftime('%H:%M:%S')}] EXIT: {why}\n" + "".join(traceback.format_stack(limit=8)) + "\n")
+    except Exception:
+        pass
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+LOG_FILE = HERE / "bridge.log"
+if sys.stdout is None or sys.stderr is None or "pythonw" in Path(sys.executable).name.lower():
+    _log_fh = open(LOG_FILE, "a", encoding="utf-8", buffering=1)
+    sys.stdout = _log_fh
+    sys.stderr = _log_fh
+
+from PIL import Image
+import pystray
+import uvicorn
+import webview
+
+import autobrave
+import server
+import wvengine
+
+WEBVIEW_DATA = HERE / "webview-data"
+ICON_PNG = HERE / "extension" / "icons" / "icon-48.png"
+ICON_128 = HERE / "extension" / "icons" / "icon-128.png"
+ICON_ICO = HERE / "extension" / "icons" / "icon.ico"
+
+WIN_W = 384
+WIN_H = 650
+MUTEX_NAME = "Local\\GeminiWebBridgeTrayMutex"
+SHOW_EVENT_NAME = "Local\\GeminiWebBridgeShowEvent"
+
+
+def _ensure_stdio():
+    """Ensure stdout/stderr are writable when running under pythonw.exe."""
+    if sys.stdout is None or sys.stderr is None:
+        f = open(LOG_FILE, "a", encoding="utf-8", buffering=1)
+        if sys.stdout is None:
+            sys.stdout = f
+        if sys.stderr is None:
+            sys.stderr = f
+
+
+def _single_instance_or_signal(start_hidden: bool) -> tuple[int, int] | None:
+    """Acquire single-instance mutex; if already running, signal existing instance to show popup."""
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.argtypes = [ctypes.c_void_p, wt.BOOL, wt.LPCWSTR]
+    k32.CreateMutexW.restype = wt.HANDLE
+    k32.CreateEventW.argtypes = [ctypes.c_void_p, wt.BOOL, wt.BOOL, wt.LPCWSTR]
+    k32.CreateEventW.restype = wt.HANDLE
+    k32.OpenEventW.argtypes = [wt.DWORD, wt.BOOL, wt.LPCWSTR]
+    k32.OpenEventW.restype = wt.HANDLE
+    k32.SetEvent.argtypes = [wt.HANDLE]
+
+    mutex = k32.CreateMutexW(None, False, MUTEX_NAME)
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        if not start_hidden:
+            ev = k32.OpenEventW(0x0002, False, SHOW_EVENT_NAME)  # EVENT_MODIFY_STATE
+            if ev:
+                k32.SetEvent(ev)
+                k32.CloseHandle(ev)
+        if mutex:
+            k32.CloseHandle(mutex)
+        return None
+    ev = k32.CreateEventW(None, False, False, SHOW_EVENT_NAME)
+    return mutex, ev
+
+
+def _health_ok() -> bool:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{server.PORT}/health", timeout=0.6) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+_uvicorn_srv: list[uvicorn.Server | None] = [None]
+_uvicorn_thread: list[threading.Thread | None] = [None]
+_wv_engine: list[wvengine.WebViewEngine | None] = [None]
+_rebind_lock = threading.Lock()
+
+
+def _cleanup_on_exit():
+    try:
+        server.S.sleeping = True
+    except Exception:
+        pass
+    try:
+        if _wv_engine[0] is not None:
+            _wv_engine[0].shutdown()
+    except Exception:
+        pass
+    try:
+        srv = _uvicorn_srv[0]
+        if srv is not None:
+            srv.should_exit = True
+    except Exception:
+        pass
+    try:
+        autobrave.stop_bot_brave(log=lambda *a: None)
+    except Exception:
+        pass
+
+
+def _server_host() -> str:
+    return "0.0.0.0" if server.S.settings.get("lan_access", False) else "127.0.0.1"
+
+
+def _start_uvicorn(host: str):
+    cfg = uvicorn.Config(server.app, host=host, port=server.PORT, log_level="warning")
+    srv = uvicorn.Server(cfg)
+    _uvicorn_srv[0] = srv
+    th = threading.Thread(target=srv.run, daemon=True, name="gwb-uvicorn")
+    _uvicorn_thread[0] = th
+    th.start()
+
+
+def _rebind_server():
+    with _rebind_lock:
+        srv = _uvicorn_srv[0]
+        th = _uvicorn_thread[0]
+        if srv is not None:
+            srv.should_exit = True
+        if th is not None and th.is_alive():
+            th.join(timeout=3.5)
+        time.sleep(0.15)
+        _start_uvicorn(_server_host())
+        for _ in range(30):
+            if _health_ok():
+                return
+            time.sleep(0.15)
+
+
+server._rebind_callback = lambda: threading.Thread(target=_rebind_server, daemon=True, name="gwb-rebind").start()
+
+
+def _ensure_server():
+    if _health_ok():
+        return
+    _start_uvicorn(_server_host())
+    for _ in range(40):
+        if _health_ok():
+            return
+        time.sleep(0.15)
+
+
+def _popup_pos() -> tuple[int, int]:
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    rect = wt.RECT()
+    if user32.SystemParametersInfoW(48, 0, ctypes.byref(rect), 0):  # SPI_GETWORKAREA
+        x = max(rect.left + 8, rect.right - WIN_W - 12)
+        y = max(rect.top + 8, rect.bottom - WIN_H - 12)
+        return x, y
+    return 1500, 380
+
+
+def _enable_dark_menus(*hwnds: int | None):
+    """Enable Windows 10/11 dark theme for Win32 tray context menus via uxtheme ordinals."""
+    try:
+        k32 = ctypes.WinDLL("kernel32")
+        ux = ctypes.WinDLL("uxtheme")
+        k32.GetProcAddress.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        k32.GetProcAddress.restype = ctypes.c_void_p
+
+        def _proc(ordinal: int, restype, *argtypes):
+            addr = k32.GetProcAddress(ux._handle, ordinal)
+            return ctypes.WINFUNCTYPE(restype, *argtypes)(addr) if addr else None
+
+        refresh_policy = _proc(104, None)
+        set_app_mode = _proc(135, ctypes.c_int, ctypes.c_int)
+        flush_menus = _proc(136, None)
+        allow_dark_win = _proc(133, wt.BOOL, wt.HWND, wt.BOOL)
+
+        if set_app_mode:
+            set_app_mode(2)  # ForceDark
+        if refresh_policy:
+            refresh_policy()
+        if allow_dark_win:
+            for hwnd in hwnds:
+                if hwnd:
+                    allow_dark_win(wt.HWND(hwnd), True)
+        if flush_menus:
+            flush_menus()
+    except Exception:
+        pass
+
+
+def _prestyle_window(win: webview.Window):
+    """Apply WS_EX_TOOLWINDOW and app icon before Show() so no Python taskbar button ever appears."""
+    try:
+        native = getattr(win, "native", None)
+        if native is None:
+            return
+        hwnd = int(native.Handle.ToInt64())
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)
+        u32.SetWindowLongW(wt.HWND(hwnd), -20, (ex & ~0x00040000) | 0x00000080)
+        if ICON_ICO.exists():
+            hicon_sm = u32.LoadImageW(None, str(ICON_ICO), 1, 16, 16, 0x00000010)
+            hicon_lg = u32.LoadImageW(None, str(ICON_ICO), 1, 48, 48, 0x00000010)
+            if hicon_sm:
+                u32.SendMessageW(wt.HWND(hwnd), 0x0080, 0, hicon_sm)
+            if hicon_lg:
+                u32.SendMessageW(wt.HWND(hwnd), 0x0080, 1, hicon_lg)
+    except Exception:
+        pass
+
+
+def _style_window(win: webview.Window):
+    """Apply Windows 11 dark titlebar, rounded corners, toolwindow style, and icon without RecreateHandle."""
+    try:
+        native = getattr(win, "native", None)
+        if native is None:
+            return
+
+        def _apply():
+            hwnd = int(native.Handle.ToInt64())
+            u32 = ctypes.WinDLL("user32", use_last_error=True)
+            st = u32.GetWindowLongW(wt.HWND(hwnd), -16)  # GWL_STYLE
+            u32.SetWindowLongW(wt.HWND(hwnd), -16, st & ~0x00CA0000)  # ~(WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX)
+            ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)  # GWL_EXSTYLE
+            u32.SetWindowLongW(wt.HWND(hwnd), -20, (ex & ~0x00040000) | 0x00000080)  # ~WS_EX_APPWINDOW | WS_EX_TOOLWINDOW
+            if ICON_ICO.exists():
+                hicon = u32.LoadImageW(None, str(ICON_ICO), 1, 32, 32, 0x00000010)  # IMAGE_ICON, LR_LOADFROMFILE
+                if hicon:
+                    u32.SendMessageW(wt.HWND(hwnd), 0x0080, 0, hicon)  # WM_SETICON ICON_SMALL
+                    u32.SendMessageW(wt.HWND(hwnd), 0x0080, 1, hicon)  # WM_SETICON ICON_BIG
+            dwmapi = ctypes.WinDLL("dwmapi")
+            dark = ctypes.c_int(1)
+            dwmapi.DwmSetWindowAttribute(wt.HWND(hwnd), ctypes.c_uint(20), ctypes.byref(dark), ctypes.sizeof(dark))
+            pref = ctypes.c_int(2)  # DWMWCP_ROUND
+            dwmapi.DwmSetWindowAttribute(wt.HWND(hwnd), ctypes.c_uint(33), ctypes.byref(pref), ctypes.sizeof(pref))
+            bdr = ctypes.c_int(0x00402F2A)  # COLORREF BGR for #2a2f40
+            dwmapi.DwmSetWindowAttribute(wt.HWND(hwnd), ctypes.c_uint(34), ctypes.byref(bdr), ctypes.sizeof(bdr))
+            cap = ctypes.c_int(0x0017110F)  # COLORREF BGR for #0f1117
+            dwmapi.DwmSetWindowAttribute(wt.HWND(hwnd), ctypes.c_uint(35), ctypes.byref(cap), ctypes.sizeof(cap))
+            u32.SetWindowPos(wt.HWND(hwnd), 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0020)  # SWP_NOMOVE|NOSIZE|NOZORDER|FRAMECHANGED
+
+        if getattr(native, "InvokeRequired", False):
+            from System import Action
+            native.Invoke(Action(_apply))
+        else:
+            _apply()
+    except Exception:
+        pass
+
+
+class PopupApi:
+    def __init__(self, hide_cb, drag_begin_cb=None, drag_move_cb=None, drag_end_cb=None):
+        self._hide_cb = hide_cb
+        self._drag_begin_cb = drag_begin_cb
+        self._drag_move_cb = drag_move_cb
+        self._drag_end_cb = drag_end_cb
+
+    def hide(self):
+        self._hide_cb()
+
+    def drag_begin(self):
+        if self._drag_begin_cb:
+            self._drag_begin_cb()
+
+    def drag_move(self):
+        if self._drag_move_cb:
+            return self._drag_move_cb()
+        return False
+
+    def drag_end(self):
+        if self._drag_end_cb:
+            self._drag_end_cb()
+
+
+def _call_action(action: str, body: dict | None = None):
+    payload = json.dumps({"action": action, **(body or {})}).encode("utf-8")
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{server.PORT}/ext/action",
+        data=payload,
+        headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{server.PORT}"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20):
+            pass
+    except Exception:
+        pass
+
+
+def _call_settings(patch: dict):
+    payload = json.dumps(patch).encode("utf-8")
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{server.PORT}/ext/settings",
+        data=payload,
+        headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{server.PORT}"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8):
+            pass
+    except Exception:
+        pass
+
+
+def _fetch_status() -> dict | None:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{server.PORT}/status", timeout=0.6) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return None
+
+
+def _make_tray_menu_renderer():
+    import clr
+    clr.AddReference("System.Drawing")
+    clr.AddReference("System.Windows.Forms")
+    import System.Drawing as sd
+    import System.Drawing.Drawing2D as sd2
+    import System.Windows.Forms as wf
+
+    BG = sd.Color.FromArgb(15, 17, 23)         # #0f1117 (matches popup --bg)
+    BG_TOP = sd.Color.FromArgb(24, 28, 44)     # subtle top indigo tint
+    CARD = sd.Color.FromArgb(24, 28, 40)
+    BORDER = sd.Color.FromArgb(46, 52, 74)
+    FG = sd.Color.FromArgb(232, 234, 242)      # #e8eaf2
+    MUTED = sd.Color.FromArgb(139, 145, 167)   # #8b91a7
+    SEP = sd.Color.FromArgb(36, 41, 56)
+    BLUE = sd.Color.FromArgb(66, 133, 244)     # #4285f4
+    VIOLET = sd.Color.FromArgb(155, 114, 203)  # #9b72cb
+    RED = sd.Color.FromArgb(239, 91, 107)      # #ef5b6b
+    GREEN = sd.Color.FromArgb(52, 195, 143)    # #34c38f
+    AMBER = sd.Color.FromArgb(245, 177, 76)    # #f5b14c
+
+    def _round_path(rect, radius: float):
+        p = sd2.GraphicsPath()
+        d = radius * 2.0
+        p.AddArc(float(rect.X), float(rect.Y), d, d, 180.0, 90.0)
+        p.AddArc(float(rect.Right) - d, float(rect.Y), d, d, 270.0, 90.0)
+        p.AddArc(float(rect.Right) - d, float(rect.Bottom) - d, d, d, 0.0, 90.0)
+        p.AddArc(float(rect.X), float(rect.Bottom) - d, d, d, 90.0, 90.0)
+        p.CloseFigure()
+        return p
+
+    def _draw_icon(g, kind: str, cx: int, cy: int, color):
+        pen = sd.Pen(color, 1.5)
+        pen.StartCap = sd2.LineCap.Round
+        pen.EndCap = sd2.LineCap.Round
+        pen.LineJoin = sd2.LineJoin.Round
+        if kind == "popup":
+            g.DrawRectangle(pen, cx - 5, cy - 5, 10, 10)
+            g.DrawLine(pen, cx - 5, cy - 2, cx + 5, cy - 2)
+        elif kind == "bridge":
+            # sparkle / bolt
+            g.DrawPolygon(pen, [
+                sd.Point(cx, cy - 6), sd.Point(cx + 2, cy - 2), sd.Point(cx + 6, cy),
+                sd.Point(cx + 2, cy + 2), sd.Point(cx, cy + 6), sd.Point(cx - 2, cy + 2),
+                sd.Point(cx - 6, cy), sd.Point(cx - 2, cy - 2),
+            ])
+        elif kind == "ram":
+            # gauge/chip
+            g.DrawRectangle(pen, cx - 5, cy - 4, 10, 8)
+            g.DrawLine(pen, cx - 2, cy - 6, cx - 2, cy - 4)
+            g.DrawLine(pen, cx + 2, cy - 6, cx + 2, cy - 4)
+            g.DrawLine(pen, cx - 2, cy + 4, cx - 2, cy + 6)
+            g.DrawLine(pen, cx + 2, cy + 4, cx + 2, cy + 6)
+        elif kind == "browser":
+            g.DrawEllipse(pen, cx - 6, cy - 4, 12, 8)
+            g.DrawEllipse(pen, cx - 2, cy - 2, 4, 4)
+        elif kind == "sleep":
+            # clean crescent moon
+            p = sd2.GraphicsPath()
+            p.AddArc(cx - 5, cy - 5, 10, 10, 35, 250)
+            p.AddArc(cx - 2, cy - 5, 7, 8, 260, -195)
+            p.CloseFigure()
+            g.DrawPath(pen, p)
+            p.Dispose()
+        elif kind == "folder":
+            g.DrawPolygon(pen, [
+                sd.Point(cx - 6, cy - 4), sd.Point(cx - 2, cy - 4), sd.Point(cx, cy - 2),
+                sd.Point(cx + 6, cy - 2), sd.Point(cx + 6, cy + 5), sd.Point(cx - 6, cy + 5),
+            ])
+        elif kind == "quit":
+            g.DrawArc(pen, cx - 5, cy - 4, 10, 10, -45, 270)
+            g.DrawLine(pen, cx, cy - 6, cx, cy)
+        pen.Dispose()
+
+    def _draw_switch(g, x: int, y: int, on: bool):
+        w, h = 28, 15
+        rect = sd.Rectangle(x, y, w, h)
+        path = _round_path(rect, h / 2.0)
+        if on:
+            br = sd2.LinearGradientBrush(rect, BLUE, VIOLET, 0.0)
+        else:
+            br = sd.SolidBrush(sd.Color.FromArgb(56, 61, 80))
+        g.FillPath(br, path)
+        br.Dispose()
+        path.Dispose()
+        knob_d = 11
+        kx = x + w - knob_d - 2 if on else x + 2
+        ky = y + 2
+        kbr = sd.SolidBrush(sd.Color.White)
+        g.FillEllipse(kbr, kx, ky, knob_d, knob_d)
+        kbr.Dispose()
+
+    r = wf.ToolStripProfessionalRenderer()
+    r.RoundedEdges = False
+
+    def on_bg(_s, e):
+        bounds = e.AffectedBounds
+        if bounds.Width > 0 and bounds.Height > 0:
+            br = sd2.LinearGradientBrush(
+                sd.Rectangle(0, 0, bounds.Width, max(1, bounds.Height)),
+                BG_TOP, BG, 90.0,
+            )
+            e.Graphics.FillRectangle(br, bounds)
+            br.Dispose()
+        else:
+            e.Graphics.Clear(BG)
+
+    def on_margin(_s, e):
+        pass
+
+    def on_border(_s, e):
+        g = e.Graphics
+        g.SmoothingMode = sd2.SmoothingMode.AntiAlias
+        rect = sd.Rectangle(0, 0, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1)
+        path = _round_path(rect, 8)
+        pen = sd.Pen(BORDER, 1)
+        g.DrawPath(pen, path)
+        pen.Dispose()
+        path.Dispose()
+
+    def on_sep(_s, e):
+        y = e.Item.Height // 2
+        br = sd.SolidBrush(BG)
+        e.Graphics.FillRectangle(br, 2, 0, max(0, e.Item.Width - 4), e.Item.Height)
+        br.Dispose()
+        pen = sd.Pen(SEP, 1)
+        e.Graphics.DrawLine(pen, 12, y, e.Item.Width - 12, y)
+        pen.Dispose()
+
+    def on_item_bg(_s, e):
+        item = e.Item
+        tag = str(item.Tag or "")
+        g = e.Graphics
+        g.SmoothingMode = sd2.SmoothingMode.AntiAlias
+        # Wipe WinForms' default bright-blue selection rectangle first
+        wipe = sd.SolidBrush(BG)
+        g.FillRectangle(wipe, 1, 0, max(0, item.Width - 2), item.Height)
+        wipe.Dispose()
+        if tag.startswith("status:"):
+            # subtle header card pill
+            rect = sd.Rectangle(6, 3, max(10, item.Width - 12), max(10, item.Height - 6))
+            path = _round_path(rect, 8)
+            br = sd.SolidBrush(CARD)
+            pen = sd.Pen(sd.Color.FromArgb(42, 48, 68), 1)
+            g.FillPath(br, path)
+            g.DrawPath(pen, path)
+            br.Dispose()
+            pen.Dispose()
+            path.Dispose()
+            return
+        if not item.Enabled or not item.Selected:
+            return
+        rect = sd.Rectangle(6, 2, max(10, item.Width - 12), max(10, item.Height - 4))
+        path = _round_path(rect, 8)
+        if tag == "quit":
+            br = sd.SolidBrush(sd.Color.FromArgb(46, 26, 34))
+            pen = sd.Pen(sd.Color.FromArgb(115, 239, 91, 107), 1)
+        else:
+            # Subtle dark violet hover matching popup.css (rgba(155,114,203,.22) over dark card)
+            br = sd.SolidBrush(sd.Color.FromArgb(35, 36, 56))
+            pen = sd.Pen(sd.Color.FromArgb(72, 64, 104), 1)
+        g.FillPath(br, path)
+        g.DrawPath(pen, path)
+        br.Dispose()
+        pen.Dispose()
+        path.Dispose()
+
+    def on_check(_s, e):
+        # We render a sleek toggle switch on the right inside on_text instead of a checkbox
+        pass
+
+    def on_text(_s, e):
+        item = e.Item
+        tag = str(item.Tag or "")
+        g = e.Graphics
+        g.SmoothingMode = sd2.SmoothingMode.AntiAlias
+        g.TextRenderingHint = sd.Text.TextRenderingHint.ClearTypeGridFit
+        cy = item.Height // 2
+
+        if tag.startswith("status:"):
+            mode_key, pill_txt = tag.split(":", 2)[1:]
+            dot_c = {"on": GREEN, "sleep": AMBER, "off": RED}.get(mode_key, MUTED)
+            br = sd.SolidBrush(dot_c)
+            g.FillEllipse(br, 15, cy - 4, 8, 8)
+            br.Dispose()
+            f_title = sd.Font("Segoe UI", 9.0, sd.FontStyle.Bold)
+            sf = sd.StringFormat()
+            sf.LineAlignment = sd.StringAlignment.Center
+            tbr = sd.SolidBrush(FG)
+            g.DrawString("Gemini Web Bridge", f_title, tbr, sd.RectangleF(28, 0, item.Width - 110, item.Height), sf)
+            tbr.Dispose()
+            f_title.Dispose()
+            # status pill on right
+            f_pill = sd.Font("Segoe UI", 7.8, sd.FontStyle.Bold)
+            psz = g.MeasureString(pill_txt, f_pill)
+            pw = int(psz.Width) + 14
+            ph = 18
+            pr = sd.Rectangle(item.Width - pw - 13, cy - ph // 2, pw, ph)
+            ppath = _round_path(pr, ph / 2.0)
+            pbg = sd.SolidBrush(sd.Color.FromArgb(40, dot_c.R, dot_c.G, dot_c.B))
+            g.FillPath(pbg, ppath)
+            pbr = sd.SolidBrush(dot_c)
+            sf_c = sd.StringFormat()
+            sf_c.Alignment = sd.StringAlignment.Center
+            sf_c.LineAlignment = sd.StringAlignment.Center
+            g.DrawString(pill_txt, f_pill, pbr, sd.RectangleF(pr.X, pr.Y, pr.Width, pr.Height), sf_c)
+            pbg.Dispose(); pbr.Dispose(); ppath.Dispose(); f_pill.Dispose(); sf.Dispose(); sf_c.Dispose()
+            return
+
+        kind = tag.split(":", 1)[0]
+        ic_color = RED if kind == "quit" else (VIOLET if item.Selected else MUTED)
+        _draw_icon(g, kind, 21, cy, ic_color)
+
+        txt_color = RED if kind == "quit" else FG
+        sf = sd.StringFormat()
+        sf.LineAlignment = sd.StringAlignment.Center
+        tbr = sd.SolidBrush(txt_color)
+        is_toggle = kind in ("bridge", "ram")
+        right_pad = 48 if is_toggle else 14
+        g.DrawString(item.Text, item.Font, tbr, sd.RectangleF(36, 0, item.Width - 36 - right_pad, item.Height), sf)
+        tbr.Dispose()
+        sf.Dispose()
+
+        if is_toggle:
+            _draw_switch(g, item.Width - 42, cy - 7, bool(item.Checked))
+
+    r.RenderToolStripBackground += on_bg
+    r.RenderImageMargin += on_margin
+    r.RenderToolStripBorder += on_border
+    r.RenderSeparator += on_sep
+    r.RenderMenuItemBackground += on_item_bg
+    r.RenderItemCheck += on_check
+    r.RenderItemText += on_text
+    r._handlers = (on_bg, on_margin, on_border, on_sep, on_item_bg, on_check, on_text)
+    return r, BG, FG, MUTED, RED
+
+
+def main():
+    try:
+        ctypes.WinDLL("shell32").SetCurrentProcessExplicitAppUserModelID("Gaza.GeminiWebBridge")
+    except Exception:
+        pass
+    _enable_dark_menus()
+    start_hidden = "--tray" in sys.argv[1:] or "--minimized" in sys.argv[1:]
+    handles = _single_instance_or_signal(start_hidden)
+    if handles is None:
+        return 3  # instance lain sudah jalan -> supervisor VBS tidak perlu restart
+    _mutex, show_event = handles
+
+    # crash guard: deteksi sesi lalu yang keluar mendadak + perbaiki file JSON rusak
+    crash_event = None
+    try:
+        import crashguard
+        crash_event = crashguard.begin_session(server.log)
+    except Exception as _e:
+        server.log("crashguard gagal:", repr(_e))
+
+    _ensure_stdio()
+    eng = wvengine.WebViewEngine(HERE / "extension" / "content.js", ICON_ICO, server.log, server)
+    _wv_engine[0] = eng
+    server.set_engine(eng)
+    _ensure_server()
+
+    win_holder: list[webview.Window | None] = [None]
+    visible_flag = [not start_hidden]
+    quitting = [False]
+    anim_seq = [0]
+
+    def _set_opacity(w, val: float):
+        try:
+            native = getattr(w, "native", None)
+            if native is None:
+                return
+            if getattr(native, "InvokeRequired", False):
+                from System import Action
+                native.Invoke(Action(lambda: setattr(native, "Opacity", float(val))))
+            else:
+                native.Opacity = float(val)
+        except Exception:
+            pass
+
+    def _suspend_hidden_popup(seq: int, delay: float = 0.9):
+        def _job():
+            time.sleep(delay)
+            w = win_holder[0]
+            if w is not None and anim_seq[0] == seq and not visible_flag[0] and not quitting[0]:
+                wvengine.set_wv_mem_state(w, low=True, suspend=True)
+                wvengine.trim_process_ws()
+        threading.Thread(target=_job, daemon=True).start()
+
+    def show_popup():
+        w = win_holder[0]
+        if w is None:
+            return
+        anim_seq[0] += 1
+        seq = anim_seq[0]
+        visible_flag[0] = True
+        wvengine.set_wv_mem_state(w, low=False, suspend=False)
+        _set_opacity(w, 0.0)
+        px, py = _popup_pos()
+        try:
+            w.move(px, py)
+        except Exception:
+            pass
+        w.show()
+        _style_window(w)
+        try:
+            native = getattr(w, "native", None)
+            if native is not None:
+                hwnd = int(native.Handle.ToInt64())
+                ctypes.WinDLL("user32").SetForegroundWindow(wt.HWND(hwnd))
+        except Exception:
+            pass
+        try:
+            w.evaluate_js("window.__gwbPlayOpen && window.__gwbPlayOpen()")
+        except Exception:
+            pass
+
+        def _fade_in():
+            for step in (0.18, 0.36, 0.56, 0.76, 0.90, 1.0):
+                if anim_seq[0] != seq or quitting[0]:
+                    return
+                _set_opacity(w, step)
+                time.sleep(0.016)
+
+        threading.Thread(target=_fade_in, daemon=True).start()
+
+    def hide_popup(animate: bool = True):
+        w = win_holder[0]
+        if w is None:
+            visible_flag[0] = False
+            return
+        anim_seq[0] += 1
+        seq = anim_seq[0]
+        visible_flag[0] = False
+        if not animate or quitting[0]:
+            w.hide()
+            _set_opacity(w, 1.0)
+            try:
+                w.evaluate_js("window.__gwbResetClose && window.__gwbResetClose()")
+            except Exception:
+                pass
+            if not quitting[0]:
+                _suspend_hidden_popup(seq, 0.4)
+            return
+
+        def _fade_out():
+            try:
+                w.evaluate_js("window.__gwbStartClose && window.__gwbStartClose()")
+            except Exception:
+                pass
+            for step in (0.86, 0.70, 0.52, 0.35, 0.18, 0.05, 0.0):
+                if anim_seq[0] != seq or quitting[0]:
+                    return
+                _set_opacity(w, step)
+                time.sleep(0.020)
+            if anim_seq[0] != seq:
+                return
+            w.hide()
+            _set_opacity(w, 1.0)
+            try:
+                w.evaluate_js("window.__gwbResetClose && window.__gwbResetClose()")
+            except Exception:
+                pass
+            if not quitting[0]:
+                _suspend_hidden_popup(seq, 0.8)
+
+        threading.Thread(target=_fade_out, daemon=True).start()
+
+    def toggle_popup(_icon=None, _item=None):
+        if visible_flag[0]:
+            hide_popup(True)
+        else:
+            show_popup()
+
+    drag_state: dict[str, int] | None = None
+
+    def _run_ui(fn):
+        w = win_holder[0]
+        native = getattr(w, "native", None) if w else None
+        if native is None:
+            return
+        if getattr(native, "InvokeRequired", False):
+            from System import Action
+            native.Invoke(Action(lambda: fn(int(native.Handle.ToInt64()))))
+        else:
+            fn(int(native.Handle.ToInt64()))
+
+    def drag_begin():
+        nonlocal drag_state
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        vk = 0x02 if u32.GetSystemMetrics(23) else 0x01
+        if not (u32.GetAsyncKeyState(vk) & 0x8000):
+            drag_state = None
+            return
+        pt = wt.POINT()
+        rect = wt.RECT()
+        if not u32.GetCursorPos(ctypes.byref(pt)):
+            return
+        def _cap(hwnd):
+            if u32.GetWindowRect(wt.HWND(hwnd), ctypes.byref(rect)):
+                nonlocal drag_state
+                drag_state = {"cx": pt.x, "cy": pt.y, "wx": rect.left, "wy": rect.top}
+        _run_ui(_cap)
+
+    def drag_move() -> bool:
+        nonlocal drag_state
+        st = drag_state
+        if not st:
+            return False
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        vk = 0x02 if u32.GetSystemMetrics(23) else 0x01  # SM_SWAPBUTTON
+        if not (u32.GetAsyncKeyState(vk) & 0x8000):
+            drag_state = None
+            return False
+        pt = wt.POINT()
+        if not u32.GetCursorPos(ctypes.byref(pt)):
+            return False
+        nx = st["wx"] + (pt.x - st["cx"])
+        ny = st["wy"] + (pt.y - st["cy"])
+        _run_ui(lambda hwnd: u32.SetWindowPos(wt.HWND(hwnd), 0, nx, ny, 0, 0, 0x0015))  # SWP_NOSIZE|NOZORDER|NOACTIVATE
+        return True
+
+    def drag_end():
+        nonlocal drag_state
+        drag_state = None
+
+    x, y = _popup_pos()
+    api = PopupApi(hide_popup, drag_begin, drag_move, drag_end)
+    win = webview.create_window(
+        "Gemini Web Bridge",
+        url=f"http://127.0.0.1:{server.PORT}/ui",
+        js_api=api,
+        width=WIN_W,
+        height=WIN_H,
+        x=x,
+        y=y,
+        resizable=False,
+        frameless=False,
+        easy_drag=False,
+        shadow=True,
+        on_top=True,
+        hidden=start_hidden,
+        background_color="#0f1117",
+    )
+    win_holder[0] = win
+
+    def on_closing():
+        if quitting[0]:
+            return True
+        hide_popup()
+        return False
+
+    def on_loaded():
+        _style_window(win)
+        px, py = _popup_pos()
+        try:
+            win.move(px, py)
+        except Exception:
+            pass
+        if start_hidden and not visible_flag[0]:
+            _suspend_hidden_popup(anim_seq[0], 1.0)
+
+    win.events.before_show += lambda: _prestyle_window(win)
+    win.events.closing += on_closing
+    win.events.loaded += on_loaded
+
+    def watch_show_event():
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+        while not quitting[0]:
+            res = k32.WaitForSingleObject(show_event, 500)
+            if res == 0 and not quitting[0]:
+                show_popup()
+
+    def do_show_browser(_icon=None, _item=None):
+        threading.Thread(target=_call_action, args=("show_browser",), daemon=True).start()
+
+    def do_hide_browser(_icon=None, _item=None):
+        threading.Thread(target=_call_action, args=("hide_browser",), daemon=True).start()
+
+    def do_sleep_browser(_icon=None, _item=None):
+        threading.Thread(target=_call_action, args=("sleep_browser",), daemon=True).start()
+
+    def do_open_folder(_icon=None, _item=None):
+        subprocess.Popen(["explorer", str(HERE)])
+
+    def do_check_update(_icon=None, _item=None):
+        def _run():
+            try:
+                r = _call_action("check_update") or {}
+                upd = r.get("update") or {}
+                if upd.get("available"):
+                    sha = (upd.get("remote_sha") or "")[:7]
+                    msg = (upd.get("commit_message") or "").splitlines()[0][:80]
+                    if tray_holder[0]:
+                        tray_holder[0].notify(f"Versi baru tersedia ({sha}): {msg}", "Update Gemini Web Bridge")
+                elif tray_holder[0]:
+                    ver = upd.get("current_version") or ""
+                    sha = (upd.get("current_sha") or "")[:7]
+                    tray_holder[0].notify(f"Aplikasi sudah versi terbaru (v{ver} {sha}).", "Gemini Web Bridge")
+            except Exception:
+                pass
+        threading.Thread(target=_run, daemon=True).start()
+
+    def do_apply_update(_icon=None, _item=None):
+        def _run():
+            try:
+                if tray_holder[0]:
+                    tray_holder[0].notify("Mengunduh & memasang pembaruan dari GitHub…", "Update Gemini Web Bridge")
+                _call_action("apply_update")
+            except Exception:
+                pass
+        threading.Thread(target=_run, daemon=True).start()
+
+    def do_quit(icon=None, _item=None, _why="menu/tray Keluar"):
+        _exit_note(_why)
+        try:
+            import crashguard
+            crashguard.mark_clean_exit(_why)
+        except Exception:
+            pass
+        quitting[0] = True
+        try:
+            if active_menu[0] is not None:
+                active_menu[0].Close()
+        except Exception:
+            pass
+        try:
+            win.hide()
+        except Exception:
+            pass
+        try:
+            if icon:
+                icon.visible = False
+        except Exception:
+            pass
+
+        def _finish_quit():
+            _cleanup_on_exit()
+            try:
+                if icon:
+                    icon.stop()
+            except Exception:
+                pass
+            os._exit(0)
+
+        threading.Thread(target=_finish_quit, daemon=True, name="gwb-quit").start()
+        threading.Timer(3.0, lambda: os._exit(0)).start()
+
+    menu_renderer_holder = [None]
+    active_menu = [None]
+
+    def show_tray_menu(cx: int, cy: int):
+        st = _fetch_status()
+        def _open_on_ui():
+            import System.Drawing as sd
+            import System.Windows.Forms as wf
+            if active_menu[0] is not None:
+                try:
+                    active_menu[0].Close()
+                    active_menu[0].Dispose()
+                except Exception:
+                    pass
+            if menu_renderer_holder[0] is None:
+                menu_renderer_holder[0] = _make_tray_menu_renderer()
+            rnd, BG, FG, MUTED, RED = menu_renderer_holder[0]
+            m = wf.ContextMenuStrip()
+            m.Renderer = rnd
+            m.BackColor = BG
+            m.ForeColor = sd.Color.Transparent  # custom drawn in on_text
+            m.ShowImageMargin = False
+            m.ShowCheckMargin = False
+            m.Font = sd.Font("Segoe UI", 9.5)
+            m.Padding = wf.Padding(0, 5, 0, 5)
+            m.AutoSize = False
+            MENU_W = 266
+
+            if not st:
+                st_key, pill_txt = "off", "mati"
+            elif st.get("browser_sleeping"):
+                st_key, pill_txt = "sleep", "tidur"
+            elif st.get("settings", {}).get("paused"):
+                st_key, pill_txt = "sleep", "pause"
+            elif st.get("extension_online"):
+                st_key, pill_txt = "on", "terhubung"
+            else:
+                st_key, pill_txt = "off", "menunggu"
+
+            def _add_item(text: str, tag: str, h: int = 31, bold: bool = False, checked: bool = False, on_click=None):
+                it = wf.ToolStripMenuItem(text)
+                it.Tag = tag
+                it.AutoSize = False
+                it.Width = MENU_W
+                it.Height = h
+                it.ForeColor = sd.Color.Transparent
+                it.Checked = checked
+                if bold:
+                    it.Font = sd.Font("Segoe UI", 9.5, sd.FontStyle.Bold)
+                if on_click:
+                    it.Click += on_click
+                m.Items.Add(it)
+                return it
+
+            def _add_sep():
+                sep = wf.ToolStripSeparator()
+                sep.AutoSize = False
+                sep.Width = MENU_W
+                sep.Height = 9
+                m.Items.Add(sep)
+
+            _add_item("Gemini Web Bridge", f"status:{st_key}:{pill_txt}", h=34)
+            _add_item("Sembunyikan Popup" if visible_flag[0] else "Buka Popup", "popup", h=32, bold=True, on_click=lambda _s, _e: toggle_popup())
+            _add_sep()
+
+            paused = bool((st or {}).get("settings", {}).get("paused"))
+            _add_item("Bridge aktif", "bridge", checked=not paused,
+                      on_click=lambda _s, _e: threading.Thread(target=_call_settings, args=({"paused": not paused},), daemon=True).start())
+
+            low_ram = (st or {}).get("settings", {}).get("low_ram", True) is not False
+            _add_item("Mode hemat RAM (1 tab)", "ram", checked=low_ram,
+                      on_click=lambda _s, _e: threading.Thread(target=_call_settings, args=({"low_ram": not low_ram},), daemon=True).start())
+
+            bmode = (st or {}).get("browser_mode", "stopped")
+            if bmode == "visible":
+                _add_item("Tutup Jendela Akun", "browser", on_click=lambda _s, _e: do_hide_browser())
+            else:
+                _add_item("Login / Akun Google", "browser", on_click=lambda _s, _e: do_show_browser())
+
+            sleeping = bool((st or {}).get("browser_sleeping"))
+            if sleeping:
+                _add_item("Bangunkan Worker", "sleep", on_click=lambda _s, _e: do_hide_browser())
+            else:
+                _add_item("Tidurkan Worker (0 MB)", "sleep", on_click=lambda _s, _e: do_sleep_browser())
+
+            _add_sep()
+            upd = (st or {}).get("update") or {}
+            if upd.get("available"):
+                _add_item("Pasang Update Baru", "update", bold=True, on_click=lambda _s, _e: do_apply_update())
+            else:
+                _add_item("Cek Update", "update", on_click=lambda _s, _e: do_check_update())
+            _add_item("Buka Folder App", "folder", on_click=lambda _s, _e: do_open_folder())
+            _add_item("Keluar", "quit", on_click=lambda _s, _e: do_quit(tray))
+
+            total_h = sum(it.Height for it in m.Items) + 10
+            m.Size = sd.Size(MENU_W, total_h)
+            active_menu[0] = m
+            m.Show(sd.Point(cx, cy), wf.ToolStripDropDownDirection.AboveLeft)
+            try:
+                hwnd = int(m.Handle.ToInt64())
+                u32 = ctypes.WinDLL("user32", use_last_error=True)
+                ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)
+                u32.SetWindowLongW(wt.HWND(hwnd), -20, (ex & ~0x00040000) | 0x00000080)
+                dwmapi = ctypes.WinDLL("dwmapi")
+                pref = ctypes.c_int(2)
+                dwmapi.DwmSetWindowAttribute(wt.HWND(hwnd), ctypes.c_uint(33), ctypes.byref(pref), ctypes.sizeof(pref))
+                bdr = ctypes.c_int(0x00402F2A)
+                dwmapi.DwmSetWindowAttribute(wt.HWND(hwnd), ctypes.c_uint(34), ctypes.byref(bdr), ctypes.sizeof(bdr))
+                u32.SetForegroundWindow(wt.HWND(hwnd))
+            except Exception:
+                pass
+
+        w = win_holder[0]
+        native = getattr(w, "native", None) if w else None
+        if native is not None and getattr(native, "InvokeRequired", False):
+            from System import Action
+            native.BeginInvoke(Action(_open_on_ui))
+        elif native is not None:
+            _open_on_ui()
+
+    img = Image.open(ICON_PNG)
+    tray = pystray.Icon("gemini-web-bridge", img, "Gemini Web Bridge", pystray.Menu(
+        pystray.MenuItem("Buka Popup", toggle_popup, default=True),
+    ))
+
+    def _setup_tray(ic):
+        import pystray._win32 as w32
+        def _custom_notify(_wparam, lparam):
+            if lparam == w32.win32.WM_LBUTTONUP:
+                toggle_popup()
+            elif lparam == w32.win32.WM_RBUTTONUP:
+                pt = wt.POINT()
+                ctypes.WinDLL("user32").GetCursorPos(ctypes.byref(pt))
+                show_tray_menu(pt.x, pt.y)
+
+        ic._message_handlers[w32.win32.WM_NOTIFY] = _custom_notify
+
+        # shutdown / restart / logoff Windows yang NORMAL -> bukan "keluar mendadak"
+        def _on_query_end(_wparam, _lparam):
+            try:
+                import crashguard
+                crashguard.mark_clean_exit("Windows shutdown/restart/logoff normal")
+            except Exception:
+                pass
+            return 1
+
+        def _on_end_session(wparam, _lparam):
+            if wparam:
+                _on_query_end(0, 0)
+                try:
+                    _cleanup_on_exit()
+                except Exception:
+                    pass
+            return 0
+
+        ic._message_handlers[0x0011] = _on_query_end   # WM_QUERYENDSESSION
+        ic._message_handlers[0x0016] = _on_end_session  # WM_ENDSESSION
+        ic.visible = True
+        try:
+            import updater
+            updater.set_notify_callback(lambda t, b: ic.notify(b, t))
+        except Exception:
+            pass
+        if crash_event:
+            def _notify_crash():
+                time.sleep(2.5)
+                try:
+                    when = time.strftime("%d/%m %H:%M", time.localtime(crash_event.get("last_alive") or time.time()))
+                    ic.notify(f"{crash_event.get('reason_text')} (terakhir hidup {when}). "
+                              "Bridge sudah dipulihkan otomatis.", "Gemini Web Bridge pulih")
+                except Exception:
+                    pass
+            threading.Thread(target=_notify_crash, daemon=True, name="gwb-crash-notify").start()
+
+    atexit.register(_cleanup_on_exit)
+    atexit.register(lambda: _exit_note("atexit (main loop selesai / semua jendela tertutup?)"))
+    for sig_name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, lambda *_a, _n=sig_name: do_quit(tray, None, f"sinyal {_n}"))
+            except Exception:
+                pass
+
+    threading.Thread(target=watch_show_event, daemon=True, name="gwb-show-watch").start()
+    tray.run_detached(setup=_setup_tray)
+
+    WEBVIEW_DATA.mkdir(parents=True, exist_ok=True)
+    os.environ.setdefault(
+        "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+        "--mute-audio --disable-background-networking --disable-sync "
+        "--disable-features=BackForwardCache,Translate,OptimizationHints,MediaRouter,"
+        "CalculateNativeWinOcclusion,msEdgeSidebarV2Feature",
+    )
+    try:
+        webview.start(eng.start, gui="edgechromium", debug=False, storage_path=str(WEBVIEW_DATA), private_mode=False)
+    finally:
+        _cleanup_on_exit()
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

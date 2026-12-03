@@ -1,0 +1,1048 @@
+// Gemini Web Bridge — content script on gemini.google.com: types a prompt, waits, returns the answer as markdown.
+(() => {
+  // re-injection after an extension reload must win over the orphaned old script
+  const GWB_VER = "2.31";
+  const HAS_EXT = typeof chrome !== "undefined" && !!chrome.runtime?.id;
+  if (window.__gwbLoaded === GWB_VER) return;
+  window.__gwbLoaded = GWB_VER;
+
+  const SEL = {
+    responses: "model-response",
+    responseText: ["message-content .markdown", ".model-response-text .markdown", "message-content", ".markdown"],
+    input: [
+      'rich-textarea div[contenteditable="true"]',
+      'div.ql-editor[contenteditable="true"]',
+      'div[role="textbox"][contenteditable="true"]',
+      "textarea",
+    ],
+    send: [
+      'button[data-test-id="send-button"]',
+      "button.send-button",
+      'button[aria-label*="Send"]',
+      'button[aria-label*="Kirim"]',
+    ],
+    stop: [
+      'button[aria-label*="Stop" i]',
+      'button[aria-label*="Hentikan" i]',
+      'button[aria-label*="Berhenti" i]',
+      'button[data-test-id="stop-button"]',
+      "button.stop",
+      "button.send-button.stop",
+      'button:has(mat-icon[fonticon="stop"])',
+      'button:has(mat-icon[data-mat-icon-name="stop"])',
+    ],
+  };
+  // Page timers are throttled/frozen in hidden or minimized windows (up to 1/min).
+  // When hidden, sleep through the extension service worker, whose timers are not throttled.
+  const sleep = (ms) => new Promise((r) => {
+    if (!document.hidden) return setTimeout(r, ms);
+    if (!HAS_EXT && window.pywebview?.api?.gwb_sleep) {
+      Promise.resolve(window.pywebview.api.gwb_sleep(ms)).then(() => r()).catch(() => setTimeout(r, ms));
+      return;
+    }
+    let done = false;
+    const fin = () => { if (!done) { done = true; r(); } };
+    try { chrome.runtime.sendMessage({ type: "GWB_SLEEP", ms }, () => { void chrome.runtime.lastError; fin(); }); } catch (_) { setTimeout(fin, ms); }
+    setTimeout(fin, ms + 60000); // safety net if the worker never answers
+  });
+
+  function visible(el) {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+  function first(list, root = document) {
+    for (const s of list) for (const el of root.querySelectorAll(s)) if (visible(el)) return el;
+    return null;
+  }
+  function account() {
+    const m = /\/u\/(\d+)\//.exec(location.pathname + "/");
+    return m ? Number(m[1]) : 0;
+  }
+  function email() {
+    const a = document.querySelector('a[aria-label*="@"], button[aria-label*="@"], [aria-label*="Google Account"], [aria-label*="Akun Google"]');
+    const m = /[\w.+-]+@[\w-]+(\.[\w-]+)+/.exec(a?.getAttribute("aria-label") || "");
+    return m ? m[0] : null;
+  }
+  function signedOut() {
+    const hasLoginLink = !!document.querySelector('a[href*="ServiceLogin"], a[href*="accounts.google.com/v3/signin"]');
+    return (!first(SEL.input) && hasLoginLink) || (hasLoginLink && !email());
+  }
+  function streaming() {
+    return !!first(SEL.stop);
+  }
+
+  // ---- DOM -> markdown-ish text (keeps fenced code blocks with their language)
+  function toMarkdown(node) {
+    const clone = node.cloneNode(true);
+    clone.querySelectorAll("model-thoughts, .thoughts-container, button, mat-icon, .code-block-decoration button, sources-list, .sources").forEach((e) => {
+      if (!e.closest("pre")) e.remove();
+    });
+    // Gemini marks unrevealed stream chunks with .pending (hidden via CSS while tab animations are throttled)
+    clone.querySelectorAll(".pending, .animating, .first-token").forEach((e) => {
+      e.classList.remove("pending", "animating", "first-token");
+    });
+    const blocks = clone.querySelectorAll("code-block, pre");
+    blocks.forEach((b) => {
+      if (b.tagName === "PRE" && b.closest("code-block")) return;
+      const code = b.querySelector("code") || b;
+      let lang = "";
+      const deco = b.querySelector(".code-block-decoration, .code-block-header, [class*='decoration']");
+      if (deco) lang = (deco.textContent || "").trim().split(/\s+/)[0] || "";
+      if (!lang) {
+        const cls = [...(code.classList || [])].find((c) => c.startsWith("language-"));
+        if (cls) lang = cls.slice(9);
+      }
+      const txt = code.textContent.replace(/\n$/, "");
+      const repl = document.createElement("pre");
+      repl.setAttribute("data-gwb", "1");
+      repl.textContent = "\n```" + lang.toLowerCase() + "\n" + txt + "\n```\n";
+      b.replaceWith(repl);
+    });
+    const holder = document.createElement("div");
+    holder.style.cssText = "position:fixed;left:-99999px;top:0;width:800px;white-space:normal;";
+    holder.appendChild(clone);
+    document.body.appendChild(holder);
+    const text = holder.innerText;
+    holder.remove();
+    return text.replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  function lastResponse() {
+    const all = document.querySelectorAll(SEL.responses);
+    return all.length ? all[all.length - 1] : null;
+  }
+  function responseText(resp) {
+    if (!resp) return "";
+    const body = first(SEL.responseText, resp) || resp.querySelector(".markdown") || resp;
+    return toMarkdown(body);
+  }
+
+  function setInput(el, text) {
+    el.focus();
+    if (el.tagName === "TEXTAREA") {
+      el.value = text;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      return;
+    }
+    const wantLen = Math.floor(text.trim().length * 0.9);
+    const hasEnough = () => (el.innerText || "").replace(/\s+/g, " ").trim().length >= wantLen;
+    const clearEl = () => {
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    };
+
+    clearEl();
+    let ok = false;
+    try { ok = document.execCommand("insertText", false, text); } catch (_) {}
+    if (!ok || !hasEnough()) {
+      try {
+        clearEl();
+        const dt = new DataTransfer();
+        dt.setData("text/plain", text);
+        el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
+      } catch (_) {}
+    }
+    if (!hasEnough()) {
+      const nodes = text.split("\n").map((line) => {
+        const p = document.createElement("p");
+        if (line) p.textContent = line;
+        else p.appendChild(document.createElement("br"));
+        return p;
+      });
+      el.replaceChildren(...nodes);
+      el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+    }
+  }
+
+  async function clickSend() {
+    for (let i = 0; i < 60; i++) {
+      const b = first(SEL.send);
+      if (b && !b.disabled && b.getAttribute("aria-disabled") !== "true") {
+        b.click();
+        return true;
+      }
+      await sleep(150);
+    }
+    return false;
+  }
+
+  async function waitForInput(ms = 20000) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      const el = first(SEL.input);
+      if (el) return el;
+      await sleep(300);
+    }
+    return null;
+  }
+
+  function b64ToFile(img) {
+    const bin = atob(img.data);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new File([bytes], img.name || "image.png", { type: img.mime || "image/png" });
+  }
+
+  function composerRoot(input) {
+    return input.closest("input-area-v2, .input-area-container, form, .text-input-field")?.parentElement
+      || input.parentElement?.parentElement?.parentElement || document;
+  }
+
+  function previewNodes(root) {
+    const scope = root || document;
+    return [...scope.querySelectorAll('uploader-file-preview, uploader-file-preview-container > *, file-preview, [data-test-id*="file-preview"], [data-test-id*="attachment"], .file-preview, img[src^="blob:"], img[src^="data:"], video, audio')];
+  }
+  function previewCount(root) {
+    return previewNodes(root).length;
+  }
+
+  function deepAll(root, sel, inGen = false) {
+    const out = [];
+    if (!root || !root.querySelectorAll) return out;
+    for (const el of root.querySelectorAll(sel)) out.push(inGen ? [el, true] : el);
+    for (const el of root.querySelectorAll("*")) {
+      const nextGen = inGen || (el.matches && el.matches('generated-image, single-image, .generated-image, attachment-card'));
+      if (el.shadowRoot) {
+        for (const sub of deepAll(el.shadowRoot, sel, nextGen)) out.push(sub);
+      }
+    }
+    return out;
+  }
+
+  function isRealMediaImg(img, forcedGen = false) {
+    if (!img) return false;
+    if (img.closest?.('sources-list, .sources, mat-icon, .code-block-decoration, model-thoughts, .thoughts-container, user-query, .avatar, bard-avatar')) return false;
+    const isGen = forcedGen || !!img.closest?.('generated-image, single-image, .generated-image, attachment-card');
+    if (!isGen && img.closest?.('button')) return false;
+    const src = img.currentSrc || img.src || "";
+    if (!src || src.startsWith("chrome-extension://")) return false;
+    if (/(?:^|\/\/)(?:www|ssl|fonts|lh\d*)\.gstatic\.com\/|googleusercontent\.com\/a\/|favicon|sparkle|avatar/i.test(src)) return false;
+    const w = img.naturalWidth || img.width || 0;
+    const h = img.naturalHeight || img.height || 0;
+    if (!isGen && w > 0 && h > 0 && w < 90 && h < 90) return false;
+    if (!isGen && w === 0 && h === 0) return false;
+    return true;
+  }
+
+  function genBoxImgs(resp) {
+    const imgs = [];
+    for (const box of deepAll(resp, 'generated-image, single-image, .generated-image')) {
+      for (const el of deepAll(box, 'img[src]', true)) imgs.push(el);
+    }
+    return imgs;
+  }
+
+  function responseHasMedia(resp) {
+    if (!resp) return false;
+    if (genBoxImgs(resp).some(([img, g]) => isRealMediaImg(img, g))) return true;
+    if (deepAll(resp, 'img[src]').some((img) => isRealMediaImg(img))) return true;
+    return deepAll(resp, 'video[src], video source[src], audio[src], audio source[src], a[download], a[href^="blob:"], a[href^="data:"]').length > 0;
+  }
+
+  function mediaStillLoading(resp) {
+    if (!resp) return false;
+    const prog = deepAll(resp, 'mat-progress-spinner, [role="progressbar"], .loading-indicator, image-generation-loading, .image-loader');
+    if (prog.some((el) => visible(el))) return true;
+    const genBoxes = deepAll(resp, 'generated-image, single-image, .generated-image');
+    if (genBoxes.length > 0) {
+      const realImgs = genBoxImgs(resp).filter(([img, g]) => isRealMediaImg(img, g));
+      if (!realImgs.length) return true;
+      if (realImgs.some(([img]) => !img.complete || img.naturalWidth === 0)) return true;
+    }
+    return false;
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => {
+        const s = String(fr.result || "");
+        const idx = s.indexOf("base64,");
+        resolve(idx >= 0 ? s.slice(idx + 7) : "");
+      };
+      fr.onerror = () => reject(fr.error || new Error("FileReader gagal"));
+      fr.readAsDataURL(blob);
+    });
+  }
+
+  function imageElementToDataUrl(img) {
+    try {
+      const w = img?.naturalWidth || 0;
+      const h = img?.naturalHeight || 0;
+      if (!w || !h) return null;
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext("2d");
+      if (!ctx) return null;
+      ctx.drawImage(img, 0, 0, w, h);
+      let d = c.toDataURL("image/webp", 0.92);
+      if (!d || !d.startsWith("data:image/")) d = c.toDataURL("image/png");
+      return d && d.includes("base64,") ? d : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function tryReadMedia(src, kind, name, mimeHint, imgEl = null) {
+    if (!src) return null;
+    if (src.startsWith("data:")) {
+      const m = /^data:([^;]+);base64,(.+)$/s.exec(src);
+      if (m) return { kind, name, mime: m[1].split(";")[0].trim(), data: m[2].replace(/\s+/g, "") };
+    }
+    if (src.startsWith("blob:") || src.startsWith("https://gemini.google.com/")) {
+      try {
+        const opts = src.startsWith("blob:") ? undefined : { credentials: "include" };
+        const r = await fetch(src, opts);
+        if (r.ok) {
+          const blob = await r.blob();
+          if (blob.size > 0 && blob.size <= 40 * 1024 * 1024) {
+            const data = await blobToBase64(blob);
+            return { kind, name, mime: blob.type || mimeHint || "", data };
+          }
+        }
+      } catch (_) {}
+    }
+    if (imgEl && kind === "image") {
+      const dataUrl = imageElementToDataUrl(imgEl);
+      if (dataUrl) {
+        const m = /^data:([^;]+);base64,(.+)$/s.exec(dataUrl);
+        if (m) {
+          const ext = m[1].includes("webp") ? ".webp" : ".png";
+          const outName = /\.(png|jpe?g|webp|gif|svg)$/i.test(name) ? name.replace(/\.[^.]+$/, ext) : (name + ext);
+          return { kind, name: outName, mime: m[1], data: m[2] };
+        }
+      }
+    }
+    if (/^https?:\/\//i.test(src)) {
+      // generated video/audio live on *.googleusercontent / usercontent.google.com: fetch from the signed-in page
+      for (const mode of ["cors", "no-cors"]) {
+        try {
+          const r = await fetch(src, { credentials: "include", mode });
+          if (mode === "no-cors" || !r.ok) continue;
+          const blob = await r.blob();
+          if (blob.size > 1000 && blob.size <= 60 * 1024 * 1024 && !/text\/html/i.test(blob.type)) {
+            return { kind, name, mime: blob.type || mimeHint || "", data: await blobToBase64(blob) };
+          }
+        } catch (_) {}
+      }
+      return { kind, name, mime: mimeHint || "", url: src };
+    }
+    return null;
+  }
+
+  async function extractResponseMedia(resp, tr = () => {}) {
+    if (!resp) return [];
+    const out = [];
+    const seen = new Set();
+    const pushItem = (it) => {
+      if (!it) return;
+      const key = it.url || (it.data ? `${it.kind}:${it.mime}:${it.data.slice(0, 64)}` : "");
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      out.push(it);
+    };
+
+    // 1. Images (generated images inside Shadow/Light DOM & rich visual outputs)
+    for (const [img, forcedGen] of genBoxImgs(resp)) {
+      if (!isRealMediaImg(img, forcedGen)) continue;
+      const src = img.currentSrc || img.src || "";
+      pushItem(await tryReadMedia(src, "image", img.alt ? `${img.alt.slice(0, 40)}.png` : "gemini_image.png", "image/png", img));
+    }
+    for (const img of deepAll(resp, 'img[src]')) {
+      if (!isRealMediaImg(img)) continue;
+      const src = img.currentSrc || img.src || "";
+      pushItem(await tryReadMedia(src, "image", img.alt ? `${img.alt.slice(0, 40)}.png` : "gemini_image.png", "image/png", img));
+    }
+
+    // 2. Videos
+    for (const v of deepAll(resp, 'video')) {
+      const src = v.currentSrc || v.src || v.querySelector('source')?.src || "";
+      if (!src) continue;
+      pushItem(await tryReadMedia(src, "video", "gemini_video.mp4", v.querySelector('source')?.type || "video/mp4"));
+    }
+
+    // 3. Audio
+    for (const a of deepAll(resp, 'audio')) {
+      const src = a.currentSrc || a.src || a.querySelector('source')?.src || "";
+      if (!src) continue;
+      pushItem(await tryReadMedia(src, "audio", "gemini_audio.mp3", a.querySelector('source')?.type || "audio/mpeg"));
+    }
+
+    // 4. Downloadable files / exported artifacts
+    for (const a of deepAll(resp, 'a[download], a[href^="blob:"], a[href^="data:"], a[href*="googleusercontent.com"][href*="download"]')) {
+      if (a.closest?.('sources-list, .sources, code-block, pre')) continue;
+      const href = a.href || "";
+      if (!href) continue;
+      const dlName = a.getAttribute("download") || (a.textContent || "").trim().slice(0, 48) || "gemini_file";
+      pushItem(await tryReadMedia(href, "file", dlName, ""));
+    }
+
+    // 5. Large standalone SVG diagrams/charts (not UI icons)
+    for (const svg of deepAll(resp, 'response-container-content svg, .markdown svg')) {
+      if (svg.closest?.('button, mat-icon, pre, code-block, generated-image, sources-list')) continue;
+      const r = svg.getBoundingClientRect();
+      if (r.width >= 150 && r.height >= 100) {
+        const cloneSvg = svg.cloneNode(true);
+        if (!cloneSvg.getAttribute("xmlns")) cloneSvg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+        const xml = new XMLSerializer().serializeToString(cloneSvg);
+        const data = btoa(unescape(encodeURIComponent(xml)));
+        pushItem({ kind: "image", name: "gemini_diagram.svg", mime: "image/svg+xml", data });
+      }
+    }
+
+    const dbgNodes = deepAll(resp, 'img, video, audio, canvas, generated-image, single-image, a[download], a[href^="blob:"]');
+    if (!out.length && dbgNodes.length) {
+      const info = dbgNodes.slice(0, 8).map((el) => {
+        const t = el.tagName?.toLowerCase() || "?";
+        const s = (el.currentSrc || el.src || el.getAttribute?.("href") || "").slice(0, 65);
+        return `${t}(${el.naturalWidth || 0}x${el.naturalHeight || 0}:${s})`;
+      }).join(" | ");
+      tr("mediaDbg: " + info);
+    }
+    if (out.length) tr("media ditemukan: " + out.length + " (" + out.map((x) => x.kind).join(",") + ")");
+    return out;
+  }
+
+  async function waitPreviewIncrease(root, before, ms = 2500) {
+    const steps = Math.ceil(ms / 250);
+    for (let i = 0; i < steps; i++) {
+      await sleep(250);
+      if (previewCount(root) > before) return true;
+    }
+    return false;
+  }
+
+  async function attachImages(input, images, tr) {
+    const files = images.map(b64ToFile);
+    const dt = new DataTransfer();
+    for (const f of files) dt.items.add(f);
+    const root = composerRoot(input);
+    const before = previewCount(root);
+    let ok = false;
+
+    // 1) Try <input type="file"> first (fastest and most reliable on Gemini web)
+    let fi = document.querySelector('input[type="file"]');
+    if (!fi) {
+      const upBtn = first([
+        'button[data-test-id="open-upload-menu-button"]',
+        'button[aria-label*="Upload" i]',
+        'button[aria-label*="Unggah" i]',
+        'button[aria-label*="Add files" i]',
+        'button[aria-label*="Tambah file" i]',
+      ]);
+      if (upBtn) {
+        realClick(upBtn);
+        await sleep(350);
+        fi = document.querySelector('input[type="file"]');
+        closeMenu();
+      }
+    }
+    if (fi) {
+      const fiAll = [...document.querySelectorAll('input[type="file"]')];
+      const matchesAccept = (x) => {
+        const acc = (x.accept || "").toLowerCase();
+        if (!acc) return true;
+        return files.every((f) => {
+          const mt = (f.type || "").toLowerCase();
+          const ext = "." + (f.name.split(".").pop() || "").toLowerCase();
+          return acc.includes(mt) || acc.includes(mt.split("/")[0] + "/*") || acc.includes(ext);
+        });
+      };
+      const ordered = [
+        ...fiAll.filter((x) => !x.accept),
+        ...fiAll.filter((x) => x.accept && matchesAccept(x)),
+        ...fiAll.filter((x) => x.accept && !matchesAccept(x)),
+      ];
+      tr(`fiAll=${fiAll.length}: ${fiAll.map((x, i) => `${i}[${(x.accept || "*").slice(0, 35)}]`).join(" | ")}`);
+      for (const cand of ordered) {
+        try {
+          cand.files = dt.files;
+          cand.dispatchEvent(new Event("input", { bubbles: true }));
+          cand.dispatchEvent(new Event("change", { bubbles: true }));
+          ok = await waitPreviewIncrease(root, before, 2200);
+          if (ok) {
+            tr(`attach fileInput(acc=${(cand.accept || "*").slice(0, 35)}) -> true`);
+            break;
+          }
+        } catch (_) {}
+      }
+      if (!ok) {
+        const toast = (document.querySelector('simple-snack-bar, mat-snack-bar-container, [role="alert"], [role="status"]')?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 80);
+        tr(`attach fileInput -> false toast=${toast || "-"}`);
+      }
+    }
+
+    // 2) Fallback: ClipboardEvent paste on rich-textarea
+    if (!ok) {
+      input.focus();
+      try {
+        const pe = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt });
+        input.dispatchEvent(pe);
+      } catch (_) {}
+      ok = await waitPreviewIncrease(root, before, 2500);
+      tr("attach paste -> " + ok);
+    }
+
+    // 3) Fallback: Drag & Drop onto input
+    if (!ok) {
+      for (const t of ["dragenter", "dragover", "drop"]) {
+        try {
+          input.dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, dataTransfer: dt }));
+        } catch (_) {}
+      }
+      ok = await waitPreviewIncrease(root, before, 2500);
+      tr("attach drop -> " + ok);
+    }
+
+    if (!ok) return false;
+    tr("preview: " + previewNodes(root).map((e) => e.tagName.toLowerCase()).join(","));
+
+    // Wait for upload spinner to finish and Send button to be ready
+    for (let i = 0; i < 40; i++) {
+      const busy = root.querySelector('mat-progress-spinner, [role="progressbar"]');
+      const b = first(SEL.send);
+      if (!busy && b && !b.disabled && b.getAttribute("aria-disabled") !== "true") break;
+      await sleep(300);
+    }
+    await sleep(800);
+    return true;
+  }
+
+  // First-use consent dialogs (e.g. video upload "Pengingat tentang cara membuat video") block Send until accepted.
+  function acceptConsentDialog(tr = () => {}) {
+    const dlgs = [...document.querySelectorAll("mat-dialog-container, [role=dialog], [role=alertdialog]")].filter((d) => txt(d));
+    for (const d of dlgs) {
+      const btns = [...d.querySelectorAll("button")].filter((b) => !b.disabled && txt(b));
+      const ok = btns.find((b) => /^(setuju|saya setuju|mengerti|oke|ok|lanjutkan|lanjut|terima|izinkan|upload|unggah|got it|agree|i agree|continue|accept|allow)$/i.test(txt(b)))
+        || btns.find((b) => /setuju|mengerti|lanjut|agree|got it|continue|accept/i.test(txt(b)));
+      if (ok) {
+        tr(`dialog disetujui: "${txt(d).slice(0, 60)}" -> [${txt(ok)}]`);
+        realClick(ok);
+        return true;
+      }
+      tr(`dialog tanpa tombol setuju: "${txt(d).slice(0, 80)}" tombol=${btns.map(txt).join("/")}`);
+    }
+    return false;
+  }
+
+  async function run(text, tr = () => {}, images = []) {
+    const input = await waitForInput();
+    if (!input) return { ok: false, error: signedOut() ? "belum login Gemini" : "kotak ketik Gemini tidak ditemukan" };
+    const before = document.querySelectorAll(SEL.responses).length;
+    setInput(input, text || " ");
+    await sleep(300);
+    tr("prompt diketik len=" + (input.innerText || "").trim().length + "/" + (text || "").trim().length);
+    if (images && images.length) {
+      tr("lampirkan " + images.length + " gambar");
+      const okImg = await attachImages(input, images, tr);
+      if (!okImg) return { ok: false, error: "gagal melampirkan gambar ke Gemini" };
+    }
+    const hasMedia = !!(images && images.length);
+    if (!(await clickSend())) return { ok: false, error: "tombol kirim tidak aktif (prompt terlalu panjang / limit?)" };
+
+    // make sure it was really sent: while an attachment (video/audio/pdf) is still uploading Gemini ignores Send.
+    // Sent = input cleared or a new response appeared; otherwise keep pressing Send.
+    const sentT0 = Date.now();
+    let resend = 0;
+    const isSent = () => document.querySelectorAll(SEL.responses).length > before ||
+      !((first(SEL.input)?.innerText || "").trim()) || streaming();
+    while (!isSent()) {
+      if (Date.now() - sentT0 > (hasMedia ? 240000 : 20000)) return { ok: false, error: "pesan tidak terkirim (lampiran masih diproses Gemini?)" };
+      await sleep(2000);
+      if (isSent()) break;
+      if (acceptConsentDialog(tr)) { await sleep(1200); if (isSent()) break; }
+      const b = first(SEL.send);
+      if (b && !b.disabled && b.getAttribute("aria-disabled") !== "true") {
+        resend++;
+        if (resend % 5 === 1) tr(`kirim ulang #${resend} (lampiran masih diproses ${Math.round((Date.now() - sentT0) / 1000)}s)`);
+        if (resend % 2 === 0) {
+          const inp = first(SEL.input);
+          if (inp) { inp.focus(); for (const t of ["keydown", "keypress", "keyup"]) inp.dispatchEvent(new KeyboardEvent(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true })); }
+        } else {
+          (typeof realClick === "function" ? realClick : (x) => x.click())(b);
+        }
+      }
+    }
+    if (resend) tr(`terkirim setelah ${Math.round((Date.now() - sentT0) / 1000)}s`);
+
+    // wait for a new model-response
+    const t0 = Date.now();
+    const respLimit = hasMedia ? 240000 : 90000;
+    while (document.querySelectorAll(SEL.responses).length <= before) {
+      if (Date.now() - t0 > respLimit) return { ok: false, error: `Gemini tidak membalas (${respLimit / 1000}s)` };
+      await sleep(400);
+    }
+    // wait until streaming finished and text/media stable
+    let last = "", lastMediaSig = "", stableSince = Date.now(), lastLog = 0, notStreamingSince = 0;
+    while (true) {
+      await sleep(700);
+      const lrNow = lastResponse();
+      const cur = responseText(lrNow);
+      const strm = streaming();
+      if (strm) notStreamingSince = 0;
+      else if (!notStreamingSince) notStreamingSince = Date.now();
+      const mLoad = mediaStillLoading(lrNow);
+      const mediaTimedOut = notStreamingSince && (Date.now() - notStreamingSince > 25000);
+      const busy = strm || (mLoad && !mediaTimedOut);
+      const hasMedia = responseHasMedia(lrNow);
+      const mSig = lrNow ? String(deepAll(lrNow, 'img[src], video[src], audio[src], a[download], a[href^="blob:"]').length) : "0";
+      if (cur !== last || mSig !== lastMediaSig) {
+        last = cur;
+        lastMediaSig = mSig;
+        stableSince = Date.now();
+      }
+      if (Date.now() - lastLog > 6000) {
+        lastLog = Date.now();
+        tr(`wait cur=${cur.length} strm=${strm} mLoad=${mLoad} hasM=${hasMedia}`);
+      }
+      const minStable = cur.length < 35 ? 4200 : 3000;
+      if (!busy && (cur || hasMedia || mediaTimedOut) && Date.now() - stableSince > minStable) break;
+      if (Date.now() - t0 > 9 * 60 * 1000) return { ok: false, error: "timeout menunggu jawaban (9 menit)" };
+    }
+    await sleep(500);
+    const lr = lastResponse();
+    const final = responseText(lr) || last;
+    const media = await extractResponseMedia(lr, tr);
+    if (!final && !media.length && lr) {
+      const dbg = deepAll(lr, "img, video, audio, generated-image, single-image").slice(0, 5).map((e) => `${e.tagName.toLowerCase()}:${(e.getAttribute("src") || "").slice(0, 50)}`).join("|");
+      tr("domDebug=" + dbg);
+    }
+    tr("jawab len=" + final.length + " media=" + media.length + " busy=" + streaming());
+    // chat URL becomes /app/<id> after the first answer
+    for (let i = 0; i < 10 && !/\/app\/[\w-]+/.test(location.pathname); i++) await sleep(300);
+    return { ok: true, text: final, media, chatUrl: location.href.split("?")[0] };
+  }
+
+  // ---- Quota (same RPC the Gemini web app uses: qpEbW). Runs same-origin in the account's own tab.
+  function pageTokens() {
+    const src = [...document.scripts].map((s) => s.textContent || "").join("\n");
+    const g = (k) => (new RegExp(`"${k}":"([^"]*)"`).exec(src) || [])[1] || null;
+    return { at: g("SNlM0e"), bl: g("cfb2h"), sid: g("FdrFJe"), hl: document.documentElement.lang || "en" };
+  }
+  function userPrefix() {
+    const m = /^\/u\/(\d+)\//.exec(location.pathname + "/");
+    return m ? `/u/${m[1]}` : "";
+  }
+  async function batchExecute(rpcid, payload) {
+    let t = pageTokens();
+    if (!t.at) {
+      const html = await (await fetch(`${userPrefix()}/app`, { credentials: "include" })).text();
+      const g = (k) => (new RegExp(`"${k}":"([^"]*)"`).exec(html) || [])[1] || null;
+      t = { at: g("SNlM0e"), bl: g("cfb2h"), sid: g("FdrFJe"), hl: t.hl };
+    }
+    const params = new URLSearchParams({ rpcids: rpcid, hl: t.hl, _reqid: String(Math.floor(Math.random() * 90000) + 10000), rt: "c", "source-path": `${userPrefix()}/app` });
+    if (t.bl) params.set("bl", t.bl);
+    if (t.sid) params.set("f.sid", t.sid);
+    const body = new URLSearchParams({ at: t.at || "", "f.req": JSON.stringify([[[rpcid, payload, null, "generic"]]]) });
+    const r = await fetch(`${userPrefix()}/_/BardChatUi/data/batchexecute?${params}`, {
+      method: "POST", credentials: "include",
+      headers: { "Content-Type": "application/x-www-form-urlencoded;charset=utf-8", "X-Same-Domain": "1" },
+      body,
+    });
+    const text = await r.text();
+    const out = [];
+    for (const line of text.split("\n")) {
+      const s = line.trim();
+      if (!s.startsWith("[")) continue;
+      try {
+        for (const part of JSON.parse(s)) {
+          if (Array.isArray(part) && part[1] === rpcid && typeof part[2] === "string") out.push(JSON.parse(part[2]));
+        }
+      } catch (_) {}
+    }
+    return { status: r.status, parts: out };
+  }
+  // ---- chat history (sidebar) via internal RPCs: MaZiqc = list, GzXR5e = delete
+  async function listChats(limit = 200) {
+    const seen = new Map();
+    let firstErr = null;
+    for (const flag of [1, 0]) {          // 1 = pinned, 0 = the rest
+      let token = null;
+      for (let page = 0; page < 20 && seen.size < limit; page++) {
+        let r;
+        try { r = await batchExecute("MaZiqc", JSON.stringify([Math.min(100, limit), token, [flag, null, 1]])); }
+        catch (e) { firstErr = firstErr || String(e?.message || e); break; }
+        if (r.status !== 200) { firstErr = firstErr || `HTTP ${r.status}`; break; }
+        let next = null, got = 0;
+        for (const body of r.parts) {
+          if (typeof body?.[1] === "string" && body[1]) next = body[1];
+          for (const c of (Array.isArray(body?.[2]) ? body[2] : [])) {
+            if (!Array.isArray(c) || !c[0] || seen.has(c[0])) continue;
+            const ts = Array.isArray(c[5]) ? Number(c[5][0] || 0) + Number(c[5][1] || 0) / 1e9 : 0;
+            seen.set(c[0], { cid: c[0], title: c[1] || "(tanpa judul)", pinned: !!c[2], ts });
+            got++;
+          }
+        }
+        if (!next || !got || next === token) break;
+        token = next;
+      }
+    }
+    const chats = [...seen.values()].sort((a, b) => (b.pinned - a.pinned) || (b.ts - a.ts));
+    return { ok: !!chats.length || !firstErr, error: chats.length ? undefined : firstErr || undefined, chats };
+  }
+  // many RPC calls in ONE batchexecute request (f.req supports a list; 4th field = call index)
+  async function batchExecuteMany(calls) {
+    let t = pageTokens();
+    if (!t.at) {
+      const html = await (await fetch(`${userPrefix()}/app`, { credentials: "include" })).text();
+      const g = (k) => (new RegExp(`"${k}":"([^"]*)"`).exec(html) || [])[1] || null;
+      t = { at: g("SNlM0e"), bl: g("cfb2h"), sid: g("FdrFJe"), hl: t.hl };
+    }
+    const ids = [...new Set(calls.map((c) => c[0]))].join(",");
+    const params = new URLSearchParams({ rpcids: ids, hl: t.hl, _reqid: String(Math.floor(Math.random() * 90000) + 10000), rt: "c", "source-path": `${userPrefix()}/app` });
+    if (t.bl) params.set("bl", t.bl);
+    if (t.sid) params.set("f.sid", t.sid);
+    const freq = calls.map(([rpc, payload], k) => [rpc, payload, null, String(k + 1)]);
+    const body = new URLSearchParams({ at: t.at || "", "f.req": JSON.stringify([freq]) });
+    const r = await fetch(`${userPrefix()}/_/BardChatUi/data/batchexecute?${params}`, {
+      method: "POST", credentials: "include",
+      headers: { "Content-Type": "application/x-www-form-urlencoded;charset=utf-8", "X-Same-Domain": "1" },
+      body,
+    });
+    const text = await r.text();
+    const okIdx = new Set(), errIdx = new Set();
+    for (const line of text.split("\n")) {
+      const ln = line.trim();
+      if (!ln.startsWith("[")) continue;
+      try {
+        for (const part of JSON.parse(ln)) {
+          if (!Array.isArray(part) || part[0] !== "wrb.fr") continue;
+          const idx = Number(part[part.length - 1]) || 1;
+          (part[5] ? errIdx : okIdx).add(idx);   // part[5] = error status
+        }
+      } catch (_) {}
+    }
+    return { status: r.status, okIdx, errIdx };
+  }
+
+  // Gemini rejects several GzXR5e calls in one batchexecute (HTTP 400) -> single calls, run in parallel, no delay
+  async function deleteChats(cids = []) {
+    const norm = [...new Set(cids.map((raw) => (String(raw || "").startsWith("c_") ? String(raw) : `c_${raw}`)).filter((c) => c.length > 2))];
+    const done = [], failed = [];
+    const PAR = 6;
+    const delOne = async (cid) => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const r = await batchExecute("GzXR5e", JSON.stringify([cid]));
+          if (r.status === 200) { done.push(cid); return; }
+          if (r.status !== 429 && r.status < 500) { failed.push({ cid, error: `HTTP ${r.status}` }); return; }
+        } catch (e) {
+          if (attempt === 2) { failed.push({ cid, error: String(e?.message || e) }); return; }
+        }
+        await sleep(500 * (attempt + 1));
+      }
+      failed.push({ cid, error: "Gemini sibuk (429/5xx)" });
+    };
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(PAR, norm.length) }, async () => {
+      while (next < norm.length) await delOne(norm[next++]);
+    }));
+    // cleanup call Gemini's own UI makes after deleting; not needed for the delete itself -> fire & forget
+    for (const cid of done.slice(0, 30)) batchExecute("qWymEb", JSON.stringify([cid, [1, null, 0, 1]])).catch(() => {});
+    const curId = (location.pathname.match(/\/app\/([0-9a-f]+)/) || [])[1];
+    if (curId && done.includes(`c_${curId}`)) { try { history.replaceState(null, "", location.pathname.replace(/\/app\/.*$/, "/app")); } catch (_) {} }
+    return { ok: !failed.length, deleted: done, failed };
+  }
+
+  const QUOTA_LABEL = { 4: "pro", 11: "flash", 15: "thinking" };
+  async function readQuota() {
+    const res = { ok: true, items: [] };
+    for (const payload of ["[[[1,4],[6,6],[1,15]]]", "[[[1,11],[2,11],[6,11]]]"]) {
+      try {
+        const r = await batchExecute("qpEbW", payload);
+        if (r.status !== 200) { res.error = `HTTP ${r.status}`; continue; }
+        for (const body of r.parts) {
+          for (const it of body?.[0] || []) {
+            const action = it?.[0]?.[1];
+            res.items.push({
+              id: (it?.[0] || []).join("-"), kind: QUOTA_LABEL[action] || `a${action}`,
+              usage: it?.[2] ?? null, reset: it?.[3]?.[0] ?? null, total: it?.[4] ?? null, remaining: it?.[5] ?? null,
+            });
+          }
+        }
+      } catch (e) { res.error = String(e?.message || e); }
+    }
+    if (!res.items.length) res.ok = false;
+    return res;
+  }
+
+  // ---- Gemini model/mode picker (Fast / Thinking / Pro)
+  const MODE_BTN = [
+    '[data-test-id="bard-mode-menu-button"]',
+    "bard-mode-switcher button",
+    'button[aria-label*="mode picker" i]',
+    'button[aria-label*="model" i]',
+    'button[aria-label*="Pilih model" i]',
+    "button.input-area-switch",
+  ];
+  const MODE_KEYS = {
+    pro: [/^\s*pro\b/i, /\bpro\b/i],
+    flash: [/^\s*(fast|flash|cepat|kilat)\b/i, /flash|fast|cepat/i],
+    thinking: [/^\s*(thinking|berpikir|penalaran)\b/i, /think|berpikir|nalar|reason/i],
+  };
+  function modeButton() {
+    let b = first(MODE_BTN);
+    // mobile layout (small/minimized window): data-test-id sits on a <gem-button> wrapper -> use the real <button>
+    if (b && b.tagName !== "BUTTON") b = b.querySelector("button") || b;
+    if (b) return b;
+    // fallback: a visible button near the input whose text looks like a mode name
+    const re = /^(fast|flash|thinking|pro|cepat|berpikir|gemini)/i;
+    return [...document.querySelectorAll("button")].find((x) => visible(x) && re.test((x.innerText || "").trim())) || null;
+  }
+  function realClick(el) {
+    el.scrollIntoView({ block: "center" });
+    const r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (hit && el.contains(hit)) el = hit; // deepest element gets the events, like a real click
+    const o = { bubbles: true, cancelable: true, composed: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0, pointerId: 1, pointerType: "mouse", isPrimary: true };
+    el.dispatchEvent(new PointerEvent("pointerdown", o));
+    el.dispatchEvent(new MouseEvent("mousedown", o));
+    el.focus?.();
+    el.dispatchEvent(new PointerEvent("pointerup", o));
+    el.dispatchEvent(new MouseEvent("mouseup", o));
+    el.dispatchEvent(new MouseEvent("click", o));
+  }
+  function keyPress(el, key) {
+    el.focus?.();
+    const code = key === " " ? "Space" : key;
+    const o = { key, code, bubbles: true, cancelable: true, composed: true };
+    el.dispatchEvent(new KeyboardEvent("keydown", o));
+    el.dispatchEvent(new KeyboardEvent("keyup", o));
+  }
+  function menuRoot(btn) {
+    const id = btn?.getAttribute("aria-controls") || btn?.closest("[aria-controls]")?.getAttribute("aria-controls");
+    return (id && document.getElementById(id)) || document.querySelector('gem-menu[data-test-id="gem-mode-menu"]')
+      || [...document.querySelectorAll("gem-menu")].find((m) => m.querySelector("[data-mode-id]"))
+      || document.querySelector(".cdk-overlay-container") || document.body;
+  }
+  function menuOptions(btn) {
+    const root = menuRoot(btn || modeButton());
+    const els = [...root.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"], .mat-mdc-menu-item, bard-mode-list-button button, gem-menu-item, [gemmenuitem]')];
+    // background tabs may report zero-size rects; accept attached, non-hidden nodes
+    return els.filter((e) => e.isConnected && getComputedStyle(e).display !== "none" && txt(e));
+  }
+  const txt = (el) => (el?.innerText || el?.textContent || "").replace(/\s+/g, " ").trim();
+  async function openModeMenu() {
+    const btn = modeButton();
+    if (!btn) return null;
+    const tries = [
+      ["click", () => realClick(btn)],
+      ["Enter", () => keyPress(btn, "Enter")],
+      [" ", () => keyPress(btn, " ")],
+      ["ArrowDown", () => keyPress(btn, "ArrowDown")],
+    ];
+    for (const [how, fn] of tries) {
+      fn();
+      for (let i = 0; i < 8; i++) {
+        await sleep(150);
+        const opts = menuOptions(btn);
+        if (opts.length || btn.getAttribute("aria-expanded") === "true") {
+          await sleep(250);
+          return { btn, opts: menuOptions(btn), how };
+        }
+      }
+    }
+    return { btn, opts: [], how: null };
+  }
+  function closeMenu() {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    document.querySelector(".cdk-overlay-backdrop")?.click();
+  }
+  async function probeModes() {
+    const r = await openModeMenu();
+    if (!r) return { ok: false, error: "tombol pemilih model tidak ditemukan" };
+    await sleep(600);
+    const ov = document.querySelector(".cdk-overlay-container");
+    const cand = [...(ov || document.body).querySelectorAll("button, [role], [data-test-id], mat-option, li")]
+      .filter((e) => visible(e) && txt(e) && txt(e).length < 140 && !r.btn.contains(e))
+      .slice(0, 40)
+      .map((e) => ({ tag: e.tagName.toLowerCase(), role: e.getAttribute("role"), tid: e.getAttribute("data-test-id"),
+        cls: (e.className && e.className.baseVal === undefined ? e.className : "").toString().slice(0, 80),
+        text: txt(e).slice(0, 100), checked: e.getAttribute("aria-checked") || e.getAttribute("aria-selected") || e.getAttribute("aria-current"),
+        dis: e.getAttribute("aria-disabled") || (e.disabled ? "true" : null) }));
+    const rb = r.btn.getBoundingClientRect();
+    const anyIds = [...document.querySelectorAll("[data-mode-id]")].map((e) => e.getAttribute("data-mode-id") + ":" + txt(e).slice(0, 30));
+    const sheets = [...document.querySelectorAll("mat-bottom-sheet-container, .mat-bottom-sheet-container, gem-bottom-sheet, [role=dialog], gem-menu")].map((e) => e.tagName + "#" + (e.id || "") + " " + txt(e).slice(0, 80));
+    const vp = [innerWidth, innerHeight, document.visibilityState];
+    const ctl = document.getElementById(r.btn.getAttribute("aria-controls") || "");
+    const out = { ok: true, overlay: !!ov, cand, anyIds, sheets, vp, expanded: r.btn.getAttribute("aria-expanded"), how: r.how,
+      ctlHtml: (ctl?.outerHTML || "").replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/ jslog="[^"]*"/g, "").slice(0, 30000),
+      hidden: document.hidden, focus: document.hasFocus(), rect: [rb.left, rb.top, rb.width, rb.height],
+      btnHtml: r.btn.outerHTML.replace(/<svg[\s\S]*?<\/svg>/g, "").slice(0, 1500),
+      parentHtml: (r.btn.parentElement?.parentElement?.outerHTML || "").replace(/<svg[\s\S]*?<\/svg>/g, "").slice(0, 2500),
+      ovHtml: (ov?.innerHTML || "").replace(/<svg[\s\S]*?<\/svg>/g, "").slice(0, 6000), button: txt(r.btn), aria: r.btn.getAttribute("aria-label"), testid: r.btn.getAttribute("data-test-id"),
+      options: r.opts.map((o) => ({ text: txt(o).slice(0, 120), checked: o.getAttribute("aria-checked") || o.getAttribute("aria-selected") || (o.className.match(/selected|active|checked/) ? "cls" : null) })) };
+    closeMenu();
+    return out;
+  }
+  // want = {model: "auto"|"hydrogen"|"neon", effort: "low"|"medium"|"high"|null}
+  const MODEL_RE = { auto: /^(otomatis|auto)/i, hydrogen: /hydrogen/i, neon: /neon/i };
+  const EFFORT_RE = { low: /^(rendah|low)\b/i, medium: /^(menengah|sedang|medium)\b/i, high: /^(tinggi|high)\b/i };
+  let lastMode = null; // what we last set in this tab (key)
+  const isChecked = (o) => o.getAttribute("aria-checked") === "true" || o.classList.contains("selected");
+  async function selectMode(want) {
+    if (typeof want === "string") want = { model: { pro: "neon", thinking: "neon", flash: "hydrogen" }[want] || want, effort: null };
+    if (!want || !MODEL_RE[want.model]) return { ok: true, skipped: true };
+    const key = `${want.model}/${want.effort || ""}`;
+    const cur = modeButton();
+    const curTxt = txt(cur);
+    const modelShown = want.model === "auto" ? MODEL_RE.auto.test(curTxt) : MODEL_RE[want.model].test(curTxt);
+    if (modelShown && (!want.effort || lastMode === key)) return { ok: true, already: true, label: curTxt };
+
+    let r = null;
+    for (let k = 0; k < 4; k++) { // tab may still be hydrating right after load
+      if (k) { closeMenu(); await sleep(1200); }
+      r = await openModeMenu();
+      if (r && r.opts.some((o) => o.getAttribute("data-mode-id"))) break;
+    }
+    if (!r || !r.opts.length) { closeMenu(); return { ok: false, error: "menu model Gemini tidak terbuka" }; }
+    const modelItems = r.opts.filter((o) => o.getAttribute("data-mode-id"));
+    const pick = modelItems.find((o) => MODEL_RE[want.model].test(txt(o)));
+    if (!pick || /upsell/i.test(pick.getAttribute("data-mode-id") || "")) {
+      closeMenu();
+      return { ok: false, error: `model '${want.model}' tidak tersedia di akun ini (${modelItems.map(txt).join(" | ").slice(0, 200)})` };
+    }
+    if (!isChecked(pick)) {
+      realClick(pick);
+      await sleep(700);
+    }
+    if (want.effort) {
+      // menu may have closed after picking the model -> reopen
+      let opts = menuOptions(r.btn);
+      if (!opts.some((o) => EFFORT_RE[want.effort].test(txt(o)))) {
+        closeMenu(); await sleep(300);
+        r = await openModeMenu();
+        opts = r?.opts || [];
+      }
+      const ef = opts.find((o) => !o.getAttribute("data-mode-id") && EFFORT_RE[want.effort].test(txt(o)));
+      if (!ef) { closeMenu(); return { ok: false, error: `tingkat penalaran '${want.effort}' tidak ada untuk model ini` }; }
+      if (!isChecked(ef)) { realClick(ef); await sleep(500); }
+    }
+    closeMenu();
+    await sleep(200);
+    lastMode = key;
+    return { ok: true, label: txt(modeButton()) };
+  }
+
+  // Enumerate Google accounts signed in to this browser by fetching /u/N/app same-origin (cookies included).
+  const EMAIL_RE = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/;
+  const IGNORED_EMAIL_RE = /^(googlers|noreply|no-reply|support|privacy|legal|abuse|example)@|@(google\.com|example\.com|gstatic\.com)$/i;
+  function emailFromHtml(html) {
+    // WIZ_global_data key for the active account email (known key first, then non-system "key":"email" pairs)
+    let m = /"oPEP7c":"([^"]+@[^"]+)"/.exec(html);
+    if (m && !IGNORED_EMAIL_RE.test(m[1])) return { email: m[1], key: "oPEP7c" };
+    const pairs = [...html.matchAll(/"(\w{4,10})":"([\w.+-]+@[\w-]+(?:\.[\w-]+)+)"/g)];
+    for (const p of pairs) {
+      if (!IGNORED_EMAIL_RE.test(p[2])) return { email: p[2], key: p[1] };
+    }
+    return null;
+  }
+  async function listAccounts(max = 4) {
+    const out = [];
+    const seen = new Set();
+    // Seed from the already-loaded Gemini page first to avoid an extra fetch for the active slot
+    const curIdx = account();
+    const curEm = email();
+    if (curEm && !IGNORED_EMAIL_RE.test(curEm)) {
+      seen.add(curEm);
+      out.push({ index: curIdx, email: curEm, key: "dom" });
+    }
+    for (let n = 0; n < max; n++) {
+      if (out.some((x) => x.index === n)) continue;
+      await sleep(450);
+      let r, html;
+      try {
+        r = await fetch(`/u/${n}/app`, { credentials: "include" });
+        if (r.status === 429 || r.url.includes("/sorry") || r.url.includes("accounts.google.com")) break;
+        html = await r.text();
+      } catch (_) { break; }
+      const landed = /\/u\/(\d+)\//.exec(new URL(r.url).pathname + "/");
+      const landedIdx = landed ? Number(landed[1]) : 0;
+      const found = emailFromHtml(html);
+      if (!found || (n > 0 && landedIdx !== n) || seen.has(found.email)) break; // no more accounts
+      seen.add(found.email);
+      out.push({ index: n, email: found.email, key: found.key });
+    }
+    return out.sort((a, b) => a.index - b.index);
+  }
+
+  async function handleRun(msg, tr) {
+    let modeInfo = null;
+    tr(`mulai v=${GWB_VER} imgs=${msg.images?.length ?? "undef"}`);
+    if (msg.mode) {
+      await waitForInput();
+      tr("input siap, pilih model " + JSON.stringify(msg.mode));
+      modeInfo = await selectMode(msg.mode);
+      tr("pilih model -> " + JSON.stringify(modeInfo));
+      if (!modeInfo.ok) return { ok: false, error: modeInfo.error, mode: msg.mode };
+    }
+    const res = await run(msg.text, tr, msg.images || []);
+    tr("selesai ok=" + res?.ok);
+    if (modeInfo) res.modeLabel = modeInfo.label;
+    return res;
+  }
+
+  function pingInfo() {
+    const inp = first(SEL.input);
+    return { ready: document.readyState === "complete" || !!inp, hasInput: !!inp, account: account(), email: email(), signedOut: signedOut() };
+  }
+
+  // Native WebView2 entry point (called from wvengine.py via evaluate_js)
+  window.__gwbWvHandle = (msg) => {
+    const id = msg?.id || "";
+    const tr = (step) => {
+      try { window.pywebview?.api?.gwb_trace?.(id, `tab: ${step} (hidden=${document.hidden})`); } catch (_) {}
+    };
+    const send = (res) => {
+      try { window.pywebview?.api?.gwb_finish?.(id, JSON.stringify(res)); } catch (_) {}
+    };
+    if (msg?.type === "GWB_PING") return pingInfo();
+    (async () => {
+      if (msg?.type === "GWB_QUOTA") return await readQuota();
+      if (msg?.type === "GWB_MODES") return await probeModes();
+      if (msg?.type === "GWB_ACCOUNTS") return await listAccounts();
+      if (msg?.type === "GWB_CHATS") return await listChats(msg.limit || 200);
+      if (msg?.type === "GWB_DELCHATS") return await deleteChats(msg.cids || []);
+      if (msg?.type === "GWB_RUN") return await handleRun(msg, tr);
+      return { ok: false, error: "unknown msg type" };
+    })().then(send).catch((e) => send({ ok: false, error: String(e?.message || e) }));
+    return true;
+  };
+
+  if (HAS_EXT) {
+    chrome.runtime.onMessage.addListener((msg, _s, reply) => {
+      if (msg?.type === "GWB_QUOTA") {
+        readQuota().then(reply).catch((e) => reply({ ok: false, error: String(e?.message || e) }));
+        return true;
+      }
+      if (msg?.type === "GWB_CHATS") { listChats(msg.limit || 200).then(sendResponse); return true; }
+      if (msg?.type === "GWB_DELCHATS") { deleteChats(msg.cids || []).then(sendResponse); return true; }
+      if (msg?.type === "GWB_MODES") {
+        probeModes().then(reply).catch((e) => reply({ ok: false, error: String(e?.message || e) }));
+        return true;
+      }
+      if (msg?.type === "GWB_ACCOUNTS") {
+        listAccounts().then(reply).catch(() => reply([]));
+        return true;
+      }
+      if (msg?.type === "GWB_PING") {
+        reply(pingInfo());
+        return false;
+      }
+      if (msg?.type === "GWB_RUN") {
+        const tr = (step) => { try { chrome.runtime.sendMessage({ type: "GWB_TRACE", id: msg.id, step: `tab: ${step} (hidden=${document.hidden})` }); } catch (_) {} };
+        handleRun(msg, tr).then(reply).catch((e) => reply({ ok: false, error: String(e?.message || e) }));
+        return true;
+      }
+      return false;
+    });
+
+    // wake the service worker so polling starts as soon as a Gemini tab is open
+    try { chrome.runtime.sendMessage({ type: "GWB_HELLO" }); } catch (_) {}
+    setInterval(() => { try { chrome.runtime.sendMessage({ type: "GWB_HELLO" }); } catch (_) {} }, 25000);
+  }
+})();

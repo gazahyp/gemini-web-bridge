@@ -1,0 +1,1926 @@
+/* global icon */
+const IS_EXT = typeof chrome !== "undefined" && !!chrome.runtime?.sendMessage;
+const BRIDGE = location.protocol.startsWith("http") ? "" : "http://127.0.0.1:38480";
+if (!IS_EXT) document.body.classList.add("app-mode");
+const $ = (s) => document.querySelector(s);
+let state = undefined;
+let onlineSince = 0;
+let testing = {};
+let testResults = {};
+let testTimers = {};
+const TEST_TTL_MS = 10000;
+let menuSlot = null; // slot whose account menu is open
+let connMenuOpen = false;
+let splashStart = Date.now();
+let splashDone = false;
+let splashTimer = null;
+let closingAnim = false;
+let openAnimTimer = null;
+let acctHoldUntil = 0;
+let lastBootAcctsKey = "";
+
+// Keep looping CSS spinners/pulses phase-locked to document timeline so DOM updates never stutter
+function syncSpinners(root = document) {
+  if (!root?.querySelectorAll) return;
+  for (const el of root.querySelectorAll(".spin, .boot-step.active .boot-dot, .b-loading, .st-busy .avatar i, .skel-av, .skel-line, .proc-bar span")) {
+    for (const a of el.getAnimations?.() || []) {
+      try { a.startTime = 0; } catch (_) {}
+    }
+  }
+}
+
+function revealCards() {
+  const cards = [...document.querySelectorAll("section.card")];
+  cards.forEach((c, idx) => {
+    c.classList.remove("card-reveal");
+    c.style.animationDelay = `${Math.min(idx, 6) * 60}ms`;
+    void c.offsetWidth;
+    c.classList.add("card-reveal");
+  });
+  setTimeout(() => cards.forEach((c) => {
+    c.classList.remove("card-reveal");
+    c.style.animationDelay = "";
+  }), 880);
+}
+
+function syncModeThumb(instant = false) {
+  const seg = $("#mode");
+  if (!seg) return;
+  let thumb = seg.querySelector(".seg-thumb");
+  if (!thumb) {
+    thumb = document.createElement("span");
+    thumb.className = "seg-thumb";
+    seg.prepend(thumb);
+    seg.classList.add("has-thumb");
+  }
+  const active = seg.querySelector("button.active");
+  if (!active || !active.offsetWidth) {
+    thumb.style.opacity = "0";
+    return;
+  }
+  if (instant) thumb.classList.add("no-anim");
+  thumb.style.width = `${active.offsetWidth}px`;
+  thumb.style.transform = `translateX(${active.offsetLeft}px)`;
+  thumb.style.opacity = "1";
+  if (instant) {
+    void thumb.offsetWidth;
+    requestAnimationFrame(() => thumb.classList.remove("no-anim"));
+  }
+}
+
+function syncAcctLockRing(instant = false) {
+  const wrap = $("#accounts");
+  if (!wrap) return;
+  let ring = wrap.querySelector(".acct-lock-ring");
+  if (!ring) {
+    ring = document.createElement("span");
+    ring.className = "acct-lock-ring";
+    ring.setAttribute("aria-hidden", "true");
+    wrap.prepend(ring);
+  }
+  const lockedCard = wrap.querySelector("section.card.locked");
+  if (!lockedCard || !lockedCard.offsetHeight) {
+    const curY = Number(ring.dataset.y || 0);
+    ring.classList.remove("show");
+    ring.style.transform = `translateY(${curY}px) scale(.985)`;
+    return;
+  }
+  const top = lockedCard.offsetTop;
+  const h = lockedCard.offsetHeight;
+  const wasShown = ring.classList.contains("show");
+  ring.dataset.y = String(top);
+  if (instant || !wasShown) {
+    ring.classList.add("no-anim");
+    ring.style.height = `${h}px`;
+    ring.style.transform = `translateY(${top}px) scale(${wasShown ? 1 : 0.985})`;
+    void ring.offsetWidth;
+    if (instant) {
+      ring.classList.add("show");
+      ring.style.transform = `translateY(${top}px) scale(1)`;
+      requestAnimationFrame(() => ring.classList.remove("no-anim"));
+    } else {
+      requestAnimationFrame(() => {
+        ring.classList.remove("no-anim");
+        ring.classList.add("show");
+        ring.style.transform = `translateY(${top}px) scale(1)`;
+      });
+    }
+    return;
+  }
+  ring.style.height = `${h}px`;
+  ring.style.transform = `translateY(${top}px) scale(1)`;
+  ring.classList.add("show");
+}
+
+function sendExt(msg) {
+  if (IS_EXT) {
+    try { return Promise.resolve(chrome.runtime.sendMessage(msg)).catch(() => {}); } catch (_) { return Promise.resolve(); }
+  }
+  return api("/ext/action", { action: "ext_cmd", cmd: msg.type, ...msg }).catch(() => {});
+}
+
+// ---------- helpers
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtK = (n) => (n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k" : String(n));
+const fmtDur = (s) => (s >= 3600 ? Math.round(s / 3600) + "j" : s >= 60 ? Math.round(s / 60) + "m" : s + "d");
+const hhmm = (ts) => new Date(ts * 1000).toTimeString().slice(0, 5);
+const STATE_TXT = { ready: "siap", busy: "sibuk", limit: "limit", offline: "offline", disabled: "nonaktif" };
+
+function shortName(email, name) {
+  if (name) return name.split(/\s+/)[0].slice(0, 12);
+  if (!email) return "Akun";
+  return email.split("@")[0].slice(0, 12);
+}
+function acctByIndex(i) {
+  return state?.accounts.find((a) => a.index === i) || (state?.google_accounts || []).find((g) => g.index === i);
+}
+function labelOf(i) {
+  const a = acctByIndex(i);
+  return a ? shortName(a.email, a.name) : "akun";
+}
+
+// quota -> {num, pct, cls, tip}
+function quotaView(q) {
+  if (!q || !q.items || !q.items.length) return { num: "–", pct: 0, cls: "q-none", tip: q?.error ? `Kuota tidak terbaca: ${q.error}` : "Kuota belum terbaca" };
+  const by = {};
+  for (const it of q.items) if (!by[it.kind]) by[it.kind] = it;
+  const main = by.pro || by.thinking || by.flash || q.items[0];
+  const pctLeft = (it) => {
+    if (!it) return null;
+    if (it.total === 0 && it.remaining === 0) return 100;
+    if (typeof it.total === "number" && it.total > 0 && typeof it.remaining === "number") return Math.round((it.remaining / it.total) * 100);
+    if (typeof it.usage === "number") return Math.max(0, Math.round(100 - it.usage));
+    return null;
+  };
+  const p = pctLeft(main) ?? 0;
+  // always show percent left (0-100); raw credits only in the tooltip
+  const num = main.total === 0 && main.remaining === 0 ? "∞" : String(Math.min(100, Math.max(0, p)));
+  const line = (k, it) => {
+    if (!it) return null;
+    const unl = it.total === 0 && it.remaining === 0;
+    const val = unl ? "tanpa batas" : (typeof it.remaining === "number" && it.total > 0
+      ? `${pctLeft(it)}% sisa (${it.remaining}/${it.total} kredit)` : `${pctLeft(it)}% sisa`);
+    const rs = it.reset ? ` · reset ${new Date(it.reset * 1000).toLocaleString("id-ID", { weekday: "short", hour: "2-digit", minute: "2-digit" })}` : "";
+    return `${k}: ${val}${rs}`;
+  };
+  const tip = ["Kuota Gemini", line("Pro", by.pro), line("Thinking", by.thinking), line("Flash", by.flash)].filter(Boolean).join("\n");
+  return { num, pct: p, cls: p > 50 ? "q-good" : p > 20 ? "q-mid" : "q-low", tip };
+}
+function ring(q) {
+  const v = quotaView(q);
+  const r = 9, c = 2 * Math.PI * r;
+  const off = c * (1 - Math.min(100, Math.max(0, v.pct)) / 100);
+  return `<span class="qring ${v.cls}" data-tip="${esc(v.tip)}">
+    <svg viewBox="0 0 24 24"><circle class="qbg" cx="12" cy="12" r="${r}"/><circle class="qfg" cx="12" cy="12" r="${r}" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}"/></svg>
+    <b>${esc(v.num)}</b></span>`;
+}
+
+function toast(msg) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.remove("show"), 2600);
+}
+
+async function api(path, body) {
+  const opt = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
+  const r = await fetch(BRIDGE + path, opt);
+  return r.json();
+}
+
+// ---------- account switch menu
+function closeMenu() {
+  document.querySelectorAll(".acct-menu").forEach((m) => m.remove());
+  document.querySelectorAll(".card.menu-open").forEach((c) => c.classList.remove("menu-open"));
+  menuSlot = null;
+  render();
+}
+
+function openMenu(slot, anchor) {
+  document.querySelectorAll(".acct-menu").forEach((m) => m.remove());
+  document.querySelectorAll(".card.menu-open").forEach((c) => c.classList.remove("menu-open"));
+  menuSlot = slot;
+  const cur = state.accounts[slot];
+  const used = new Map(state.accounts.map((a) => [a.index, a]));
+  const list = state.google_accounts || [];
+  const m = document.createElement("div");
+  m.className = "acct-menu";
+  m.innerHTML = `<div class="menu-title">Ganti akun ${esc(shortName(cur.email, cur.name))} ke…</div>` +
+    (list.length ? "" : `<div class="menu-empty">${icon("loader", "spin")} Membaca akun Google di Brave…</div>`) +
+    list.map((g) => {
+      const isCur = g.index === cur.index;
+      const other = used.has(g.index) && !isCur ? used.get(g.index) : null;
+      const sub = isCur ? "sedang dipakai" : other ? `tukar posisi dengan ${shortName(other.email, other.name)}` : "belum dipakai";
+      return `<button class="menu-item ${isCur ? "cur" : ""}" data-pick="${g.index}" ${isCur ? "disabled" : ""}>
+        <span class="mi-av">${esc((g.email || "?")[0].toUpperCase())}</span>
+        <span class="mi-txt"><b>${esc(g.email)}</b><small>${esc(sub)}</small></span>
+        ${isCur ? icon("check", "mi-check") : ""}
+      </button>`;
+    }).join("") +
+    `<button class="menu-item add" data-add="1"><span class="mi-av">${icon("plus")}</span><span class="mi-txt"><b>Tambah akun Google</b><small>login akun baru di Brave</small></span></button>`;
+  const card = anchor.closest(".card");
+  card.classList.add("menu-open");
+  card.appendChild(m);
+  if (!openMenu._refreshing) {
+    openMenu._refreshing = true;
+    const before = JSON.stringify(list);
+    sendExt({ type: "GWB_REGISTER", fresh: true });
+    (async () => {
+      for (let k = 0; k < 15 && menuSlot === slot; k++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        try { state = await api("/status"); } catch (_) { break; }
+        if (JSON.stringify(state.google_accounts || []) !== before) {
+          const btn = document.querySelector(`[data-act=menu][data-slot="${slot}"]`);
+          if (menuSlot === slot && btn) openMenu(slot, btn);
+          break;
+        }
+      }
+      openMenu._refreshing = false;
+    })();
+  }
+}
+
+async function pickAccount(slot, idx) {
+  const slots = state.accounts.map((a) => a.index);
+  const from = slots[slot];
+  const otherSlot = slots.indexOf(idx);
+  if (otherSlot >= 0) slots[otherSlot] = from; // swap places if already used
+  slots[slot] = idx;
+  const g = (state.google_accounts || []).find((x) => x.index === idx);
+  await setSettings({ slots }, `Diganti ke ${g?.email || "akun lain"}`);
+  if (otherSlot < 0) sendExt({ type: "GWB_SWAP", from, to: idx });
+  else sendExt({ type: "GWB_OPEN", account: idx, focus: false });
+  menuSlot = null;
+  refresh();
+}
+
+// ---------- render
+function skeletonAccounts(label = "Memuat akun Gemini…") {
+  return `<section class="card loading-card">${icon("loader", "spin")}<span>${esc(label)}</span></section>` +
+    [0, 1].map(() => `<section class="card skel-card"><div class="skel-row"><div class="skel-av"></div><div class="skel-lines"><div class="skel-line"></div><div class="skel-line sm"></div></div></div></section>`).join("");
+}
+
+const BOOT_CHECK_SVG = `<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.3 4.8 8.6 9.5 3.6"/></svg>`;
+const BOOT_WARN_SVG = `<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 3.2v3.3M6 8.8h.01"/></svg>`;
+const BOOT_ERR_SVG = `<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3.5 3.5l5 5M8.5 3.5l-5 5"/></svg>`;
+
+function renderBootSplash(s) {
+  const splash = $("#bootSplash");
+  if (!splash || splashDone) return;
+  const sub = $("#bootSub");
+  const stepsEl = $("#bootSteps");
+  const acctsEl = $("#bootAccts");
+
+  const hasAnyEmail = !!(s && s.accounts.some((a) => !!a.email));
+  const needsCaptcha = !!(s && s.needs_captcha);
+  const needsLogin = !!(s && s.needs_login && !needsCaptcha);
+  const warmingUp = !!(s && !needsLogin && !needsCaptcha && !s.browser_sleeping && (!s.extension_online || (onlineSince && Date.now() - onlineSince < 7000)));
+  const emails = s ? s.accounts.filter((a) => !!a.email) : [];
+  const isWv = s?.engine === "webview2";
+
+  const steps = [
+    s === undefined
+      ? { label: "Server bridge", cls: "active", tag: "menghubungkan…" }
+      : s === null
+        ? { label: "Server bridge", cls: "err", tag: "mati" }
+        : { label: "Server bridge", cls: "done", tag: "aktif" },
+    !s
+      ? { label: isWv ? "Engine WebView2" : "Browser tersembunyi", cls: "pending", tag: "menunggu" }
+      : s.browser_sleeping
+        ? { label: isWv ? "Engine WebView2" : "Browser tersembunyi", cls: "warn", tag: "mode tidur" }
+        : s.extension_online
+          ? { label: isWv ? "Engine WebView2" : "Browser tersembunyi", cls: "done", tag: "siap" }
+          : { label: isWv ? "Engine WebView2" : "Browser tersembunyi", cls: "active", tag: "menyalakan…" },
+    !s
+      ? { label: isWv ? "Worker terhubung" : "Ekstensi terhubung", cls: "pending", tag: "menunggu" }
+      : s.browser_sleeping
+        ? { label: isWv ? "Worker terhubung" : "Ekstensi terhubung", cls: "warn", tag: "tidur" }
+        : s.extension_online
+          ? { label: isWv ? "Worker terhubung" : "Ekstensi terhubung", cls: "done", tag: "terhubung" }
+          : { label: isWv ? "Worker terhubung" : "Ekstensi terhubung", cls: "active", tag: "menunggu…" },
+    !s || s.browser_sleeping
+      ? { label: "Akun Gemini", cls: s?.browser_sleeping ? "warn" : "pending", tag: s?.browser_sleeping ? "tidur" : "menunggu" }
+      : needsCaptcha
+        ? { label: "Akun Gemini", cls: "warn", tag: "perlu verifikasi" }
+        : hasAnyEmail
+          ? { label: "Akun Gemini", cls: "done", tag: `${emails.length} siap` }
+          : (!warmingUp || needsLogin)
+            ? { label: "Akun Gemini", cls: "warn", tag: "perlu login" }
+            : { label: "Akun Gemini", cls: "active", tag: "mendeteksi…" },
+  ];
+
+  if (sub) {
+    sub.textContent = s === undefined
+      ? "Menghubungkan sistem…"
+      : s === null
+        ? "Server bridge belum berjalan"
+        : s.browser_sleeping
+          ? "Browser dalam mode tidur hemat RAM"
+          : hasAnyEmail
+            ? "Semua siap! Membuka kontrol…"
+            : s.extension_online
+              ? (warmingUp ? "Menghubungkan akun Gemini…" : "Menunggu login akun Google…")
+              : "Menyalakan browser & ekstensi…";
+  }
+
+  if (stepsEl) {
+    if (stepsEl.children.length !== steps.length) {
+      stepsEl.innerHTML = steps.map(() =>
+        `<div class="boot-step"><span class="boot-dot"></span><span class="boot-step-label"></span><span class="boot-step-tag"></span></div>`
+      ).join("");
+    }
+    steps.forEach((st, idx) => {
+      const row = stepsEl.children[idx];
+      if (!row) return;
+      row.className = `boot-step ${st.cls}`;
+      const glyph = st.cls === "done" ? BOOT_CHECK_SVG : st.cls === "warn" ? BOOT_WARN_SVG : st.cls === "err" ? BOOT_ERR_SVG : "";
+      const dot = row.children[0];
+      if (dot && dot.dataset.cls !== st.cls) {
+        dot.dataset.cls = st.cls;
+        dot.innerHTML = glyph;
+      }
+      if (row.children[1] && row.children[1].textContent !== st.label) row.children[1].textContent = st.label;
+      if (row.children[2] && row.children[2].textContent !== st.tag) row.children[2].textContent = st.tag;
+    });
+  }
+
+  if (acctsEl) {
+    const key = emails.map((a) => `${a.index}:${a.email}:${a.state}:${a.enabled}`).join("|");
+    if (key !== lastBootAcctsKey) {
+      lastBootAcctsKey = key;
+      acctsEl.innerHTML = emails.map((a, idx) => {
+        const cls = a.state === "busy" ? "busy" : (a.state === "offline" || !a.enabled) ? "off" : "";
+        return `<span class="boot-acct ${cls}" style="animation-delay:${idx * 100}ms"><i></i>${esc(shortName(a.email, a.name))}</span>`;
+      }).join("");
+    }
+  }
+  syncSpinners(splash);
+
+  const elapsed = Date.now() - splashStart;
+  const readyToHide =
+    elapsed >= 9000 ||
+    (elapsed >= 2500 && (s === null || s?.browser_sleeping || hasAnyEmail || (s && !warmingUp)));
+
+  clearTimeout(splashTimer);
+  if (readyToHide) {
+    splashDone = true;
+    splash.classList.add("out");
+    revealCards();
+    requestAnimationFrame(() => { syncModeThumb(true); syncAcctLockRing(true); });
+    setTimeout(() => syncAcctLockRing(true), 560);
+  } else {
+    const wait = Math.max(220, 2550 - elapsed);
+    splashTimer = setTimeout(() => renderBootSplash(state), wait);
+  }
+}
+
+function playBootSplash(force = false) {
+  const splash = $("#bootSplash");
+  if (!splash) return;
+  if (!force && splashDone) return;
+  if (force) lastBootAcctsKey = "";
+  splashDone = false;
+  splashStart = Date.now();
+  splash.classList.remove("out", "play");
+  void splash.offsetWidth;
+  splash.classList.add("play");
+  renderBootSplash(state);
+}
+
+window.__gwbPlayOpen = (withSplash = false) => {
+  closingAnim = false;
+  document.body.classList.remove("app-closing", "app-opening");
+  void document.body.offsetWidth;
+  document.body.classList.add("app-opening");
+  clearTimeout(openAnimTimer);
+  openAnimTimer = setTimeout(() => document.body.classList.remove("app-opening"), 280);
+  if (withSplash || !splashDone) playBootSplash(withSplash);
+};
+
+function closeWithAnim(notifyNative = true) {
+  if (closingAnim) return;
+  closingAnim = true;
+  closeSelects();
+  closeConnMenu();
+  if (menuSlot !== null) closeMenu();
+  document.body.classList.remove("app-opening");
+  document.body.classList.add("app-closing");
+  if (notifyNative) {
+    if (window.pywebview?.api?.hide) window.pywebview.api.hide();
+    else if (IS_EXT) setTimeout(() => window.close(), 160);
+  }
+}
+
+window.__gwbStartClose = () => closeWithAnim(false);
+window.__gwbResetClose = () => {
+  closingAnim = false;
+  document.body.classList.remove("app-closing", "app-opening");
+};
+
+function fmtWhen(ts) {
+  if (!ts) return "-";
+  const d = new Date(ts * 1000), now = new Date();
+  const hm = d.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === now.toDateString()) return "hari ini " + hm;
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return "kemarin " + hm;
+  return d.toLocaleDateString("id-ID", { day: "numeric", month: "short" }) + " " + hm;
+}
+function fmtSpan(sec) {
+  sec = Math.round(sec || 0);
+  if (sec < 90) return sec + " dtk";
+  if (sec < 5400) return Math.round(sec / 60) + " mnt";
+  return (sec / 3600).toFixed(1).replace(".", ",") + " jam";
+}
+
+let crashKey = "";
+function renderCrash(cg) {
+  const sub = $("#crashSub"), ban = $("#crashBanner");
+  if (!cg) { sub.textContent = "tidak aktif (backend lama)"; ban.hidden = true; return; }
+  const parts = [`${cg.total}x mati mendadak`];
+  if (cg.total) parts.push(`laptop ${cg.power} · crash ${cg.crash}`);
+  if (cg.restarts) parts.push(`restart otomatis ${cg.restarts}`);
+  if (cg.update_restarts) parts.push(`restart update ${cg.update_restarts}`);
+  sub.textContent = parts.join(" · ");
+  const last = cg.last;
+  sub.parentElement.dataset.tip = last
+    ? `Terakhir: ${last.reason_text}, ${fmtWhen(last.last_alive)} (jalan ${fmtSpan(last.uptime_s)}). Tiap 15 dtk status disimpan; kalau sesi berikutnya menemukan status masih "jalan", itu dihitung mati mendadak. Shutdown Windows normal & tombol Keluar tidak dihitung.`
+    : "Belum pernah mati mendadak. Shutdown Windows normal & tombol Keluar tidak dihitung.";
+  const show = !!(cg.unseen && last);
+  ban.hidden = !show;
+  if (!show) return;
+  const key = String(last.ts);
+  if (key === crashKey) return;
+  crashKey = key;
+  const isPower = last.reason === "power";
+  $("#crashIc").innerHTML = icon(isPower ? "power" : "bug");
+  ban.classList.toggle("is-crash", !isPower);
+  $("#crashTitle").textContent = isPower ? "Laptop sempat mati mendadak" : "Aplikasi sempat crash";
+  const fixed = (last.repaired || []).length;
+  $("#crashText").textContent =
+    `Terakhir hidup ${fmtWhen(last.last_alive)} (jalan ${fmtSpan(last.uptime_s)}). ` +
+    `Bridge sudah dipulihkan otomatis` + (fixed ? `, ${fixed} file data diperbaiki.` : ", data aman.") +
+    ` Total ${cg.total}x.`;
+}
+
+let updateDismissedKey = "";
+let updatingNow = false;
+function renderUpdate(upd) {
+  const ban = $("#updateBanner"), rowTxt = $("#updateRowTxt");
+  const applyRowBtn = $("#applyUpdateBtn"), checkBtn = $("#checkUpdateBtn");
+  if (!upd) {
+    if (ban) ban.hidden = true;
+    if (rowTxt) rowTxt.textContent = "tidak aktif";
+    return;
+  }
+  const curSha = upd.current_sha ? upd.current_sha.slice(0, 7) : "lokal";
+  const curVer = upd.current_version ? `v${upd.current_version}` : "";
+  const remSha = upd.remote_sha ? upd.remote_sha.slice(0, 7) : "";
+  const key = upd.remote_sha || upd.remote_version || "";
+
+  if (rowTxt) {
+    if (upd.applying || updatingNow) {
+      rowTxt.textContent = upd.stage || "Memasang update & merestart…";
+    } else if (upd.checking) {
+      rowTxt.textContent = "Memeriksa pembaruan…";
+    } else if (upd.available) {
+      const msg = (upd.commit_message || "").split("\n")[0].slice(0, 48);
+      rowTxt.textContent = `Baru ${remSha}${msg ? " · " + msg : ""}`;
+    } else if (upd.error) {
+      rowTxt.textContent = `${curVer} (${curSha}) · gagal cek`;
+    } else if (upd.last_check) {
+      rowTxt.textContent = `${curVer} (${curSha}) · terbaru`;
+    } else {
+      rowTxt.textContent = `${curVer} (${curSha}) · belum dicek`;
+    }
+  }
+  if (applyRowBtn) applyRowBtn.hidden = !(upd.available && !updatingNow && !upd.applying);
+  if (checkBtn) checkBtn.disabled = !!(upd.checking || upd.applying || updatingNow);
+
+  const showBan = !!(upd.available && !updatingNow && !upd.applying && updateDismissedKey !== key);
+  if (ban) {
+    ban.hidden = !showBan;
+    if (showBan) {
+      const icEl = $("#updateIc");
+      if (icEl && !icEl.innerHTML) icEl.innerHTML = icon("download");
+      const titleEl = $("#updateTitle");
+      if (titleEl) titleEl.textContent = `Update tersedia (${remSha || upd.remote_version || "baru"})`;
+      const textEl = $("#updateText");
+      const note = (upd.commit_message || "").split("\n")[0];
+      if (textEl) textEl.textContent = note || `Pembaruan dari ${upd.repo || "GitHub"} siap dipasang.`;
+    }
+  }
+}
+
+async function doApplyUpdate() {
+  if (updatingNow) return;
+  updatingNow = true;
+  const applyBanBtn = $("#updateApplyBtn");
+  const applyRowBtn = $("#applyUpdateBtn");
+  if (applyBanBtn) { applyBanBtn.disabled = true; applyBanBtn.innerHTML = icon("loader", "spin") + "Memasang…"; }
+  if (applyRowBtn) applyRowBtn.disabled = true;
+  toast("Mengunduh update dari GitHub…");
+  try {
+    const r = await api("/ext/action", { action: "apply_update" });
+    if (r && r.ok === false) {
+      toast("Gagal update: " + (r.error || "error"));
+      updatingNow = false;
+      if (applyBanBtn) { applyBanBtn.disabled = false; applyBanBtn.innerHTML = icon("download") + "Update"; }
+      if (applyRowBtn) applyRowBtn.disabled = false;
+      return refresh();
+    }
+    toast("Memasang update & merestart app…");
+    const rowTxt = $("#updateRowTxt");
+    if (rowTxt) rowTxt.textContent = "Merestart aplikasi…";
+    let tries = 0;
+    const poll = setInterval(async () => {
+      tries++;
+      try {
+        const res = await fetch(`${BASE}/status`, { cache: "no-store" });
+        if (res.ok) {
+          clearInterval(poll);
+          location.reload();
+        }
+      } catch (_) {}
+      if (tries > 55) clearInterval(poll);
+    }, 1000);
+  } catch (_) {
+    toast("Menunggu aplikasi restart…");
+  }
+}
+
+function setConnPill(text, cls = "", tip = "Klik untuk ganti status atau engine") {
+  const conn = $("#conn");
+  const lbl = $("#connLbl");
+  if (!conn) return;
+  if (lbl) lbl.textContent = text;
+  else conn.textContent = text;
+  conn.className = "pill pill-btn" + (cls ? " " + cls : "");
+  conn.dataset.tip = tip;
+}
+
+function renderConnMenu() {
+  const m = $("#connMenu");
+  if (!m || !connMenuOpen) return;
+  const s = state;
+  if (!s) {
+    m.innerHTML = `<div class="conn-sec">Bridge offline</div><div class="menu-empty">Server belum aktif.</div>`;
+    return;
+  }
+  const paused = !!s.settings?.paused;
+  const sleeping = !!s.browser_sleeping;
+  const eng = s.engine_mode || s.engine || "webview2";
+  const wvAvail = s.webview2_available !== false;
+  const opt = (act, ic, title, sub, active, disabled = false) => `
+    <button type="button" class="conn-opt${active ? " active" : ""}" data-cm="${act}" role="menuitemradio" aria-checked="${active}"${disabled ? " disabled" : ""}>
+      <span class="conn-ic">${icon(ic)}</span>
+      <span class="conn-txt"><b>${esc(title)}</b><small>${esc(sub)}</small></span>
+      <span class="conn-chk">${active ? icon("check") : ""}</span>
+    </button>`;
+  m.innerHTML = `
+    <div class="conn-sec">Status Bridge</div>
+    ${opt("status:active", "power", "Aktif (Terhubung)", "Bangunkan & terima job Hermes", !paused && !sleeping)}
+    ${opt("status:sleep", "moon", "Mode Tidur (0 MB)", "Parkir worker saat tidak dipakai", !paused && sleeping)}
+    ${opt("status:pause", "pause", "Jeda (Pause)", "Tolak request baru sementara", paused)}
+    <div class="conn-sep"></div>
+    <div class="conn-sec">Engine Browser</div>
+    ${opt("engine:webview2", "sparkles", "WebView2 (Terintegrasi)", wvAvail ? "Lebih ringan RAM · tanpa Brave" : "Hanya di aplikasi desktop", eng !== "brave", !wvAvail)}
+    ${opt("engine:brave", "globe", "Brave (Headless)", "Pakai profil Brave terpisah", eng === "brave")}`;
+}
+
+function openConnMenu() {
+  const conn = $("#conn");
+  const m = $("#connMenu");
+  if (!conn || !m) return;
+  closeSelects();
+  if (menuSlot !== null) closeMenu();
+  connMenuOpen = true;
+  conn.setAttribute("aria-expanded", "true");
+  renderConnMenu();
+  const r = conn.getBoundingClientRect();
+  m.style.top = `${Math.round(r.bottom + 6)}px`;
+  m.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
+  m.hidden = false;
+  requestAnimationFrame(() => m.classList.add("open"));
+}
+
+function closeConnMenu() {
+  if (!connMenuOpen) return;
+  connMenuOpen = false;
+  const conn = $("#conn");
+  const m = $("#connMenu");
+  conn?.setAttribute("aria-expanded", "false");
+  if (!m) return;
+  m.classList.remove("open");
+  setTimeout(() => { if (!connMenuOpen) m.hidden = true; }, 170);
+}
+
+function render() {
+  const s = state;
+  if (s === undefined) {
+    setConnPill("memuat…", "", "Menghubungkan ke bridge…");
+    $("#loginBanner").hidden = true;
+    $("#accounts").innerHTML = skeletonAccounts("Menghubungkan ke bridge…");
+    renderBootSplash(s);
+    if (connMenuOpen) renderConnMenu();
+    return;
+  }
+  if (!s) {
+    onlineSince = 0;
+    setConnPill("server mati", "off", "Server bridge tidak aktif");
+    $("#loginBanner").hidden = true;
+    $("#accounts").innerHTML = `<div class="card offline-box">Server bridge tidak jalan.<br/>Jalankan <code>Start-Gemini-Web-Bridge.vbs</code></div>`;
+    renderBootSplash(s);
+    if (connMenuOpen) renderConnMenu();
+    return;
+  }
+  if (s.extension_online && !s.browser_sleeping) {
+    if (!onlineSince) onlineSince = Date.now();
+  } else {
+    onlineSince = 0;
+  }
+  renderBootSplash(s);
+  const engName = (s.engine_mode || s.engine) === "brave" ? "Brave" : "WebView2";
+  const subEl = $("#sub");
+  if (subEl) subEl.textContent = `Hermes ↔ Gemini · ${engName}`;
+  if (s.settings.paused) {
+    setConnPill("dijeda", "warn", `Dijeda · Engine: ${engName} · klik untuk ganti mode`);
+  } else if (s.browser_sleeping) {
+    setConnPill("mode tidur", "sleep", `Mode tidur (0 MB) · Engine: ${engName} · klik untuk ganti`);
+  } else if (s.extension_online) {
+    setConnPill("terhubung", "on", `Terhubung · Engine: ${engName} · klik untuk ganti mode`);
+  } else {
+    setConnPill("menunggu…", "off", `Menunggu ${engName}… · klik untuk ganti mode`);
+  }
+  if (connMenuOpen) renderConnMenu();
+
+  $("#active").checked = !s.settings.paused;
+  const ph = $("#pauseHint");
+  const actJob = s.active_jobs?.[0];
+  ph.classList.toggle("busy-hint", !s.settings.paused && !!actJob);
+  ph.textContent = s.settings.paused
+    ? "Di-pause — Hermes akan dapat error"
+    : actJob
+      ? `Memproses (${labelOf(actJob.account)}): ${actJob.stage || "bekerja…"} · ${actJob.elapsed_s ?? 0}d`
+      : s.browser_sleeping
+        ? `Tidur hemat RAM (0 MB) · ${s.conversations} sesi`
+        : `Aktif · ${s.conversations} sesi · antrian ${s.queue}`;
+
+  const h = s.hermes;
+  const hh = $("#hermesHint");
+  if (h?.detected) {
+    hh.className = "hint hermes-hint ok";
+    hh.innerHTML = `<i></i><span>Hermes · ${h.providers.length} provider · ${h.models.length} model</span>`;
+    hh.dataset.tip = (h.configs || []).join("\n");
+  } else {
+    hh.className = "hint hermes-hint";
+    hh.innerHTML = `<i></i><span>Hermes belum terdeteksi</span>`;
+    hh.dataset.tip = "Folder konfigurasi Hermes belum ditemukan";
+  }
+
+  const hasAnyEmail = s.accounts.some((a) => !!a.email);
+  const needsCaptcha = !!s.needs_captcha;
+  const needsLogin = !!s.needs_login && !needsCaptcha;
+  const warmingUp = !needsLogin && !needsCaptcha && !s.browser_sleeping && (!s.extension_online || (onlineSince && Date.now() - onlineSince < 7000));
+  const lb = $("#loginBanner");
+  const showBanner = needsCaptcha || (s.extension_online && !hasAnyEmail && (!warmingUp || needsLogin));
+  lb.hidden = !showBanner;
+  if (showBanner) {
+    const lbl = lb.querySelector(".label");
+    const hint = lb.querySelector(".hint");
+    const btn = $("#loginBtn");
+    if (needsCaptcha) {
+      if (lbl) lbl.textContent = "Verifikasi Google diperlukan";
+      if (hint) hint.textContent = "Google menampilkan verifikasi (sorry/index). Buka jendela Gemini dan selesaikan.";
+      if (btn) btn.innerHTML = icon("eye") + "Verifikasi";
+    } else {
+      if (lbl) lbl.textContent = "Login Google diperlukan";
+      if (hint) hint.textContent = "Belum ada akun Google yang login di aplikasi.";
+      if (btn) btn.innerHTML = icon("user") + "Login Akun";
+    }
+  }
+  renderCrash(s.crashguard);
+  renderUpdate(s.update);
+  const au = $("#autoUpdate");
+  if (au) au.checked = s.settings.auto_update !== false;
+  $("#hiddenBrowser").checked = s.settings.hidden_browser !== false;
+  $("#lowRam").checked = s.settings.low_ram !== false;
+  $("#localTools").checked = s.settings.local_tools !== false;
+  const la = $("#lanAccess");
+  if (la) la.checked = !!s.settings.lan_access;
+  $("#autoRecover").checked = s.settings.auto_recover !== false;
+  $("#obsidianSkills").checked = s.settings.obsidian_skills !== false;
+  const cn = s.connectivity;
+  const staleBanner = $("#connStale");
+  if (staleBanner) staleBanner.hidden = !!cn;
+  if (cn) {
+    const net = cn.network || {};
+    const inet = net.internet || {};
+    const gem = net.gemini || {};
+    const tl = cn.tools || {};
+    const toolsOpen = !($("#toolsDrawer")?.hidden);
+    const chips = [
+      {
+        id: "net",
+        name: "Net",
+        cls: inet.ok === true ? "ok" : inet.ok === false ? "err" : "warn",
+        val: inet.ok === true ? `${inet.ms ?? 0} ms` : inet.ok === false ? "putus" : "cek…",
+        tip: (inet.ok === true ? `Internet tersambung (${inet.ms} ms)` : (inet.error || "Mengecek koneksi internet…")) + "\nKlik untuk cek ulang",
+      },
+      {
+        id: "gemini",
+        name: "Gemini",
+        cls: gem.ok === true ? "ok" : gem.ok === false ? "err" : "warn",
+        val: gem.ok === true ? `${gem.ms ?? 0} ms` : gem.ok === false ? "gagal" : "cek…",
+        tip: (gem.ok === true ? `gemini.google.com terjangkau (${gem.ms} ms)` : (gem.error || "Mengecek akses Gemini…")) + "\nKlik untuk cek ulang",
+      },
+      {
+        id: "browser",
+        name: "Browser",
+        cls: s.browser_sleeping ? "warn" : s.extension_online ? "ok" : "err",
+        val: s.browser_sleeping ? "tidur" : (s.engine === "webview2" ? "webview" : s.browser_mode === "visible" ? "terlihat" : s.extension_online ? "siap" : "offline"),
+        tip: `Engine: ${s.engine || "brave"} · Mode: ${s.browser_mode || "stopped"} · Klik untuk hubungkan ulang`,
+      },
+      {
+        id: "tools",
+        name: "Tools",
+        cls: (s.settings.local_tools === false ? "warn" : "ok") + (toolsOpen ? " active" : ""),
+        val: s.settings.local_tools === false ? "mati" : `${tl.tool_count || 13} Tool` + (tl.mcp_count ? ` +${tl.mcp_count}` : ""),
+        tip: "Klik untuk lihat daftar Tool Lokal, Terminal, Obsidian & log eksekusi",
+      },
+    ];
+    const cc = $("#connChips");
+    if (cc) {
+      if (cc.children.length !== chips.length || !cc.querySelector("[data-chip]")) {
+        cc.innerHTML = chips.map((c) => `<button type="button" class="conn-chip ${c.cls}" data-chip="${c.id}" data-tip="${esc(c.tip)}"><span class="conn-top"><i></i>${esc(c.name)}</span><span class="conn-val">${esc(c.val)}</span></button>`).join("");
+      } else {
+        chips.forEach((c, idx) => {
+          const btn = cc.children[idx];
+          if (!btn) return;
+          const nextCls = `conn-chip ${c.cls}`;
+          if (btn.className !== nextCls) btn.className = nextCls;
+          if (btn.dataset.chip !== c.id) btn.dataset.chip = c.id;
+          if (btn.dataset.tip !== c.tip) btn.dataset.tip = c.tip;
+          const valEl = btn.querySelector(".conn-val");
+          if (valEl && valEl.textContent !== String(c.val)) valEl.textContent = String(c.val);
+        });
+      }
+    }
+    const td = $("#toolsDrawer");
+    if (td && !td.hidden) {
+      const mcps = (tl.mcp_servers || []).map((m) => `<span class="mcp">MCP: ${esc(m)}</span>`).join("");
+      const tlogs = Array.isArray(s.tool_logs) ? s.tool_logs.slice(0, 6) : [];
+      const logsHtml = tlogs.length
+        ? `<div class="tools-logs">${tlogs.map((l) => {
+            const st = l.ok ? "ok" : "err";
+            const desc = l.summary || (l.err || "-");
+            const ms = Number.isFinite(l.ms) ? `${Math.round(l.ms)}ms` : "";
+            return `<div class="tools-log-row ${st}" title="${esc(l.err || desc)}"><i></i><span class="tools-log-name">${esc((l.tool || "").replace(/^gwb_/, ""))}</span><span class="tools-log-sum">${esc(desc)}</span><span class="tools-log-ms">${esc(ms)}</span></div>`;
+          }).join("")}</div>`
+        : `<div class="tools-log-empty">Belum ada eksekusi tool lokal di sesi ini</div>`;
+      const tdHtml = `<div><b>Bridge Tool (${s.settings.local_tools === false ? "nonaktif" : `${tl.tool_count || 13} aktif`})</b> · Obsidian: ${tl.obsidian_exists ? "terhubung" : "tidak ada"}</div>` +
+        (tl.cwd ? `<div class="tools-cwd" title="${esc(tl.cwd)}">CWD: <span>${esc(tl.cwd)}</span></div>` : "") +
+        `<div class="tools-tags"><span>Baca/Tulis File</span><span>Edit File</span><span>Kelola Folder</span><span>Terminal PS/CMD</span><span>Cari</span><span>Obsidian</span>${mcps || '<span>0 MCP</span>'}</div>` +
+        logsHtml;
+      if (td.dataset.sig !== tdHtml) {
+        td.dataset.sig = tdHtml;
+        td.innerHTML = tdHtml;
+      }
+    }
+    const locEl = $("#localUrlText");
+    if (locEl && cn.local_url) locEl.textContent = cn.local_url;
+    const lanRow = $("#lanRow");
+    const lanTxt = $("#lanUrlText");
+    const lanToggleBtn = $("#lanToggleBtn");
+    const lanBar = $("#lanBar");
+    const lanEnabled = !!cn.lan_access;
+    if (lanRow && lanTxt) {
+      lanRow.classList.toggle("off", !lanEnabled);
+      lanTxt.textContent = lanEnabled ? (cn.lan_url || "Tidak ada IP Wi-Fi/LAN") : (cn.lan_url ? `${cn.lan_ip} (nonaktif)` : "Mati (PC ini saja)");
+      if (lanToggleBtn) {
+        lanToggleBtn.textContent = lanEnabled ? "Matikan" : "Aktifkan";
+        lanToggleBtn.classList.toggle("on", lanEnabled);
+      }
+      if (lanBar) lanBar.hidden = !lanEnabled;
+      if (!lanEnabled) {
+        const qd = $("#qrDrawer");
+        if (qd) qd.hidden = true;
+        $("#toggleQr")?.classList.remove("on");
+      }
+    }
+    const lanSub = $("#lanSub");
+    if (lanSub) lanSub.textContent = lanEnabled ? (cn.lan_url || "0.0.0.0 aktif") : "Khusus localhost";
+    const toolsSub = $("#toolsSub");
+    if (toolsSub) {
+      const mCnt = tl.mcp_count || 0;
+      toolsSub.textContent = s.settings.local_tools === false
+        ? "Dimatikan"
+        : `Edit File · Kelola Folder · PS/CMD${mCnt ? ` · ${mCnt} MCP` : ""}`;
+      toolsSub.dataset.tip = mCnt ? `MCP terdeteksi: ${(tl.mcp_servers || []).join(", ")}` : `Obsidian vault: ${tl.obsidian_vault || ""}`;
+    }
+  } else {
+    const cc = $("#connChips");
+    if (cc) {
+      cc.innerHTML = `<button type="button" class="conn-chip warn" data-chip="net"><span class="conn-top"><i></i>Net</span><span class="conn-val">restart</span></button>` +
+        `<button type="button" class="conn-chip warn" data-chip="gemini"><span class="conn-top"><i></i>Gemini</span><span class="conn-val">restart</span></button>` +
+        `<button type="button" class="conn-chip ${s.extension_online ? "ok" : "err"}" data-chip="browser"><span class="conn-top"><i></i>Browser</span><span class="conn-val">${s.extension_online ? "siap" : "offline"}</span></button>` +
+        `<button type="button" class="conn-chip warn" data-chip="tools"><span class="conn-top"><i></i>Tools</span><span class="conn-val">restart</span></button>`;
+    }
+  }
+  const sk = s.skills;
+  const skEl = $("#skillsCount");
+  if (skEl) {
+    if (sk?.detected) {
+      const srcs = Object.entries(sk.sources || {}).map(([k, v]) => `${k}: ${v}`).join(" · ");
+      skEl.textContent = `${sk.total.toLocaleString("id-ID")} skill aktif`;
+      skEl.dataset.tip = `${sk.vault}\n${srcs}`;
+    } else {
+      skEl.textContent = "vault belum ditemukan";
+      if (sk?.error) skEl.dataset.tip = sk.error;
+      else delete skEl.dataset.tip;
+    }
+  }
+  $("#idleSleep").value = String(s.settings.idle_sleep_min ?? 5);
+
+  // mode segment: Auto + one button per account (by name, not index)
+  const seg = $("#mode");
+  const segKey = s.accounts.map((a) => `${a.index}:${a.email}`).join(",");
+  const rebuiltSeg = seg.dataset.key !== segKey;
+  if (rebuiltSeg) {
+    seg.dataset.key = segKey;
+    seg.innerHTML = `<span class="seg-thumb"></span><button data-mode="auto">${icon("sparkles")}<span>Auto</span></button>` +
+      s.accounts.map((a) => `<button data-mode="u${a.index}"${a.email ? ` data-tip="${esc(a.email)}"` : ""}><span>${esc(shortName(a.email, a.name))}</span></button>`).join("");
+    seg.classList.add("has-thumb");
+    seg.style.gridTemplateColumns = `1.1fr ${"1fr ".repeat(s.accounts.length)}`;
+  }
+  document.querySelectorAll("#mode button").forEach((b) => b.classList.toggle("active", b.dataset.mode === s.settings.mode));
+  syncModeThumb(rebuiltSeg);
+  const lockedAcct = s.accounts.find((a) => `u${a.index}` === s.settings.mode);
+  $("#modeHint").textContent = s.settings.mode === "auto"
+    ? "Rotasi semua akun aktif + pindah otomatis kalau kena limit"
+    : `Semua job Hermes dikunci ke ${lockedAcct?.email || "satu akun"}`;
+  if (menuSlot !== null) return; // keep the open menu stable
+  $("#pinTabs").checked = !!s.settings.pin_tabs;
+  $("#cooldown").value = String(s.settings.cooldown_min);
+  syncSelects();
+
+  if (Date.now() < acctHoldUntil) return;
+  const wrap = $("#accounts");
+  if (!s.accounts.length || (!hasAnyEmail && warmingUp)) {
+    delete wrap.dataset.acctsKey;
+    const skelLabel = s.extension_online ? "Mendeteksi akun Gemini…" : "Menunggu browser bridge siap…";
+    if (wrap.dataset.skel !== skelLabel) {
+      wrap.dataset.skel = skelLabel;
+      wrap.innerHTML = skeletonAccounts(skelLabel);
+      syncSpinners(wrap);
+    }
+  } else {
+    const acctsKey = s.accounts.map((a) => a.index).join(",");
+    const rebuiltAccts = wrap.dataset.acctsKey !== acctsKey || !!wrap.dataset.skel;
+    delete wrap.dataset.skel;
+    wrap.dataset.acctsKey = acctsKey;
+    if (rebuiltAccts) wrap.innerHTML = "";
+    for (const a of s.accounts) {
+      const locked = s.settings.mode === `u${a.index}`;
+      const loadingAcct = !a.email && warmingUp;
+      const cls = `card st-${a.state}${locked ? " locked" : ""}`;
+      let el = rebuiltAccts ? null : wrap.querySelector(`section.card[data-acct="${a.index}"]`);
+      if (!el) {
+        el = document.createElement("section");
+        el.dataset.acct = String(a.index);
+        wrap.appendChild(el);
+      }
+      if (el.className !== cls) el.className = cls;
+      const extra = a.state === "limit" ? ` ${fmtDur(a.cooldown_s)}` : a.state === "busy" ? ` ${a.busy_s}d` : "";
+      const badgeHtml = loadingAcct
+        ? `<span class="badge b-loading">memuat…</span>`
+        : `<span class="badge b-${a.state}" data-role="state-badge">${STATE_TXT[a.state]}<span data-role="state-extra">${extra}</span></span>`;
+      const tr = testResults[a.index];
+      const testSig = tr ? `${tr._shownAt}:${tr.ok}:${tr.secs}:${tr.tools}:${tr.text}:${tr.error}` : "";
+      const coreSig = JSON.stringify([a.index, a.slot, a.email, loadingAcct, a.state, a.enabled, locked, s.extension_online, s.needs_captcha, !!testing[a.index], a.stats.ok, a.stats.fail, a.quota, testSig]);
+      if (el.dataset.sig !== coreSig && !tr?._leaving) {
+        const html = `
+      <div class="acct">
+        <div class="avatar">${loadingAcct ? icon("loader", "spin") : esc(a.email ? a.email[0].toUpperCase() : "?")}<i></i></div>
+        <div class="acct-main">
+          <div class="name-row">
+            <div class="email ${loadingAcct ? "acct-loading" : ""}"${a.email ? ` data-tip="${esc(a.email)}"` : ""}><span class="mq">${esc(a.email || (loadingAcct ? "Memuat akun…" : "Belum terdeteksi"))}</span></div>
+            ${ring(a.quota)}
+            ${s.needs_captcha ? `<button class="swap verify" data-act="verify" data-i="${a.index}" data-tip="Google minta verifikasi CAPTCHA, klik untuk menyelesaikan">${icon("alert")}</button>` : ""}
+            <button class="swap" data-act="menu" data-slot="${a.slot}" data-tip="Ganti ke akun Google lain">${icon("swap")}</button>
+          </div>
+          <div class="meta">
+            ${badgeHtml}
+            ${locked ? '<span class="badge b-locked">dikunci</span>' : ""}
+            <span>${a.stats.ok} ok${a.stats.fail ? ` · ${a.stats.fail} gagal` : ""}</span></div>
+        </div>
+        <label class="switch sm" data-tip="Aktif/nonaktif di mode Auto"><input type="checkbox" ${a.enabled ? "checked" : ""} data-en="${a.index}"/><span></span></label>
+      </div>
+      <div class="acct-actions">
+        <button data-act="use" data-i="${a.index}" class="${locked ? "on" : ""}">${locked ? icon("sparkles") + "Auto" : icon("pin") + "Pakai"}</button>
+        <button data-act="open" data-i="${a.index}">${icon("link")}Tab</button>
+        <button data-act="chats" data-i="${a.index}" ${!s.extension_online ? "disabled" : ""}>${icon("chat")}Sesi</button>
+        <button data-act="test" data-i="${a.index}" ${testing[a.index] || !s.extension_online ? "disabled" : ""}>${testing[a.index] ? icon("loader", "spin") + "Tes…" : icon("flask") + "Tes"}</button>
+        ${a.state === "limit" ? `<button data-act="reset" data-i="${a.index}">${icon("rotate")}Reset</button>` : ""}
+      </div>
+      ${a.state === "busy" ? (() => {
+        const pr = a.progress || {};
+        const stg = pr.stage || "Sedang memproses di Gemini…";
+        const det = pr.detail || "Menunggu respons dari halaman Gemini Web…";
+        return `<div class="proc-box" data-proc-acct="${a.index}">
+          <div class="proc-head">
+            <span class="proc-title">${icon("loader", "spin")}<b>${esc(stg)}</b></span>
+            <span class="proc-sec">${esc(a.busy_s)}d</span>
+          </div>
+          <div class="proc-desc">${esc(det)}</div>
+          <div class="proc-bar"><span></span></div>
+        </div>`;
+      })() : ""}
+      ${(() => {
+        if (!tr) return "";
+        const elapsed = Math.max(0, Date.now() - (tr._shownAt || 0));
+        const entering = elapsed < 320 && !tr._leaving;
+        const d = tr.device;
+        const chips = d ? [
+          d.host ? `<span><b>Host</b> ${esc(d.host)}</span>` : "",
+          d.os ? `<span><b>OS</b> ${esc(d.os.replace(/\s*\(Build[^)]*\)\s*\w*/i, ""))}</span>` : "",
+          d.ram_total_gb != null ? `<span><b>RAM</b> ${esc(d.ram_avail_gb)}/${esc(d.ram_total_gb)} GB</span>` : "",
+          d.disk_free_gb != null ? `<span><b>Disk</b> ${esc(d.disk_free_gb)} GB</span>` : "",
+          d.battery ? `<span><b>Daya</b> ${esc(d.battery.replace(/\s*\([^)]*\)/, ""))}</span>` : "",
+          tr.c_count != null ? `<span><b>C:\\</b> ${esc(tr.c_count)} item</span>` : "",
+        ].filter(Boolean).join("") : "";
+        const spent = Math.max(0, TEST_TTL_MS - testRemain(tr));
+        return `<div class="test-box ${tr.ok ? "" : "fail"}${entering ? " entering" : ""}${tr._leaving ? " leaving" : ""}" data-test-acct="${a.index}" style="--t-delay:-${Math.round(spent)}ms">
+          <div class="test-head">
+            <span class="test-title">${tr.ok ? icon("check") + "Tes OK" : icon("alert") + "Tes Gagal"}<em class="test-sec">${esc(tr.secs ?? "–")}d${tr.tools ? ` · ${esc(tr.tools)} tool` : ""}</em></span>
+            <button class="test-x" data-act="close-test" data-i="${a.index}" data-tip="Tutup">${icon("x")}</button>
+          </div>
+          ${chips ? `<div class="test-chips">${chips}</div>` : ""}
+          <div class="test-reply">
+            <div class="test-who">${icon("sparkles")}<span>Gemini</span></div>
+            <div class="test-txt">${esc(tr.ok ? tr.text : (tr.error || "Gagal"))}</div>
+          </div>
+          <div class="test-bar"></div>
+        </div>`;
+      })()}`;
+        el.dataset.sig = coreSig;
+        el.innerHTML = html;
+      } else {
+        const extraEl = el.querySelector('[data-role="state-extra"]');
+        if (extraEl && extraEl.textContent !== extra) extraEl.textContent = extra;
+        const pb = el.querySelector('.proc-box');
+        if (pb && a.state === "busy") {
+          const pr = a.progress || {};
+          const stg = pr.stage || "Sedang memproses di Gemini…";
+          const det = pr.detail || "Menunggu respons dari halaman Gemini Web…";
+          const tEl = pb.querySelector('.proc-title b');
+          const sEl = pb.querySelector('.proc-sec');
+          const dEl = pb.querySelector('.proc-desc');
+          if (tEl && tEl.textContent !== stg) tEl.textContent = stg;
+          if (sEl && sEl.textContent !== `${a.busy_s}d`) sEl.textContent = `${a.busy_s}d`;
+          if (dEl && dEl.textContent !== det) dEl.textContent = det;
+        }
+      }
+    }
+    syncAcctLockRing(rebuiltAccts);
+    syncSpinners(wrap);
+  }
+
+  const tot = s.accounts.reduce((o, a) => ({ ok: o.ok + a.stats.ok, fail: o.fail + a.stats.fail, tools: o.tools + a.stats.tools, out: o.out + a.stats.chars_out }), { ok: 0, fail: 0, tools: 0, out: 0 });
+  const statsEl = $("#stats");
+  const statVals = [String(tot.ok), String(tot.fail), String(tot.tools), fmtK(tot.out)];
+  if (statsEl.dataset.init !== "1") {
+    statsEl.dataset.init = "1";
+    statsEl.innerHTML = `
+    <div><b>${statVals[0]}</b><span>job ok</span></div>
+    <div><b>${statVals[1]}</b><span>gagal</span></div>
+    <div><b>${statVals[2]}</b><span>tool call</span></div>
+    <div><b>${statVals[3]}</b><span>char balasan</span></div>`;
+  } else {
+    statsEl.querySelectorAll("b").forEach((bEl, idx) => {
+      if (bEl.textContent !== statVals[idx]) bEl.textContent = statVals[idx];
+    });
+  }
+
+  const log = $("#log");
+  const logSig = JSON.stringify(s.activity.map((e) => [e.ts, e.account, e.ok, e.tools, e.secs, e.kind, e.note]));
+  if (log.dataset.sig !== logSig) {
+    log.dataset.sig = logSig;
+    log.innerHTML = s.activity.length ? "" : '<li class="empty">Belum ada aktivitas</li>';
+    for (const e of s.activity) {
+      const li = document.createElement("li");
+      if (!e.ok) li.className = "fail";
+      const ic = e.ok ? (e.tools ? "wrench" : "chat") : "alert";
+      li.innerHTML = `<span class="t">${hhmm(e.ts)}</span><span class="a">${icon(ic)}</span><span class="n"></span><span class="s">${e.secs}d</span>`;
+      li.querySelector(".n").textContent = `${labelOf(e.account)} · ${e.kind} · ${e.note}`;
+      if (e.note) li.dataset.tip = e.note;
+      log.appendChild(li);
+    }
+  }
+}
+
+async function loadQrSvg() {
+  const box = $("#qrBox");
+  if (!box) return;
+  box.innerHTML = icon("loader", "spin");
+  try {
+    const r = await fetch(BRIDGE + "/connectivity/qr.svg", { cache: "no-store" });
+    if (!r.ok) throw new Error("http " + r.status);
+    box.innerHTML = await r.text();
+  } catch (_) {
+    box.innerHTML = `<span style="color:#333;font-size:11px">QR gagal dimuat</span>`;
+  }
+}
+
+let fastPollTimer = 0;
+async function refresh() {
+  clearTimeout(fastPollTimer);
+  fastPollTimer = 0;
+  try { state = await api("/status"); } catch (_) { state = null; }
+  render();
+  if (state?.active_jobs?.length || Object.values(testing).some(Boolean)) {
+    fastPollTimer = setTimeout(refresh, 750);
+  }
+}
+
+async function setSettings(patch, msg) {
+  try {
+    await api("/ext/settings", patch);
+    if (msg) toast(msg);
+  } catch (_) { toast("Server bridge mati"); }
+  refresh();
+}
+
+// static icons in the html
+function paintStatic() {
+  $("#openAll").innerHTML = icon("layers") + "Buka tab semua akun";
+  $("#resetSessions").innerHTML = icon("refresh") + "Reset sesi chat";
+  $("#clearLog").innerHTML = icon("trash") + "bersihkan";
+  $("#winReload").innerHTML = icon("refresh");
+  $("#winClose").innerHTML = icon("x");
+  $("#syncHermes").innerHTML = icon("refresh");
+  $("#syncSkills").innerHTML = icon("refresh");
+  $("#crashReset").innerHTML = icon("refresh") + "Reset";
+  const uab = $("#updateApplyBtn");
+  if (uab) uab.innerHTML = icon("download") + "Update";
+  const aub = $("#applyUpdateBtn");
+  if (aub) aub.innerHTML = icon("download") + "Pasang";
+  const cub = $("#checkUpdateBtn");
+  if (cub) cub.innerHTML = icon("refresh") + "Cek";
+  $("#checkConn").innerHTML = icon("activity") + "Cek";
+  $("#reconnectBtn").innerHTML = icon("plug") + "Sambung";
+  $("#copyLocalUrl").innerHTML = icon("copy") + "Salin";
+  $("#copyLanUrl").innerHTML = icon("copy") + "URL";
+  $("#copyLanKey").innerHTML = icon("key") + "Key";
+  $("#regenLanKey").innerHTML = icon("refresh") + "Baru";
+  $("#toggleQr").innerHTML = icon("qr") + "QR";
+  $("#loginBtn").innerHTML = icon("user") + "Login Akun";
+}
+
+function closeSelects(except = null) {
+  document.querySelectorAll(".csel.open").forEach((w) => {
+    if (w === except) return;
+    w.classList.remove("open");
+    const card = w.closest(".card");
+    if (card && !card.querySelector(".acct-menu")) card.classList.remove("menu-open");
+  });
+}
+
+function syncSelects() {
+  document.querySelectorAll(".csel").forEach((w) => {
+    const sel = w.querySelector("select");
+    const opt = sel.options[sel.selectedIndex] || sel.options[0];
+    const lbl = w.querySelector(".csel-lbl");
+    if (lbl && opt) lbl.textContent = opt.textContent;
+    w.querySelectorAll(".csel-opt").forEach((b) => {
+      const act = b.dataset.val === sel.value;
+      b.classList.toggle("active", act);
+      const chk = b.querySelector(".ic");
+      if (chk) chk.style.visibility = act ? "visible" : "hidden";
+    });
+  });
+}
+
+function initSelects() {
+  document.querySelectorAll("select").forEach((sel) => {
+    if (sel.closest(".csel")) return;
+    const wrap = document.createElement("div");
+    wrap.className = "csel";
+    sel.parentNode.insertBefore(wrap, sel);
+    wrap.appendChild(sel);
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "csel-btn";
+    btn.innerHTML = `<span class="csel-lbl"></span>${icon("chevronDown")}`;
+
+    const menu = document.createElement("div");
+    menu.className = "csel-menu";
+    menu.innerHTML = [...sel.options].map((o) =>
+      `<button type="button" class="csel-opt" data-val="${esc(o.value)}"><span>${esc(o.textContent)}</span>${icon("check")}</button>`
+    ).join("");
+
+    wrap.append(btn, menu);
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (menuSlot !== null) closeMenu();
+      const willOpen = !wrap.classList.contains("open");
+      closeSelects(willOpen ? wrap : null);
+      if (!willOpen) return closeSelects();
+      const btnRect = btn.getBoundingClientRect();
+      const menuH = menu.scrollHeight || 150;
+      menu.classList.toggle("up", btnRect.bottom + 8 + menuH > window.innerHeight - 8);
+      wrap.closest(".card")?.classList.add("menu-open");
+      requestAnimationFrame(() => wrap.classList.add("open"));
+    });
+    menu.addEventListener("click", (ev) => {
+      const item = ev.target.closest(".csel-opt");
+      if (!item) return;
+      ev.stopPropagation();
+      sel.value = item.dataset.val;
+      syncSelects();
+      closeSelects();
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  });
+  syncSelects();
+}
+
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") {
+    const hadOverlay = document.querySelector(".csel.open") || menuSlot !== null || connMenuOpen;
+    closeSelects();
+    closeConnMenu();
+    if (menuSlot !== null) closeMenu();
+    if (!hadOverlay && !IS_EXT && window.pywebview?.api?.hide) closeWithAnim(true);
+  }
+});
+
+let dragActive = false;
+let dragReady = false;
+let dragBusy = false;
+let dragTarget = null;
+let dragPointerId = null;
+
+function stopDrag() {
+  if (!dragActive) return;
+  dragActive = false;
+  dragReady = false;
+  if (dragTarget && dragPointerId !== null) {
+    try { dragTarget.releasePointerCapture(dragPointerId); } catch (_) {}
+  }
+  dragTarget = null;
+  dragPointerId = null;
+  window.pywebview?.api?.drag_end?.().catch?.(() => {});
+}
+
+document.addEventListener("pointerdown", async (ev) => {
+  if (ev.button !== 0 || ev.target.closest("button")) return;
+  const region = ev.target.closest(".pywebview-drag-region");
+  if (!region || !window.pywebview?.api?.drag_begin) return;
+  dragActive = true;
+  dragReady = false;
+  dragTarget = region;
+  dragPointerId = ev.pointerId;
+  try { region.setPointerCapture(ev.pointerId); } catch (_) {}
+  try {
+    await window.pywebview.api.drag_begin();
+    if (dragActive) dragReady = true;
+  } catch (_) {
+    stopDrag();
+  }
+});
+
+document.addEventListener("pointermove", async (ev) => {
+  if (!dragActive || !dragReady || dragBusy) return;
+  if ((ev.buttons & 1) === 0) { stopDrag(); return; }
+  dragBusy = true;
+  try {
+    const ok = await window.pywebview.api.drag_move();
+    if (!ok) stopDrag();
+  } catch (_) {
+    stopDrag();
+  } finally {
+    dragBusy = false;
+  }
+});
+
+document.addEventListener("pointerup", stopDrag);
+document.addEventListener("pointercancel", stopDrag);
+document.addEventListener("lostpointercapture", stopDrag);
+window.addEventListener("blur", () => { stopDrag(); closeConnMenu(); });
+
+// ---- klik logo: pop + percikan bintang, lalu logo merakit ulang sambil cek koneksi live
+let logoBusy = false;
+function burstSparkles(el) {
+  const r = el.getBoundingClientRect();
+  const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  const n = 10;
+  for (let i = 0; i < n; i++) {
+    const s = document.createElement("span");
+    s.className = "logo-spark";
+    const ang = (Math.PI * 2 * i) / n + Math.random() * 0.5;
+    const dist = 26 + Math.random() * 22;
+    s.style.left = cx + "px";
+    s.style.top = cy + "px";
+    s.style.setProperty("--dx", Math.cos(ang) * dist + "px");
+    s.style.setProperty("--dy", Math.sin(ang) * dist + "px");
+    s.style.setProperty("--sz", 5 + Math.random() * 6 + "px");
+    s.style.setProperty("--d", 520 + Math.random() * 260 + "ms");
+    document.body.appendChild(s);
+    s.addEventListener("animationend", () => s.remove());
+  }
+}
+async function onLogoClick() {
+  const btn = $("#logoBtn");
+  if (!btn || logoBusy) return;
+  logoBusy = true;
+  btn.classList.remove("pop");
+  void btn.offsetWidth;
+  btn.classList.add("pop");
+  burstSparkles(btn);
+  const chk = api("/ext/action", { action: "check_connectivity" }).catch(() => null);
+  setTimeout(() => playBootSplash(true), 420);
+  const res = await chk;
+  await refresh();
+  setTimeout(() => {
+    btn.classList.remove("pop");
+    logoBusy = false;
+    if (!res) toast("Server bridge tidak merespons");
+    else {
+      const net = res.network || {};
+      const ms = (x) => (x && x.ok && x.ms != null ? `${Math.round(x.ms)} ms` : "putus");
+      toast(`Net ${ms(net.internet || net.net)} · Gemini ${ms(net.gemini)} · worker ${res.extension_online ? "online" : (state && state.browser_sleeping ? "tidur (hemat RAM)" : "offline")}`);
+    }
+  }, 2900);
+}
+document.getElementById("logoBtn")?.addEventListener("click", onLogoClick);
+
+const _hdr = document.querySelector("header");
+const _syncScroll = () => _hdr?.classList.toggle("stuck", window.scrollY > 4);
+window.addEventListener("scroll", _syncScroll, { passive: true });
+_syncScroll();
+
+document.addEventListener("click", async (ev) => {
+  if (!ev.target.closest(".csel")) closeSelects();
+  if (connMenuOpen && !ev.target.closest("#connMenu") && !ev.target.closest("#conn")) closeConnMenu();
+  const b = ev.target.closest("button");
+  if (menuSlot !== null && !ev.target.closest(".acct-menu") && b?.dataset.act !== "menu") { closeMenu(); if (!b) return; }
+  if (!b) return;
+  if (b.id === "conn") {
+    if (connMenuOpen) closeConnMenu();
+    else openConnMenu();
+    return;
+  }
+  if (b.dataset.cm) {
+    const act = b.dataset.cm;
+    closeConnMenu();
+    try {
+      if (act === "status:active") {
+        await api("/ext/action", { action: "wake_browser" });
+        toast("Bridge aktif · mode terhubung");
+      } else if (act === "status:sleep") {
+        if (state?.settings?.paused) await setSettings({ paused: false });
+        await api("/ext/action", { action: "sleep_browser" });
+        toast("Worker masuk mode tidur (0 MB RAM)");
+      } else if (act === "status:pause") {
+        await setSettings({ paused: true }, "Bridge dijeda");
+      } else if (act === "engine:webview2") {
+        await setSettings({ engine_mode: "webview2" }, "Engine diubah ke WebView2");
+      } else if (act === "engine:brave") {
+        await setSettings({ engine_mode: "brave" }, "Engine diubah ke Brave (memulai browser…)");
+      }
+    } catch (_) { toast("Gagal mengubah mode: server tidak merespons"); }
+    return refresh();
+  }
+  if (b.id === "winReload") {
+    if (b.dataset.busy) return;
+    b.dataset.busy = "1";
+    const ic = b.querySelector(".ic");
+    ic?.classList.add("spin");
+    try {
+      const [r] = await Promise.all([
+        fetch(BRIDGE + "/health", { cache: "no-store" }),
+        new Promise((res) => setTimeout(res, 220)),
+      ]);
+      if (r.ok) {
+        document.body.classList.add("app-reloading");
+        setTimeout(() => location.reload(), 230);
+        return;
+      }
+    } catch (_) {}
+    delete b.dataset.busy;
+    ic?.classList.remove("spin");
+    toast("Server bridge mati");
+    return refresh();
+  }
+  if (b.id === "winClose") { closeWithAnim(true); return; }
+  if (b.id === "syncHermes") {
+    const ic = b.querySelector(".ic");
+    ic?.classList.add("spin");
+    try {
+      const r = await api("/ext/action", { action: "sync_hermes" });
+      const h = r?.hermes;
+      toast(h?.detected
+        ? `Hermes tersinkron: ${h.providers.length} provider · ${h.models.length} model (${h.configs.length} config)`
+        : "Folder Hermes belum ditemukan");
+    } catch (_) { toast("Gagal sinkron: server mati"); }
+    ic?.classList.remove("spin");
+    return refresh();
+  }
+  if (b.id === "syncSkills") {
+    const ic = b.querySelector(".ic");
+    ic?.classList.add("spin");
+    try {
+      const r = await api("/ext/action", { action: "sync_skills" });
+      const sk = r?.skills;
+      toast(sk?.detected
+        ? `${sk.total.toLocaleString("id-ID")} skill Obsidian dimuat`
+        : "Vault Obsidian tidak ditemukan");
+    } catch (_) { toast("Gagal muat skill: server mati"); }
+    ic?.classList.remove("spin");
+    return refresh();
+  }
+  if (b.dataset.chip) {
+    const cid = b.dataset.chip;
+    if (cid === "net" || cid === "gemini") {
+      $("#checkConn")?.click();
+      return;
+    }
+    if (cid === "browser") {
+      $("#reconnectBtn")?.click();
+      return;
+    }
+    if (cid === "tools") {
+      const td = $("#toolsDrawer");
+      if (td) {
+        td.hidden = !td.hidden;
+        render();
+      }
+      return;
+    }
+  }
+  if (b.id === "lanToggleBtn") {
+    const next = !(state?.connectivity?.lan_access);
+    await setSettings({ lan_access: next }, next ? "Akses LAN diaktifkan" : "Akses LAN dimatikan");
+    setTimeout(refresh, 550);
+    return;
+  }
+  if (b.id === "checkConn") {
+    const ic = b.querySelector(".ic");
+    ic?.classList.add("spin");
+    try {
+      const r = await api("/ext/action", { action: "check_connectivity" });
+      const inet = r?.network?.internet;
+      const gem = r?.network?.gemini;
+      toast(inet?.ok ? `Internet ${inet.ms}ms · Gemini ${gem?.ok ? gem.ms + "ms" : "gagal"}` : "Internet terputus");
+    } catch (_) { toast("Cek koneksi gagal: server mati"); }
+    ic?.classList.remove("spin");
+    return refresh();
+  }
+  if (b.id === "reconnectBtn") {
+    const ic = b.querySelector(".ic");
+    ic?.classList.add("spin");
+    toast("Menghubungkan ulang bridge…");
+    try {
+      const r = await api("/ext/action", { action: "reconnect" });
+      toast(r?.extension_online ? "Tersambung ulang & tersinkron" : "Browser dinyalakan, menunggu ekstensi…");
+    } catch (_) { toast("Gagal reconnect: server mati"); }
+    ic?.classList.remove("spin");
+    return refresh();
+  }
+  if (b.id === "copyLocalUrl") {
+    const url = state?.connectivity?.local_url || "http://127.0.0.1:38480/v1";
+    await navigator.clipboard.writeText(url).catch(() => {});
+    toast("URL Lokal disalin");
+    return;
+  }
+  if (b.id === "copyLanUrl") {
+    const url = state?.connectivity?.lan_url;
+    if (!url) return toast("IP LAN tidak terdeteksi");
+    await navigator.clipboard.writeText(url).catch(() => {});
+    toast("URL LAN disalin");
+    return;
+  }
+  if (b.id === "copyLanKey") {
+    const key = state?.connectivity?.lan_token;
+    if (!key) return toast("API Key LAN belum siap");
+    await navigator.clipboard.writeText(key).catch(() => {});
+    toast("API Key LAN disalin");
+    return;
+  }
+  if (b.id === "regenLanKey") {
+    const ic = b.querySelector(".ic");
+    ic?.classList.add("spin");
+    try {
+      await api("/ext/action", { action: "regen_lan_token" });
+      toast("API Key LAN baru dibuat");
+      if (!$("#qrDrawer")?.hidden) await loadQrSvg();
+    } catch (_) { toast("Gagal buat API Key baru"); }
+    ic?.classList.remove("spin");
+    return refresh();
+  }
+  if (b.id === "toggleQr") {
+    const qd = $("#qrDrawer");
+    if (!qd) return;
+    const willOpen = qd.hidden;
+    qd.hidden = !willOpen;
+    b.classList.toggle("on", willOpen);
+    if (willOpen) await loadQrSvg();
+    return;
+  }
+  if (b.id === "loginBtn") {
+    if (state?.needs_captcha) {
+      toast("Membuka Gemini untuk verifikasi…");
+      await api("/ext/action", { action: "show_browser", url: "https://gemini.google.com/u/0/app" });
+    } else {
+      toast("Membuka jendela login akun…");
+      await api("/ext/action", { action: "show_browser", url: "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fgemini.google.com%2Fapp" });
+    }
+    return refresh();
+  }
+  if (b.dataset.act === "menu") {
+    const slot = Number(b.dataset.slot);
+    return menuSlot === slot ? closeMenu() : openMenu(slot, b);
+  }
+  if (b.dataset.pick !== undefined) return pickAccount(menuSlot, Number(b.dataset.pick));
+  if (b.dataset.add) { sendExt({ type: "GWB_ADD_ACCOUNT" }); return closeMenu(); }
+  if (b.dataset.mode) {
+    const m = b.dataset.mode;
+    if (state?.settings) state.settings.mode = m;
+    render();
+    return setSettings({ mode: m }, m === "auto" ? "Mode Auto" : `Dikunci ke ${labelOf(Number(m.slice(1)))}`);
+  }
+  const i = Number(b.dataset.i);
+  switch (b.dataset.act) {
+    case "open":
+      toast(`Membuka tab ${labelOf(i)}…`);
+      sendExt({ type: "GWB_OPEN", account: i, focus: true }).then((r) => {
+        if (r && r.ok === false) toast(`Gagal buka tab: ${r.error || "error"}`);
+      });
+      return;
+    case "use": {
+      const on = state?.settings.mode === `u${i}`;
+      const nm = on ? "auto" : `u${i}`;
+      if (state?.settings) state.settings.mode = nm;
+      render();
+      return setSettings({ mode: nm }, on ? "Mode Auto" : `Pakai ${labelOf(i)}`);
+    }
+    case "reset":
+      await api("/ext/action", { action: "reset_cooldown", account: i });
+      toast(`Limit ${labelOf(i)} direset`);
+      return refresh();
+    case "chats":
+      return openChats(i);
+    case "verify":
+      toast("Membuka Gemini untuk verifikasi…");
+      await api("/ext/action", { action: "show_browser", url: `https://gemini.google.com/u/${i}/app` });
+      return refresh();
+    case "close-test":
+      dismissTestResult(i);
+      return;
+    case "test": {
+      testing[i] = true;
+      render();
+      toast(`Tes perangkat ${labelOf(i)}…`);
+      try {
+        const r = await api("/ext/action", { action: "test", account: i });
+        showTestResult(i, r);
+        toast(r.ok ? `${labelOf(i)} OK (${r.secs}d)` : `${labelOf(i)} gagal: ${r.error}`);
+      } catch (_) { toast("Tes gagal: server mati"); }
+      testing[i] = false;
+      return refresh();
+    }
+  }
+  if (b.id === "openAll") { sendExt({ type: "GWB_OPEN_ALL" }); toast("Membuka tab semua akun…"); }
+  if (b.id === "resetSessions") { await api("/ext/action", { action: "reset_sessions" }); toast("Sesi chat direset"); refresh(); }
+  if (b.id === "crashAck") {
+    $("#crashBanner").hidden = true;
+    await api("/ext/action", { action: "crash_ack" }); return refresh();
+  }
+  if (b.id === "crashReset") {
+    await api("/ext/action", { action: "crash_reset" }); toast("Penghitung mati mendadak direset"); return refresh();
+  }
+  if (b.id === "checkUpdateBtn") {
+    b.disabled = true;
+    const rowTxt = $("#updateRowTxt");
+    if (rowTxt) rowTxt.textContent = "Memeriksa pembaruan…";
+    const r = await api("/ext/action", { action: "check_update" });
+    b.disabled = false;
+    const u = r?.update;
+    if (u?.available) {
+      updateDismissedKey = "";
+      toast(`Update tersedia (${(u.remote_sha || "").slice(0, 7)})`);
+    } else if (u?.error) {
+      toast("Gagal cek update: " + u.error);
+    } else {
+      toast("Aplikasi sudah versi terbaru");
+    }
+    return refresh();
+  }
+  if (b.id === "updateApplyBtn" || b.id === "applyUpdateBtn") return doApplyUpdate();
+  if (b.id === "updateDismiss") {
+    updateDismissedKey = state?.update?.remote_sha || state?.update?.remote_version || "1";
+    $("#updateBanner").hidden = true;
+    return;
+  }
+  if (b.id === "clearLog") { await api("/ext/action", { action: "clear_log" }); refresh(); }
+});
+
+document.addEventListener("change", (ev) => {
+  const t = ev.target;
+  if (t.dataset.en !== undefined) {
+    acctHoldUntil = Date.now() + 450;
+    return setSettings({ enabled: { [t.dataset.en]: t.checked } }, `${labelOf(Number(t.dataset.en))} ${t.checked ? "aktif" : "nonaktif"}`);
+  }
+  if (t.id === "active") return setSettings({ paused: !t.checked }, t.checked ? "Bridge aktif" : "Bridge di-pause");
+  if (t.id === "hiddenBrowser") return setSettings({ hidden_browser: t.checked }, t.checked ? "Browser mode tersembunyi" : "Browser mode terlihat");
+  if (t.id === "lowRam") return setSettings({ low_ram: t.checked }, t.checked ? "Mode hemat RAM aktif" : "Mode hemat RAM nonaktif");
+  if (t.id === "localTools") return setSettings({ local_tools: t.checked }, t.checked ? "Tool lokal langsung aktif" : "Tool lokal langsung mati");
+  if (t.id === "lanAccess") {
+    setSettings({ lan_access: t.checked }, t.checked ? "Akses LAN aktif (pakai API Key)" : "Akses LAN dimatikan");
+    setTimeout(refresh, 550);
+    return;
+  }
+  if (t.id === "autoRecover") return setSettings({ auto_recover: t.checked }, t.checked ? "Pulihkan otomatis aktif" : "Pulihkan otomatis mati");
+  if (t.id === "autoUpdate") return setSettings({ auto_update: t.checked }, t.checked ? "Cek update otomatis aktif" : "Cek update otomatis mati");
+  if (t.id === "obsidianSkills") return setSettings({ obsidian_skills: t.checked }, t.checked ? "Skill Obsidian aktif" : "Skill Obsidian nonaktif");
+  if (t.id === "idleSleep") return setSettings({ idle_sleep_min: Number(t.value) }, Number(t.value) ? `Tidur otomatis setelah ${t.value} mnt` : "Tidur otomatis dimatikan");
+  if (t.id === "pinTabs") return setSettings({ pin_tabs: t.checked });
+  if (t.id === "cooldown") return setSettings({ cooldown_min: Number(t.value) }, "Jeda limit disimpan");
+});
+
+function initSmoothScroll() {
+  const anims = new WeakMap();
+  const pickScroller = (target, dy) => {
+    const t = target && target.nodeType === 1 ? target : null;
+    // sessions sheet open: only its list may scroll, never the page behind it
+    const sheet = document.getElementById("chatSheet");
+    if (sheet) {
+      const list = sheet.querySelector(".cs-list");
+      if (!list) return null;
+      const max = list.scrollHeight - list.clientHeight;
+      return max > 1 && ((dy > 0 && list.scrollTop < max - 1) || (dy < 0 && list.scrollTop > 1)) ? list : "block";
+    }
+    let el = t ? t.closest("#log, .acct-menu") : null;
+    while (el) {
+      const max = el.scrollHeight - el.clientHeight;
+      if (max > 2 && ((dy > 0 && el.scrollTop < max - 1) || (dy < 0 && el.scrollTop > 1))) return el;
+      el = null;
+    }
+    return document.scrollingElement || document.documentElement;
+  };
+  window.addEventListener("wheel", (ev) => {
+    if (ev.ctrlKey || !ev.deltaY) return;
+    const scroller = pickScroller(ev.target, ev.deltaY);
+    if (scroller === "block") { ev.preventDefault(); return; }
+    if (!scroller) return;
+    const max = scroller.scrollHeight - scroller.clientHeight;
+    if (max <= 1) return;
+    ev.preventDefault();
+    const step = ev.deltaMode === 1 ? ev.deltaY * 32 : ev.deltaMode === 2 ? ev.deltaY * scroller.clientHeight : ev.deltaY;
+    let st = anims.get(scroller);
+    if (!st) {
+      st = { cur: scroller.scrollTop, dst: scroller.scrollTop, raf: 0 };
+      anims.set(scroller, st);
+    }
+    if (!st.raf) st.cur = scroller.scrollTop;
+    if (!st.raf) st.dst = scroller.scrollTop;
+    st.dst = Math.max(0, Math.min(max, st.dst + step * 0.92));
+    if (st.raf) return;
+    const tick = () => {
+      const diff = st.dst - st.cur;
+      if (Math.abs(diff) < 0.6) {
+        scroller.scrollTo({ top: st.dst, behavior: "instant" });
+        st.cur = st.dst;
+        st.raf = 0;
+        return;
+      }
+      st.cur += diff * 0.24;
+      scroller.scrollTo({ top: st.cur, behavior: "instant" });
+      st.raf = requestAnimationFrame(tick);
+    };
+    st.raf = requestAnimationFrame(tick);
+  }, { passive: false });
+}
+
+function dismissTestResult(i) {
+  clearTimeout(testTimers[i]);
+  delete testTimers[i];
+  const tr = testResults[i];
+  if (!tr || tr._leaving) return;
+  tr._leaving = true;
+  const box = document.querySelector(`.test-box[data-test-acct="${i}"]`);
+  if (box) {
+    box.style.maxHeight = `${box.scrollHeight}px`;
+    void box.offsetHeight;
+    box.classList.add("leaving");
+    const t0 = performance.now();
+    const followRing = () => {
+      syncAcctLockRing(true);
+      if (performance.now() - t0 < 380 && box.isConnected) requestAnimationFrame(followRing);
+    };
+    requestAnimationFrame(followRing);
+  }
+  setTimeout(() => {
+    if (testResults[i] === tr) {
+      delete testResults[i];
+      render();
+    }
+  }, 380);
+}
+
+// Sisa waktu kotak hasil tes dihitung di JS supaya bar tetap mulus walau popup re-render tiap 1,5 dtk.
+// Bar & timer SELALU jalan (kursor di atas kotak tidak menjeda) — preferensi user.
+function testRemain(tr) {
+  if (!tr) return 0;
+  return Math.max(0, tr._remain - (tr._runSince ? Date.now() - tr._runSince : 0));
+}
+
+function scheduleTestDismiss(i) {
+  clearTimeout(testTimers[i]);
+  const tr = testResults[i];
+  if (!tr || tr._leaving) return;
+  testTimers[i] = setTimeout(() => {
+    if (testResults[i] !== tr) return;
+    dismissTestResult(i);
+  }, Math.max(300, testRemain(tr)));
+}
+
+function showTestResult(i, r) {
+  const tr = { ...r, _shownAt: Date.now(), _leaving: false, _remain: TEST_TTL_MS, _runSince: Date.now() };
+  testResults[i] = tr;
+  scheduleTestDismiss(i);
+}
+
+function initTooltips() {
+  const tip = document.createElement("div");
+  tip.className = "gwb-tip";
+  tip.id = "gwbTip";
+  document.body.appendChild(tip);
+
+  let cur = null;
+  let showTimer = 0;
+
+  const hide = () => {
+    clearTimeout(showTimer);
+    cur = null;
+    tip.classList.remove("show");
+  };
+
+  const place = (el) => {
+    const txt = el?.dataset?.tip;
+    if (!txt) return hide();
+    tip.textContent = txt.length > 420 ? txt.slice(0, 420) + "…" : txt;
+    tip.style.left = "10px";
+    tip.style.top = "10px";
+    const er = el.getBoundingClientRect();
+    const tr = tip.getBoundingClientRect();
+    const pad = 10;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let x = er.left + (er.width - tr.width) / 2;
+    x = Math.max(pad, Math.min(vw - tr.width - pad, x));
+    let y = er.top - tr.height - 6;
+    if (y < 8) y = Math.min(vh - tr.height - 8, er.bottom + 6);
+    y = Math.max(8, y);
+    tip.style.left = `${Math.round(x)}px`;
+    tip.style.top = `${Math.round(y)}px`;
+    tip.classList.add("show");
+  };
+
+  document.addEventListener("pointerover", (ev) => {
+    const el = ev.target?.closest?.("[data-tip]");
+    if (!el || !el.dataset.tip) return;
+    if (el === cur) return;
+    clearTimeout(showTimer);
+    cur = el;
+    const delay = el.matches(".win-btn, .win-close, .sync-btn, .test-x, .swap") ? 90 : 180;
+    showTimer = setTimeout(() => { if (cur === el && el.isConnected) place(el); }, delay);
+  });
+
+  document.addEventListener("pointerout", (ev) => {
+    if (!cur) return;
+    const next = ev.relatedTarget?.closest?.("[data-tip]");
+    if (next !== cur) hide();
+  });
+
+  document.addEventListener("pointerdown", hide);
+  window.addEventListener("scroll", hide, { passive: true, capture: true });
+  window.addEventListener("blur", hide);
+}
+
+paintStatic();
+initSelects();
+initTooltips();
+initSmoothScroll();
+window.addEventListener("resize", () => { syncModeThumb(true); syncAcctLockRing(true); });
+window.__gwbPlayOpen(true);
+render();
+refresh().then(() => {
+  if (!state?.accounts?.some((a) => a.email) && !state?.needs_captcha) {
+    sendExt({ type: "GWB_REGISTER" });
+  }
+});
+setInterval(refresh, 1500);
+
+
+// ---------- Gemini chat sessions (list + delete) — its own sheet, independent of render()
+const chatSheet = { acct: null, chats: [], sel: new Set(), q: "", busy: false, confirm: null, err: "", del: null };
+
+function fmtAgo(ts) {
+  if (!ts) return "";
+  const d = Date.now() / 1000 - ts;
+  if (d < 60) return "baru saja";
+  if (d < 3600) return `${Math.floor(d / 60)} mnt lalu`;
+  if (d < 86400) return `${Math.floor(d / 3600)} jam lalu`;
+  if (d < 86400 * 30) return `${Math.floor(d / 86400)} hari lalu`;
+  return new Date(ts * 1000).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "2-digit" });
+}
+
+async function openChats(i) {
+  Object.assign(chatSheet, { acct: i, chats: [], sel: new Set(), q: "", busy: true, confirm: null, err: "" });
+  drawChats();
+  try {
+    const r = await api("/ext/action", { action: "list_chats", account: i });
+    chatSheet.chats = r.chats || [];
+    chatSheet.err = r.ok === false ? (r.error || "gagal membaca daftar chat") : "";
+  } catch (_) { chatSheet.err = "server bridge mati"; }
+  chatSheet.busy = false;
+  drawChats();
+}
+
+function closeChats() {
+  const el = document.getElementById("chatSheet");
+  if (!el) return;
+  el.classList.remove("show");
+  document.body.classList.remove("cs-lock");
+  setTimeout(() => el.remove(), 220);
+  chatSheet.acct = null;
+}
+
+function visibleChats() {
+  const q = chatSheet.q.trim().toLowerCase();
+  return q ? chatSheet.chats.filter((c) => c.title.toLowerCase().includes(q)) : chatSheet.chats;
+}
+
+function drawChats() {
+  let el = document.getElementById("chatSheet");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "chatSheet";
+    el.innerHTML = `<div class="cs-backdrop" data-cs="close"></div><div class="cs-panel"></div>`;
+    document.body.appendChild(el);
+    el.addEventListener("click", onChatsClick);
+    el.addEventListener("input", (ev) => {
+      if (ev.target.id === "csSearch") { chatSheet.q = ev.target.value; drawChats(); }
+      if (ev.target.dataset.cid) {
+        ev.target.checked ? chatSheet.sel.add(ev.target.dataset.cid) : chatSheet.sel.delete(ev.target.dataset.cid);
+        chatSheet.confirm = null; drawChats();
+      }
+    });
+    document.body.classList.add("cs-lock");
+    requestAnimationFrame(() => el.classList.add("show"));
+    setTimeout(() => el.classList.add("show"), 40);  // rAF is paused in hidden/minimised windows
+  }
+  const i = chatSheet.acct;
+  const name = typeof labelOf === "function" ? labelOf(i) : `akun ${i}`;
+  const list = visibleChats();
+  const nBridge = chatSheet.chats.filter((c) => c.bridge).length;
+  const nSel = chatSheet.sel.size;
+  const allVis = list.length && list.every((c) => chatSheet.sel.has(c.cid));
+  const loading = chatSheet.busy && !chatSheet.chats.length;
+  const focusSearch = document.activeElement?.id === "csSearch";
+  const caret = focusSearch ? document.activeElement.selectionStart : null;
+  const scrollTop = el.querySelector(".cs-list")?.scrollTop || 0;
+  const confirmBtn = (key, label, n, cls = "") => chatSheet.confirm === key
+    ? `<button class="cs-danger sure ${cls}" data-cs="do-${key}" ${chatSheet.busy ? "disabled" : ""}>${icon("alert")}Yakin hapus ${n}?</button>`
+    : `<button class="cs-danger ${cls}" data-cs="ask-${key}" ${!n || chatSheet.busy ? "disabled" : ""}>${icon("trash")}${label}${n ? ` (${n})` : ""}</button>`;
+  el.querySelector(".cs-panel").innerHTML = `
+    <div class="cs-head">
+      <div class="cs-title"><span class="cs-badge">${icon("chat")}</span><div><b>Sesi Gemini</b><small>${esc(name)} · ${loading ? "memuat…" : `${chatSheet.chats.length} chat`}</small></div></div>
+      <button class="cs-x" data-cs="close" data-tip="Tutup">${icon("x")}</button>
+    </div>
+    <div class="cs-tools">
+      <input id="csSearch" placeholder="Cari judul chat…" value="${esc(chatSheet.q)}" ${loading ? "disabled" : ""}/>
+      <button class="cs-ghost" data-cs="refresh" data-tip="Muat ulang" ${chatSheet.busy ? "disabled" : ""}>${icon("refresh", chatSheet.busy ? "spin" : "")}</button>
+    </div>
+    <div class="cs-sel">
+      <label><input type="checkbox" data-cs="all" ${allVis ? "checked" : ""} ${!list.length ? "disabled" : ""}/> Pilih ${chatSheet.q ? "hasil cari" : "semua"}</label>
+      <button class="cs-link" data-cs="pick-bridge" ${!nBridge ? "disabled" : ""}>Pilih buatan bridge (${nBridge})</button>
+    </div>
+    <div class="cs-list">
+      ${chatSheet.err ? `<div class="cs-empty err">${icon("alert")} ${esc(chatSheet.err)}</div>` : ""}
+      ${loading ? `<div class="cs-empty">${icon("loader", "spin")} Membaca riwayat chat…</div>` : ""}
+      ${!chatSheet.busy && !chatSheet.err && !list.length ? `<div class="cs-empty">${chatSheet.q ? "Tidak ada yang cocok" : "Belum ada chat"}</div>` : ""}
+      ${list.map((c) => `
+        <label class="cs-item ${chatSheet.sel.has(c.cid) ? "on" : ""} ${chatSheet.del?.pending.has(c.cid) ? "deleting" : ""}">
+          ${chatSheet.del?.pending.has(c.cid) ? `<span class="cs-spin">${icon("loader", "spin")}</span>` : `<input type="checkbox" data-cid="${esc(c.cid)}" ${chatSheet.sel.has(c.cid) ? "checked" : ""} ${chatSheet.busy ? "disabled" : ""}/>`}
+          <span class="cs-t"><b>${esc(c.title)}</b><small>${c.pinned ? `${icon("pin")} disematkan · ` : ""}${fmtAgo(c.ts)}${c.bridge ? ` <em>bridge</em>` : ""}</small></span>
+        </label>`).join("")}
+    </div>
+    <div class="cs-foot">
+      ${chatSheet.del ? (() => {
+        const d = chatSheet.del, pct = d.total ? Math.round((d.done + d.fail) / d.total * 100) : 0;
+        return `<div class="cs-prog">
+          <div class="cs-prog-top">${icon("loader", "spin")}<span>Menghapus <b>${d.done + d.fail}</b> / ${d.total} chat${d.fail ? ` · <em>${d.fail} gagal</em>` : ""}</span><span class="cs-pct">${pct}%</span></div>
+          <div class="cs-bar"><i style="width:${pct}%"></i></div>
+        </div>`;
+      })() : `${confirmBtn("sel", "Hapus", nSel)}
+      ${confirmBtn("bridge", "Buatan bridge", nBridge, "soft")}`}
+    </div>`;
+  el.querySelector(".cs-list").scrollTop = scrollTop;
+  if (focusSearch) {
+    const inp = el.querySelector("#csSearch");
+    inp.focus();
+    try { inp.setSelectionRange(caret, caret); } catch (_) {}
+  }
+}
+
+async function onChatsClick(ev) {
+  ev.stopPropagation();
+  const t = ev.target.closest("[data-cs]");
+  if (!t) return;
+  const a = t.dataset.cs;
+  if (a === "close") return closeChats();
+  if (a === "refresh") return openChats(chatSheet.acct);
+  if (a === "all") {
+    const list = visibleChats();
+    const on = list.every((c) => chatSheet.sel.has(c.cid));
+    list.forEach((c) => (on ? chatSheet.sel.delete(c.cid) : chatSheet.sel.add(c.cid)));
+    chatSheet.confirm = null;
+    return drawChats();
+  }
+  if (a === "pick-bridge") {
+    chatSheet.sel = new Set(chatSheet.chats.filter((c) => c.bridge).map((c) => c.cid));
+    chatSheet.confirm = null;
+    return drawChats();
+  }
+  if (a.startsWith("ask-")) {
+    const key = a.slice(4);
+    chatSheet.confirm = key;
+    drawChats();
+    setTimeout(() => { if (chatSheet.confirm === key) { chatSheet.confirm = null; drawChats(); } }, 5000);
+    return;
+  }
+  if (a.startsWith("do-")) {
+    const cids = a === "do-bridge" ? chatSheet.chats.filter((c) => c.bridge).map((c) => c.cid) : [...chatSheet.sel];
+    if (!cids.length) return;
+    const acct = chatSheet.acct;
+    chatSheet.busy = true;
+    chatSheet.confirm = null;
+    chatSheet.del = { total: cids.length, done: 0, fail: 0, pending: new Set(cids) };
+    drawChats();
+    const CH = 8;
+    let serverDown = false;
+    for (let k = 0; k < cids.length && chatSheet.acct === acct; k += CH) {
+      const part = cids.slice(k, k + CH);
+      try {
+        const r = await api("/ext/action", { action: "delete_chats", account: acct, cids: part });
+        const gone = new Set(r.deleted || []);
+        chatSheet.chats = chatSheet.chats.filter((c) => !gone.has(c.cid));
+        gone.forEach((c) => chatSheet.sel.delete(c));
+        chatSheet.del.done += gone.size;
+        chatSheet.del.fail += part.length - gone.size;
+      } catch (_) {
+        chatSheet.del.fail += part.length;
+        serverDown = true;
+      }
+      part.forEach((c) => chatSheet.del.pending.delete(c));
+      if (chatSheet.acct === acct) drawChats();
+      if (serverDown) break;
+    }
+    const d = chatSheet.del;
+    toast(serverDown ? "Gagal: server bridge mati" : d.fail ? `${d.done} terhapus, ${d.fail} gagal` : `${d.done} chat terhapus dari Gemini`);
+    chatSheet.del = null;
+    chatSheet.busy = false;
+    if (chatSheet.acct === acct) drawChats();
+  }
+}
+
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && chatSheet.acct !== null) closeChats(); });
+
+
+// ---------- long account names scroll sideways (ping-pong), phase kept across re-renders
+const MQ_SPEED = 28;   // px per second
+function applyMarquee() {
+  document.querySelectorAll(".name-row .email").forEach((box) => {
+    const mq = box.querySelector(".mq");
+    if (!mq) return;
+    const over = Math.ceil(mq.scrollWidth - box.clientWidth);
+    if (over > 3) {
+      const move = over / MQ_SPEED;                 // seconds moving one way
+      const total = (move + 1.6) * 2;               // + pause at each end
+      box.classList.add("marquee");
+      mq.style.setProperty("--mq-dist", `-${over + 2}px`);
+      mq.style.animationDuration = `${total.toFixed(2)}s`;
+      mq.style.animationDelay = `-${((Date.now() / 1000) % total).toFixed(2)}s`;
+    } else {
+      box.classList.remove("marquee");
+      mq.style.removeProperty("--mq-dist");
+    }
+  });
+}
+new MutationObserver(() => requestAnimationFrame(applyMarquee)).observe(document.getElementById("accounts") || document.body, { childList: true, subtree: true });
+window.addEventListener("resize", applyMarquee);

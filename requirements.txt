@@ -1,0 +1,8 @@
+fastapi>=0.115
+uvicorn>=0.30
+pywebview>=5.3
+pystray>=0.19
+pillow>=10.0
+psutil>=6.0
+pyyaml>=6.0
+qrcode>=7.4

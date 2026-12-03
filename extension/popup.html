@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="boot-splash" id="bootSplash" aria-hidden="true">
+    <div class="boot-core">
+      <div class="boot-glow"></div>
+      <svg class="boot-logo" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="gwbTileGrad" x1="40" y1="80" x2="472" y2="492" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#4285f4" />
+            <stop offset="100%" stop-color="#9b72cb" />
+          </linearGradient>
+          <filter id="gwbStarGlow" x="-30%" y="-30%" width="160%" height="160%">
+            <feDropShadow dx="0" dy="0" stdDeviation="12" flood-color="#ffffff" flood-opacity="0.7" />
+          </filter>
+        </defs>
+        <g class="bp-ear-l">
+          <polygon points="70,150 120,18 215,110" fill="#4285f4" stroke="#4285f4" stroke-width="18" stroke-linejoin="round" />
+          <polygon points="105,120 127,60 170,105" fill="#ffcde1" stroke="#ffcde1" stroke-width="8" stroke-linejoin="round" />
+        </g>
+        <g class="bp-ear-r">
+          <polygon points="442,150 392,18 297,110" fill="#9b72cb" stroke="#9b72cb" stroke-width="18" stroke-linejoin="round" />
+          <polygon points="407,120 385,60 342,105" fill="#ffcde1" stroke="#ffcde1" stroke-width="8" stroke-linejoin="round" />
+        </g>
+        <rect class="bp-tile" x="40" y="80" width="432" height="412" rx="110" fill="url(#gwbTileGrad)" />
+        <g class="bp-bridge" stroke="#ffffff" stroke-linecap="round">
+          <path class="bp-arc" d="M 140 434 Q 256 355 372 434" stroke-width="18" />
+          <line class="bp-p1" x1="150" y1="430" x2="150" y2="462" stroke-width="16" />
+          <line class="bp-p2" x1="362" y1="430" x2="362" y2="462" stroke-width="16" />
+          <line class="bp-base" x1="120" y1="462" x2="392" y2="462" stroke-width="18" />
+        </g>
+        <path class="bp-sparkle" filter="url(#gwbStarGlow)" fill="#ffffff"
+          d="M 256 132 Q 256 250 374 250 Q 256 250 256 368 Q 256 250 138 250 Q 256 250 256 132 Z" />
+      </svg>
+      <div class="boot-brand">
+        <div class="boot-title">Gemini Web Bridge</div>
+        <div class="boot-sub" id="bootSub">Menghubungkan sistem…</div>
+      </div>
+      <div class="boot-steps" id="bootSteps"></div>
+      <div class="boot-accts" id="bootAccts"></div>
+    </div>
+  </div>
+  <header>
+    <button class="logo-btn" id="logoBtn" data-tip="Cek ulang semua koneksi" aria-label="Cek ulang semua koneksi"><img src="icons/icon-48.png" alt="" class="logo" /></button>
+    <div class="title pywebview-drag-region">
+      <h1>Gemini Web Bridge</h1>
+      <div class="sub" id="sub">Hermes &harr; Gemini</div>
+    </div>
+    <button type="button" class="pill pill-btn" id="conn" data-tip="Klik untuk ganti status atau engine" aria-haspopup="menu" aria-expanded="false"><span id="connLbl">…</span></button>
+    <div class="win-actions">
+      <button class="win-btn" id="winReload" data-tip="Reload" aria-label="Reload"></button>
+      <button class="win-close" id="winClose" data-tip="Tutup" aria-label="Tutup"></button>
+    </div>
+  </header>
+
+  <section class="card row">
+    <div class="bridge-info">
+      <div class="label">Bridge</div>
+      <div class="hint" id="pauseHint">Hermes boleh kirim job</div>
+      <div class="hint hermes-hint" id="hermesHint">Mendeteksi Hermes…</div>
+    </div>
+    <div class="bridge-right">
+      <button class="sync-btn" id="syncHermes" data-tip="Sinkronkan ke Hermes" aria-label="Sinkronkan ke Hermes"></button>
+      <label class="switch"><input type="checkbox" id="active" /><span></span></label>
+    </div>
+  </section>
+
+  <section class="card crash-banner" id="crashBanner" hidden>
+    <div class="crash-ic" id="crashIc"></div>
+    <div class="crash-body">
+      <div class="label" id="crashTitle">Pulih dari penutupan mendadak</div>
+      <div class="hint" id="crashText"></div>
+    </div>
+    <button class="mini-pill" id="crashAck" data-tip="Tandai sudah dilihat">Oke</button>
+  </section>
+
+  <section class="card update-banner" id="updateBanner" hidden>
+    <div class="update-ic" id="updateIc"></div>
+    <div class="update-body">
+      <div class="label" id="updateTitle">Update tersedia</div>
+      <div class="hint" id="updateText"></div>
+    </div>
+    <div class="update-actions">
+      <button class="mini-btn primary" id="updateApplyBtn"></button>
+      <button class="mini-pill" id="updateDismiss" data-tip="Sembunyikan sementara">Nanti</button>
+    </div>
+  </section>
+
+  <section class="card login-banner" id="loginBanner" hidden>
+    <div class="row">
+      <div>
+        <div class="label">Login Google diperlukan</div>
+        <div class="hint">Belum ada akun Google yang login di aplikasi.</div>
+      </div>
+      <button class="mini-btn primary" id="loginBtn"></button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="label">Mode akun</div>
+    <div class="seg" id="mode">
+    </div>
+    <div class="hint" id="modeHint">Rotasi semua akun aktif + pindah otomatis kalau kena limit</div>
+  </section>
+
+  <section id="accounts"></section>
+
+  <section class="card stats" id="stats"></section>
+
+  <section class="card">
+    <div class="row head">
+      <div class="label">Aktivitas</div>
+      <button class="link" id="clearLog"></button>
+    </div>
+    <ul id="log"><li class="empty">Belum ada aktivitas</li></ul>
+  </section>
+
+  <section class="card" id="connCard">
+    <div class="row head">
+      <div class="label">Konektivitas</div>
+      <div class="conn-acts">
+        <button class="mini-pill" id="checkConn" data-tip="Cek koneksi Internet, Gemini, Hermes & MCP"></button>
+        <button class="mini-pill" id="reconnectBtn" data-tip="Hubungkan ulang browser, ekstensi & sinkronisasi"></button>
+      </div>
+    </div>
+    <div class="conn-banner" id="connStale" hidden>Backend lama masih jalan — tutup (Keluar) lalu buka lagi Gemini Web Bridge.</div>
+    <div class="conn-grid" id="connChips"></div>
+    <div class="tools-drawer" id="toolsDrawer" hidden></div>
+    <div class="ep-list">
+      <div class="ep-row">
+        <span class="ep-tag">Local</span>
+        <code class="ep-url" id="localUrlText">http://127.0.0.1:38480/v1</code>
+        <button class="mini-pill" id="copyLocalUrl" data-tip="Salin URL lokal"></button>
+      </div>
+      <div class="ep-row off" id="lanRow">
+        <span class="ep-tag">LAN</span>
+        <code class="ep-url" id="lanUrlText">Mati (PC ini saja)</code>
+        <button class="mini-pill" id="lanToggleBtn" data-tip="Aktifkan/matikan akses Wi-Fi/LAN">Aktifkan</button>
+      </div>
+      <div class="lan-bar" id="lanBar" hidden>
+        <button class="mini-pill" id="copyLanUrl" data-tip="Salin URL LAN"></button>
+        <button class="mini-pill" id="copyLanKey" data-tip="Salin API Key LAN"></button>
+        <button class="mini-pill" id="regenLanKey" data-tip="Buat API Key LAN baru"></button>
+        <button class="mini-pill" id="toggleQr" data-tip="Tampilkan QR Code untuk HP / klien lain"></button>
+      </div>
+    </div>
+    <div class="qr-drawer" id="qrDrawer" hidden>
+      <div class="qr-box" id="qrBox"></div>
+      <div class="qr-cap">Scan dari HP / klien lain · wajib Bearer API Key</div>
+    </div>
+  </section>
+
+  <section class="card settings-card">
+    <div class="label">Pengaturan</div>
+
+    <div class="set-group">Browser &amp; Daya</div>
+    <div class="row set">
+      <span>Browser tersembunyi</span>
+      <label class="switch sm"><input type="checkbox" id="hiddenBrowser" /><span></span></label>
+    </div>
+    <div class="row set">
+      <span>Mode hemat RAM (1 tab)</span>
+      <label class="switch sm"><input type="checkbox" id="lowRam" /><span></span></label>
+    </div>
+    <div class="row set">
+      <span>Pin tab Gemini bot</span>
+      <label class="switch sm"><input type="checkbox" id="pinTabs" /><span></span></label>
+    </div>
+    <div class="row set">
+      <span>Pulihkan otomatis</span>
+      <label class="switch sm"><input type="checkbox" id="autoRecover" /><span></span></label>
+    </div>
+
+    <div class="set-group">Integrasi &amp; Penjaga</div>
+    <div class="row set">
+      <div class="set-lbl">
+        <span>Tool lokal langsung</span>
+        <small class="set-sub" id="toolsSub">File · CMD · Obsidian · MCP</small>
+      </div>
+      <label class="switch sm"><input type="checkbox" id="localTools" /><span></span></label>
+    </div>
+    <div class="row set">
+      <div class="set-lbl">
+        <span>Skill Obsidian</span>
+        <small class="set-sub" id="skillsCount">memuat…</small>
+      </div>
+      <div class="set-right">
+        <button class="sync-btn" id="syncSkills" data-tip="Muat ulang skill Obsidian" aria-label="Muat ulang skill Obsidian"></button>
+        <label class="switch sm"><input type="checkbox" id="obsidianSkills" /><span></span></label>
+      </div>
+    </div>
+    <div class="row set">
+      <div class="set-lbl">
+        <span>Penjaga mati mendadak</span>
+        <small class="set-sub" id="crashSub">memuat…</small>
+      </div>
+      <button class="mini-pill" id="crashReset" data-tip="Reset penghitung" aria-label="Reset penghitung"></button>
+    </div>
+    <div class="row set">
+      <span>Cek update otomatis</span>
+      <label class="switch sm"><input type="checkbox" id="autoUpdate" /><span></span></label>
+    </div>
+    <div class="row set">
+      <div class="set-lbl">
+        <span>Pembaruan (GitHub)</span>
+        <small class="set-sub" id="updateRowTxt">memuat…</small>
+      </div>
+      <div class="set-right">
+        <button class="mini-pill" id="applyUpdateBtn" hidden data-tip="Unduh &amp; pasang update"></button>
+        <button class="mini-pill" id="checkUpdateBtn" data-tip="Cek pembaruan sekarang"></button>
+      </div>
+    </div>
+
+    <div class="set-group">Batas Waktu</div>
+    <div class="row set">
+      <span>Tidur otomatis saat idle</span>
+      <select id="idleSleep">
+        <option value="0">Mati</option><option value="3">3 mnt</option>
+        <option value="5">5 mnt</option><option value="10">10 mnt</option><option value="30">30 mnt</option>
+      </select>
+    </div>
+    <div class="row set">
+      <span>Jeda akun kena limit</span>
+      <select id="cooldown">
+        <option value="10">10 mnt</option><option value="30">30 mnt</option>
+        <option value="60">1 jam</option><option value="180">3 jam</option>
+      </select>
+    </div>
+  </section>
+
+  <footer>
+    <button id="openAll"></button>
+    <button id="resetSessions"></button>
+  </footer>
+  <div class="conn-menu" id="connMenu" role="menu" hidden></div>
+  <div class="toast" id="toast"></div>
+  <script src="icons.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

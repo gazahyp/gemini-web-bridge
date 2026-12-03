@@ -1,0 +1,1051 @@
+"""In-app Edge WebView2 worker & Google Login manager (zero external browser required)."""
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import ctypes.wintypes as wt
+import gc
+import json
+import threading
+import time
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+
+import webview
+
+
+def trim_process_ws(include_wv2: bool = False):
+    """Trim unused physical RAM (working set) from pythonw and optionally our WebView2 child processes."""
+    try:
+        gc.collect()
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetCurrentProcess.restype = wt.HANDLE
+        k32.SetProcessWorkingSetSize.argtypes = [wt.HANDLE, ctypes.c_size_t, ctypes.c_size_t]
+        k32.SetProcessWorkingSetSize.restype = wt.BOOL
+        empty = ctypes.c_size_t(-1).value
+        k32.SetProcessWorkingSetSize(k32.GetCurrentProcess(), empty, empty)
+        if include_wv2:
+            import psutil
+            k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+            k32.OpenProcess.restype = wt.HANDLE
+            k32.CloseHandle.argtypes = [wt.HANDLE]
+            for p in psutil.process_iter(["pid", "name", "cmdline"]):
+                if (p.info.get("name") or "").lower() != "msedgewebview2.exe":
+                    continue
+                cl = " ".join(p.info.get("cmdline") or []).lower()
+                if "webview-data" not in cl:
+                    continue
+                h = k32.OpenProcess(0x0100 | 0x0400, False, int(p.info["pid"]))
+                if h:
+                    try:
+                        k32.SetProcessWorkingSetSize(h, empty, empty)
+                    finally:
+                        k32.CloseHandle(h)
+    except Exception:
+        pass
+
+
+def set_wv_mem_state(win: webview.Window | None, low: bool = True, suspend: bool | None = None):
+    """Adjust CoreWebView2.MemoryUsageTargetLevel and optionally TrySuspendAsync/Resume on the UI thread."""
+    if win is None:
+        return
+    try:
+        native = getattr(win, "native", None)
+        if native is None:
+            return
+
+        def _apply():
+            try:
+                from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel
+            except Exception:
+                CoreWebView2MemoryUsageTargetLevel = None
+            form_hidden = not bool(getattr(native, "Visible", True))
+            stack = [native]
+            while stack:
+                ctrl = stack.pop()
+                cw = getattr(ctrl, "CoreWebView2", None)
+                if cw is not None:
+                    try:
+                        if CoreWebView2MemoryUsageTargetLevel is not None:
+                            cw.MemoryUsageTargetLevel = (
+                                CoreWebView2MemoryUsageTargetLevel.Low
+                                if low
+                                else CoreWebView2MemoryUsageTargetLevel.Normal
+                            )
+                        if suspend is False:
+                            if getattr(cw, "IsSuspended", False):
+                                cw.Resume()
+                        elif suspend is True:
+                            if form_hidden and not getattr(cw, "IsSuspended", False):
+                                cw.TrySuspendAsync()
+                    except Exception:
+                        pass
+                try:
+                    for ch in ctrl.Controls:
+                        stack.append(ch)
+                except Exception:
+                    pass
+
+        if getattr(native, "InvokeRequired", False):
+            from System import Action
+            native.Invoke(Action(_apply))
+        else:
+            _apply()
+    except Exception:
+        pass
+
+
+def _content_js_source(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def apply_dark_chrome(win: webview.Window, icon_ico: Path | None = None, toolwindow: bool = False):
+    """Apply dark Win11 titlebar + Gemini icon to a WebView2 WinForms window."""
+    try:
+        native = getattr(win, "native", None)
+        if native is None:
+            return
+
+        def _apply():
+            hwnd = int(native.Handle.ToInt64())
+            u32 = ctypes.WinDLL("user32", use_last_error=True)
+            if toolwindow:
+                ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)
+                u32.SetWindowLongW(wt.HWND(hwnd), -20, (ex & ~0x00040000) | 0x00000080)
+            if icon_ico and icon_ico.exists():
+                h_sm = u32.LoadImageW(None, str(icon_ico), 1, 16, 16, 0x00000010)
+                h_lg = u32.LoadImageW(None, str(icon_ico), 1, 48, 48, 0x00000010)
+                if h_sm:
+                    u32.SendMessageW(wt.HWND(hwnd), 0x0080, 0, h_sm)
+                if h_lg:
+                    u32.SendMessageW(wt.HWND(hwnd), 0x0080, 1, h_lg)
+            dwm = ctypes.WinDLL("dwmapi")
+            dark = ctypes.c_int(1)
+            dwm.DwmSetWindowAttribute(wt.HWND(hwnd), ctypes.c_uint(20), ctypes.byref(dark), ctypes.sizeof(dark))
+            cap = ctypes.c_int(0x0017110F)
+            dwm.DwmSetWindowAttribute(wt.HWND(hwnd), ctypes.c_uint(35), ctypes.byref(cap), ctypes.sizeof(cap))
+            bdr = ctypes.c_int(0x00402F2A)
+            dwm.DwmSetWindowAttribute(wt.HWND(hwnd), ctypes.c_uint(34), ctypes.byref(bdr), ctypes.sizeof(bdr))
+
+        if getattr(native, "InvokeRequired", False):
+            from System import Action
+            native.Invoke(Action(_apply))
+        else:
+            _apply()
+    except Exception:
+        pass
+
+
+class _WorkerApi:
+    """JS bridge exposed inside hidden Gemini workers and the in-app login window."""
+
+    def __init__(self, engine: "WebViewEngine"):
+        self._eng = engine
+
+    def gwb_sleep(self, ms: int) -> bool:
+        time.sleep(max(0, min(int(ms or 0), 30000)) / 1000.0)
+        return True
+
+    def gwb_trace(self, job_id: str, step: str) -> bool:
+        if job_id:
+            self._eng.log(f"  trace {str(job_id)[:6]} [wv2] {step}")
+            try:
+                self._eng.server.progress_from_trace(str(job_id), str(step))
+            except Exception:
+                pass
+        return True
+
+    def gwb_finish(self, job_id: str, payload_json: str) -> bool:
+        self._eng._complete_pending(str(job_id or ""), str(payload_json or "{}"))
+        return True
+
+
+class WebViewEngine:
+    """Runs Gemini Web tabs inside hidden WebView2 windows + an in-app Google Login window."""
+
+    def __init__(self, content_js_path: Path, icon_ico: Path | None, log_fn, server_mod):
+        self.content_js_path = content_js_path
+        self.icon_ico = icon_ico
+        self.log = log_fn
+        self.server = server_mod
+
+        self.started = threading.Event()
+        self.quitting = False
+        self.sleeping = False
+
+        self._api = _WorkerApi(self)
+        self._global_lock = threading.Lock()
+        self._acct_locks: dict[int, threading.Lock] = {}
+        self.workers: dict[int, webview.Window] = {}
+        self.worker_loaded: dict[int, threading.Event] = {}
+        self.busy_accts: set[int] = set()
+
+        self.login_win: webview.Window | None = None
+        self.login_loaded = threading.Event()
+        self.login_visible = False
+        self.view_wins: dict[str, webview.Window] = {}
+        self.view_visible: dict[str, bool] = {}
+        self._view_lock = threading.Lock()
+        self.needs_login = False
+        self.needs_captcha = False
+        self._sorry_until = 0.0
+
+        self._pending: dict[str, tuple[threading.Event, dict]] = {}
+        self._pending_lock = threading.Lock()
+        self._quota_cache: dict[int, tuple[float, dict]] = {}
+
+        self._cache_file = self.content_js_path.parent.parent / "accounts_cache.json"
+        self.last_worker_use = 0.0
+        self._cache_loaded_at = 0.0
+        self._last_reg_ok = 0.0
+        self._load_accounts_cache()
+
+    def _load_accounts_cache(self):
+        try:
+            if not self._cache_file.exists():
+                return
+            data = json.loads(self._cache_file.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return
+            ts = float(data.get("saved_at") or 0)
+            glist = data.get("google_accounts") or []
+            accts = data.get("accounts") or {}
+            if isinstance(glist, list) and glist:
+                self.server.S.google_accounts = glist
+                self.needs_login = False
+            if isinstance(accts, dict):
+                for k, v in accts.items():
+                    try:
+                        idx = int(k)
+                        if isinstance(v, dict):
+                            self.server.S.accounts[idx] = {**v, "last_seen": time.time()}
+                            if isinstance(v.get("quota"), dict):
+                                self._quota_cache[idx] = (ts or time.time(), v["quota"])
+                    except Exception:
+                        pass
+            self._cache_loaded_at = ts
+            if self.server.S.google_accounts:
+                self._last_reg_ok = ts
+        except Exception:
+            pass
+
+    def _save_accounts_cache(self):
+        try:
+            payload = {
+                "saved_at": time.time(),
+                "google_accounts": self.server.S.google_accounts,
+                "accounts": {str(k): v for k, v in self.server.S.accounts.items()},
+            }
+            import crashguard
+            crashguard.atomic_write_json(self._cache_file, payload, indent=None)
+        except Exception:
+            pass
+
+    def _lock_for(self, acct: int) -> threading.Lock:
+        with self._global_lock:
+            if acct not in self._acct_locks:
+                self._acct_locks[acct] = threading.Lock()
+            return self._acct_locks[acct]
+
+    def _complete_pending(self, job_id: str, payload_json: str):
+        try:
+            data = json.loads(payload_json)
+        except Exception:
+            data = {"ok": False, "error": "invalid worker JSON"}
+        with self._pending_lock:
+            entry = self._pending.get(job_id)
+        if entry:
+            ev, box = entry
+            box["data"] = data
+            ev.set()
+
+    def _call_any_js(self, win: webview.Window, msg: dict, timeout: float = 600.0):
+        jid = msg.get("id") or uuid.uuid4().hex
+        msg["id"] = jid
+        ev = threading.Event()
+        box: dict = {}
+        with self._pending_lock:
+            self._pending[jid] = (ev, box)
+        try:
+            self._inject(win)
+            payload = json.dumps(msg, ensure_ascii=False)
+            ok = win.evaluate_js(f"window.__gwbWvHandle && window.__gwbWvHandle({payload})")
+            if not ok:
+                return {"ok": False, "error": "worker script tidak aktif"}
+            if not ev.wait(timeout=timeout):
+                return {"ok": False, "error": "timeout menunggu WebView2 worker"}
+            return box.get("data")
+        finally:
+            with self._pending_lock:
+                self._pending.pop(jid, None)
+
+    def is_ready(self) -> bool:
+        return self.started.is_set() and not self.sleeping
+
+    def browser_mode(self) -> str:
+        if self.login_visible or any(self.view_visible.values()):
+            return "visible"
+        if self.sleeping:
+            return "stopped"
+        if self.workers and not self.server.S.settings.get("hidden_browser", True):
+            return "visible"
+        return "hidden"
+
+    def start(self):
+        """Called by pywebview once the GUI loop is live."""
+        self.started.set()
+        if self.server.S.settings.get("engine_mode", "webview2") == "brave":
+            self.sleeping = True
+            self.log("wvengine: standby (engine aktif: Brave headless)")
+        else:
+            self.log("wvengine: Edge WebView2 worker aktif (tanpa Brave, hemat RAM)")
+        if self.server.S.google_accounts:
+            try:
+                self.server.hermes_sync.sync(self.server._slot_prefixes(), self.server.PORT, self.log, self.server.base_model_ids(), False)
+            except Exception:
+                pass
+        threading.Thread(target=self._heartbeat_loop, daemon=True, name="gwb-wv-hb").start()
+
+    def _inject(self, win: webview.Window) -> bool:
+        try:
+            src = _content_js_source(self.content_js_path)
+            win.evaluate_js(src)
+            return True
+        except Exception as e:
+            self.log("wvengine: gagal inject content.js:", repr(e))
+            return False
+
+    @staticmethod
+    def _is_gemini_host(url: str) -> bool:
+        try:
+            host = urllib.parse.urlsplit(str(url or "")).netloc.lower()
+            return host == "gemini.google.com" or host.endswith(".gemini.google.com")
+        except Exception:
+            return False
+
+    @staticmethod
+    def _is_sorry_url(url: str) -> bool:
+        low = str(url or "").lower()
+        return "google.com/sorry" in low
+
+    def _wait_ready_tab(self, win: webview.Window, acct: int, timeout: float = 25.0) -> dict:
+        deadline = time.time() + timeout
+        while time.time() < deadline and not self.quitting:
+            url = ""
+            try:
+                url = win.get_current_url() or ""
+            except Exception:
+                pass
+            if self._is_sorry_url(url):
+                self.needs_captcha = True
+                self.needs_login = False
+                self._sorry_until = time.time() + 180
+                raise RuntimeError("Google meminta verifikasi CAPTCHA (google.com/sorry) — buka tab Gemini di aplikasi untuk menyelesaikan")
+            if "accounts.google.com" in url:
+                self.needs_login = True
+                raise RuntimeError(f"akun u{acct} belum login — klik Login Akun di aplikasi")
+            if self._is_gemini_host(url):
+                self._inject(win)
+                try:
+                    info = win.evaluate_js("window.__gwbWvHandle ? window.__gwbWvHandle({type:'GWB_PING'}) : null")
+                    if isinstance(info, dict) and info.get("ready"):
+                        if info.get("signedOut"):
+                            self.needs_login = True
+                            raise RuntimeError(f"akun u{acct} belum login di Gemini")
+                        if info.get("hasInput") or (deadline - time.time() < 6.0):
+                            self.needs_login = False
+                            self.needs_captcha = False
+                            self._sorry_until = 0.0
+                            return info
+                except RuntimeError:
+                    raise
+                except Exception:
+                    pass
+            time.sleep(0.4)
+        raise RuntimeError("halaman Gemini di WebView2 lambat / belum siap")
+
+    def _destroy_win(self, w: webview.Window | None):
+        if w is None:
+            return
+        try:
+            setattr(w, "_gwb_destroying", True)
+        except Exception:
+            pass
+        try:
+            w.hide()
+        except Exception:
+            pass
+        try:
+            w.destroy()
+        except Exception:
+            pass
+
+    def _ensure_worker(self, acct: int, target_url: str | None = None, new_chat: bool = False, show: bool = False) -> webview.Window:
+        # one creator per account: startup account-refresh and a job used to build two windows at once
+        locks = self.__dict__.setdefault("_worker_locks", {})
+        lk = locks.setdefault(acct, threading.RLock())
+        with lk:
+            return self._ensure_worker_locked(acct, target_url, new_chat, show)
+
+    def _ensure_worker_locked(self, acct: int, target_url: str | None = None, new_chat: bool = False, show: bool = False) -> webview.Window:
+        self.started.wait(timeout=15)
+        self.last_worker_use = time.time()
+        desired = target_url or f"https://gemini.google.com/u/{acct}/app"
+        w = self.workers.get(acct)
+        ev = self.worker_loaded.get(acct)
+        created = False
+
+        if w is None:
+            ev = threading.Event()
+            self.worker_loaded[acct] = ev
+            want_hidden = not show and bool(self.server.S.settings.get("hidden_browser", True))
+            w = webview.create_window(
+                f"Gemini Worker u{acct}",
+                url=desired,
+                width=1160,
+                height=780,
+                resizable=True,
+                frameless=False,
+                on_top=False,
+                hidden=want_hidden,
+                js_api=self._api,
+                background_color="#0f1117",
+            )
+
+            def _on_close(_a=acct, _w=w):
+                if self.quitting or getattr(_w, "_gwb_destroying", False):
+                    return True
+                try:
+                    _w.hide()
+                    set_wv_mem_state(_w, low=True, suspend=True)
+                except Exception:
+                    pass
+                return False
+
+            def _on_loaded(_a=acct, _w=w, _ev=ev):
+                apply_dark_chrome(_w, self.icon_ico, toolwindow=True)
+                self._inject(_w)
+                _ev.set()
+
+            w.events.before_show += lambda _w=w: (apply_dark_chrome(_w, self.icon_ico, toolwindow=True), set_wv_mem_state(_w, low=False, suspend=False))
+            w.events.closing += _on_close
+            w.events.loaded += _on_loaded
+            self.workers[acct] = w
+            created = True
+
+        if not created:
+            set_wv_mem_state(w, low=False, suspend=False)
+            try:
+                cur = (w.get_current_url() or "").split("?")[0]
+            except Exception:
+                cur = ""
+            if new_chat or (target_url and cur != target_url.split("?")[0]) or ("gemini.google.com" not in cur):
+                ev.clear()
+                w.load_url(desired)
+            if show or not self.server.S.settings.get("hidden_browser", True):
+                try:
+                    w.show()
+                except Exception:
+                    pass
+            else:
+                try:
+                    w.hide()
+                except Exception:
+                    pass
+
+        cold = created
+        t0 = time.time()
+        got = ev.wait(timeout=60 if cold else 25)
+        ev_names = {n: getattr(w.events, n).is_set() for n in ("shown", "loaded", "_pywebviewready") if hasattr(w.events, n)}
+        self.log(f"wvengine: worker u{acct} {'baru' if cold else 'lama'} loaded={got} {time.time()-t0:.1f}s events={ev_names}")
+        try:
+            self._wait_ready_tab(w, acct, timeout=60 if cold else 25)
+        except Exception as e:
+            el = str(e).lower()
+            if any(k in el for k in ("belum login", "sorry", "captcha")) or getattr(self, "_recreating", False):
+                raise
+            # dead/half-started WebView2 window (e.g. "Main window failed to start"): rebuild once
+            self.log(f"wvengine: worker u{acct} tidak siap ({e!r}) -> dibuat ulang")
+            self.workers.pop(acct, None)
+            self.worker_loaded.pop(acct, None)
+            self._destroy_win(w)
+            time.sleep(1.5)
+            self._recreating = True
+            try:
+                return self._ensure_worker_locked(acct, target_url, new_chat, show)
+            finally:
+                self._recreating = False
+        return w
+
+    def _call_async_js(self, win: webview.Window, msg: dict, timeout: float = 600.0) -> dict:
+        res = self._call_any_js(win, msg, timeout=timeout)
+        return res if isinstance(res, dict) else {"ok": False, "error": "hasil worker kosong", "raw": res}
+
+    def _resolve_media_with_cookies(self, win: webview.Window, items: list[dict]) -> list[dict]:
+        import base64
+        out = []
+        cookie_hdr = ""
+        try:
+            cookies = win.get_cookies()
+            pairs = []
+            for c in cookies or []:
+                for k, v in c.items():
+                    pairs.append(f"{k}={v.value}")
+            cookie_hdr = "; ".join(pairs)
+        except Exception:
+            pass
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            if it.get("data") or not it.get("url"):
+                out.append(it)
+                continue
+            try:
+                hdrs = {"User-Agent": "Mozilla/5.0"}
+                if cookie_hdr:
+                    hdrs["Cookie"] = cookie_hdr
+                got = None
+                for u in self._media_url_variants(win, it["url"]):
+                    req = urllib.request.Request(u, headers=hdrs)
+                    with urllib.request.urlopen(req, timeout=60) as r:
+                        raw = r.read(60 * 1024 * 1024)
+                        ct = (r.headers.get("Content-Type") or "").split(";")[0].strip()
+                    if raw and "html" not in ct.lower() and not raw[:200].lstrip().lower().startswith((b"<!doctype", b"<html")):
+                        got = {**it, "mime": ct or it.get("mime") or "", "data": base64.b64encode(raw).decode("ascii")}
+                        break
+                    self.log(f"wvengine: media {u[:90]} -> {ct or '?'} (bukan file media, coba varian lain)")
+                if got:
+                    out.append(got)
+                    continue
+                self.log("wvengine: media hanya dapat halaman login:", str(it.get("url", ""))[:120])
+            except Exception as e:
+                self.log("wvengine: fetch media gagal:", str(it.get("url", ""))[:80], repr(e))
+            out.append(it)
+        return out
+
+    def _media_url_variants(self, win, url: str) -> list[str]:
+        """Same URL plus authuser=N of the worker's account (multi-login: default authuser=0 gets the wrong session)."""
+        import re as _re
+        acct = None
+        try:
+            m = _re.search(r"/u/(\d+)/", win.get_current_url() or "")
+            acct = m.group(1) if m else None
+        except Exception:
+            pass
+        out = [url]
+        if acct is not None and "authuser=" not in url:
+            out.append(url + ("&" if "?" in url else "?") + f"authuser={acct}")
+        return out
+
+    def _trim_idle_workers(self, keep_acct: int | None = None, force: bool = False):
+        if not force and not self.server.S.settings.get("low_ram", True):
+            return
+        removed = False
+        for a in list(self.workers.keys()):
+            if (keep_acct is None or a != keep_acct) and a not in self.busy_accts:
+                w = self.workers.pop(a, None)
+                self.worker_loaded.pop(a, None)
+                if w is not None:
+                    self._destroy_win(w)
+                    removed = True
+        if removed:
+            trim_process_ws()
+
+    def _window_title(self, url: str | None = None) -> str:
+        import re as _re
+        u = str(url or "")
+        m = _re.search(r"/u/(\d+)(?:/|$|\?)", u)
+        if m:
+            idx = int(m.group(1))
+            em = (self.server.S.accounts.get(idx) or {}).get("email") or next(
+                (g.get("email") for g in (self.server.S.google_accounts or []) if int(g.get("index", -1)) == idx),
+                None,
+            )
+            if em:
+                return f"Gemini Web Bridge ({em})"
+        return "Gemini Web Bridge"
+
+    def _bring_front(self, w: webview.Window):
+        try:
+            native = getattr(w, "native", None)
+            if native is None:
+                return
+            def _do():
+                try:
+                    import System.Windows.Forms as wf
+                    if native.WindowState == wf.FormWindowState.Minimized:
+                        native.WindowState = wf.FormWindowState.Normal
+                    native.Show()
+                    native.BringToFront()
+                    native.Activate()
+                except Exception:
+                    pass
+                try:
+                    hwnd = int(native.Handle.ToInt64())
+                    u32 = ctypes.WinDLL("user32", use_last_error=True)
+                    u32.ShowWindow(wt.HWND(hwnd), 9)  # SW_RESTORE
+                    u32.SetForegroundWindow(wt.HWND(hwnd))
+                except Exception:
+                    pass
+            if getattr(native, "InvokeRequired", False):
+                from System import Action
+                native.Invoke(Action(_do))
+            else:
+                _do()
+        except Exception:
+            pass
+
+    def _open_view_window(self, key: str, url: str, x: int | None = None, y: int | None = None, reload_if_same: bool = False):
+        self.started.wait(timeout=15)
+        self.sleeping = False
+        self.server.S.sleeping = False
+        title = self._window_title(url)
+        with self._view_lock:
+            w = self.view_wins.get(key)
+            if w is None:
+                kw = {}
+                if x is not None and y is not None:
+                    kw["x"] = int(x)
+                    kw["y"] = int(y)
+                w = webview.create_window(
+                    title,
+                    url=url,
+                    width=980,
+                    height=720,
+                    resizable=True,
+                    frameless=False,
+                    on_top=False,
+                    hidden=False,
+                    js_api=self._api,
+                    background_color="#0f1117",
+                    **kw,
+                )
+
+                def _on_close(_w=w, _k=key):
+                    if self.quitting or getattr(_w, "_gwb_destroying", False):
+                        return True
+                    self.view_visible[_k] = False
+                    if _k == "login":
+                        self.login_visible = False
+                    try:
+                        _w.hide()
+                        set_wv_mem_state(_w, low=True, suspend=True)
+                    except Exception:
+                        pass
+                    def _after_view_close():
+                        self.refresh_accounts(fresh=True)
+                        if self.server.S.settings.get("low_ram", True) and not self.busy_accts:
+                            self._trim_idle_workers(None)
+                        trim_process_ws()
+                    threading.Thread(target=_after_view_close, daemon=True).start()
+                    return False
+
+                def _on_loaded(_w=w, _k=key):
+                    apply_dark_chrome(_w, self.icon_ico, toolwindow=False)
+                    self._bring_front(_w)
+                    if _k == "login":
+                        self.login_loaded.set()
+                    try:
+                        cur = _w.get_current_url() or ""
+                    except Exception:
+                        cur = ""
+                    try:
+                        _w.set_title(self._window_title(cur or url))
+                    except Exception:
+                        pass
+                    if self._is_gemini_host(cur):
+                        self.needs_captcha = False
+                        self._sorry_until = 0.0
+                        self._inject(_w)
+                        threading.Thread(target=lambda: self.refresh_accounts(fresh=True, source_win=_w), daemon=True).start()
+
+                w.events.before_show += lambda _w=w: (apply_dark_chrome(_w, self.icon_ico, toolwindow=False), set_wv_mem_state(_w, low=False, suspend=False))
+                w.events.closing += _on_close
+                w.events.loaded += _on_loaded
+                self.view_wins[key] = w
+                self.view_visible[key] = True
+                if key == "login":
+                    self.login_win = w
+                    self.login_visible = True
+                self._bring_front(w)
+                return
+
+            self.view_visible[key] = True
+            if key == "login":
+                self.login_visible = True
+            set_wv_mem_state(w, low=False, suspend=False)
+            try:
+                w.set_title(title)
+            except Exception:
+                pass
+            try:
+                cur = (w.get_current_url() or "").split("?")[0]
+            except Exception:
+                cur = ""
+            if reload_if_same or not cur or (key != "login" and f"/{key}/" not in cur):
+                w.load_url(url)
+            try:
+                if x is not None and y is not None:
+                    w.move(int(x), int(y))
+                w.show()
+                apply_dark_chrome(w, self.icon_ico, toolwindow=False)
+                self._bring_front(w)
+            except Exception:
+                pass
+
+    def open_account_win(self, acct: int, stagger_idx: int = 0):
+        """Open/focus a dedicated WebView2 window for slot account *acct*."""
+        x = 70 + (stagger_idx % 5) * 44
+        y = 40 + (stagger_idx % 5) * 34
+        self._open_view_window(f"u{int(acct)}", f"https://gemini.google.com/u/{int(acct)}/app", x=x, y=y, reload_if_same=False)
+
+    def open_login(self, url: str | None = None):
+        """Show the in-app Gemini / Account window inside the app (no Brave)."""
+        target = url or "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fgemini.google.com%2Fapp"
+        self._open_view_window("login", target, reload_if_same=True)
+
+    def set_hidden_mode(self, hidden: bool):
+        if hidden:
+            for k, w in list(self.view_wins.items()):
+                if self.view_visible.get(k):
+                    try:
+                        w.hide()
+                        set_wv_mem_state(w, low=True, suspend=True)
+                    except Exception:
+                        pass
+                    self.view_visible[k] = False
+            self.login_visible = False
+            for w in list(self.workers.values()):
+                try:
+                    w.hide()
+                    set_wv_mem_state(w, low=True, suspend=True)
+                except Exception:
+                    pass
+            trim_process_ws()
+        else:
+            # Reveal active worker or open Gemini/Login window cleanly inside the app
+            if self.workers:
+                for w in list(self.workers.values()):
+                    try:
+                        set_wv_mem_state(w, low=False, suspend=False)
+                        w.show()
+                    except Exception:
+                        pass
+            elif self.view_wins:
+                for k, w in list(self.view_wins.items()):
+                    try:
+                        set_wv_mem_state(w, low=False, suspend=False)
+                        w.show()
+                        self.view_visible[k] = True
+                        if k == "login":
+                            self.login_visible = True
+                        self._bring_front(w)
+                    except Exception:
+                        pass
+            else:
+                self.open_login("https://gemini.google.com/u/0/app")
+
+    def wake(self, show: bool = False):
+        if self.server.S.settings.get("engine_mode", "webview2") == "brave":
+            return
+        self.sleeping = False
+        self.server.S.sleeping = False
+        self.server.S.last_poll = time.time()
+        if show:
+            self.set_hidden_mode(False)
+        else:
+            self.set_hidden_mode(True)
+            threading.Thread(target=lambda: self.refresh_accounts(fresh=False), daemon=True).start()
+
+    def sleep_all(self, reason: str = "manual"):
+        self.sleeping = True
+        self.server.S.sleeping = True
+        for k in list(self.view_wins.keys()):
+            self._destroy_win(self.view_wins.pop(k, None))
+            self.view_visible.pop(k, None)
+        if self.login_win is not None:
+            self._destroy_win(self.login_win)
+            self.login_win = None
+            self.login_visible = False
+        for a in list(self.workers.keys()):
+            w = self.workers.pop(a, None)
+            self.worker_loaded.pop(a, None)
+            self._destroy_win(w)
+        trim_process_ws()
+        self.log(f"wvengine: worker ditidurkan ({reason}, 0 MB worker RAM)")
+
+    def refresh_accounts(self, fresh: bool = False, source_win: webview.Window | None = None):
+        if self.sleeping or self.quitting or not self.started.is_set() or self.server.S.settings.get("engine_mode", "webview2") == "brave":
+            return
+        if source_win is None and time.time() < self._sorry_until:
+            return
+        if not fresh and source_win is None and not self.needs_login and not self.needs_captcha and self.server.S.google_accounts:
+            if time.time() - self._last_reg_ok < 1800:
+                return
+        spawned_here = False
+        try:
+            slots = self.server.slots()
+            primary = slots[0] if slots else 0
+            w = source_win or self.workers.get(primary) or (next(iter(self.workers.values())) if self.workers else None)
+            if w is None:
+                spawned_here = True
+                with self._lock_for(primary):
+                    w = self._ensure_worker(primary, show=not self.server.S.settings.get("hidden_browser", True))
+            cur = ""
+            try:
+                cur = w.get_current_url() or ""
+            except Exception:
+                pass
+            if self._is_sorry_url(cur):
+                self.needs_captcha = True
+                self.needs_login = False
+                self._sorry_until = time.time() + 180
+                self.log(f"wvengine refresh: Google meminta CAPTCHA ({cur[:100]}) -> pertahankan cache akun")
+                return
+            if not self._is_gemini_host(cur):
+                self.log(f"wvengine refresh: URL bukan gemini ({cur[:120]})")
+                if "accounts.google.com" in cur:
+                    self.needs_login = True
+                return
+
+            self.server.S.last_poll = time.time()
+            self._inject(w)
+
+            ping = w.evaluate_js("window.__gwbWvHandle ? window.__gwbWvHandle({type:'GWB_PING'}) : null")
+            if isinstance(ping, dict) and ping.get("ready") and not ping.get("signedOut") and ping.get("email"):
+                self.needs_login = False
+                acct = int(ping.get("account", primary))
+                prev = self.server.S.accounts.get(acct, {})
+                em = ping.get("email") or prev.get("email")
+                if em and em != prev.get("email"):
+                    self.log(f"akun u{acct} terdeteksi: {em}")
+                q = None
+                now = time.time()
+                cached = self._quota_cache.get(acct)
+                if (fresh and (not cached or now - cached[0] > 60)) or not cached or now - cached[0] > 600:
+                    q_res = self._call_async_js(w, {"type": "GWB_QUOTA"}, timeout=15)
+                    if isinstance(q_res, dict) and ("items" in q_res or "ok" in q_res):
+                        q = q_res
+                        self._quota_cache[acct] = (now, q)
+                        if q != prev.get("quota"):
+                            self.log(f"kuota u{acct}:", json.dumps(q, ensure_ascii=False)[:500])
+                else:
+                    q = cached[1]
+                self.server.S.accounts[acct] = {
+                    "email": em,
+                    "url": cur,
+                    "last_seen": now,
+                    "quota": q or prev.get("quota"),
+                }
+
+            raw_list = self._call_any_js(w, {"type": "GWB_ACCOUNTS"}, timeout=20)
+            if isinstance(raw_list, list) and raw_list:
+                self.needs_login = False
+                self._last_reg_ok = time.time()
+                desc = [(g.get("index"), g.get("email"), g.get("key")) for g in raw_list if isinstance(g, dict)]
+                if desc != getattr(self.server.S, "_last_gacc", None):
+                    self.server.S._last_gacc = desc
+                    self.log("akun Google di WebView2:", desc)
+                self.server.S.google_accounts = [
+                    {"index": int(g.get("index", 0)), "email": str(g.get("email", "")), "name": "", "photo": ""}
+                    for g in raw_list if isinstance(g, dict)
+                ]
+                for g in self.server.S.google_accounts:
+                    a = self.server.S.accounts.get(g["index"])
+                    if a is not None and not a.get("email"):
+                        a["email"] = g["email"]
+                    elif a is None and g["email"]:
+                        self.server.S.accounts[g["index"]] = {
+                            "email": g["email"],
+                            "url": f"https://gemini.google.com/u/{g['index']}/app",
+                            "last_seen": time.time(),
+                            "quota": (self._quota_cache.get(g["index"]) or (0, None))[1],
+                        }
+                self._save_accounts_cache()
+                try:
+                    self.server.sync_slots_to_detected()
+                except Exception:
+                    pass
+                try:
+                    self.server.hermes_sync.sync(self.server._slot_prefixes(), self.server.PORT, self.log, self.server.base_model_ids(), False)
+                except Exception:
+                    pass
+            elif isinstance(raw_list, list):
+                self.log(f"wvengine refresh: GWB_ACCOUNTS kosong (cur={cur[:90]}, ping={ping})")
+                if not isinstance(ping, dict) or ping.get("signedOut") or not ping.get("email"):
+                    self.needs_login = True
+                    self.server.S.google_accounts = []
+                    self.server.S.accounts.clear()
+            else:
+                self.log(f"wvengine refresh: GWB_ACCOUNTS gagal ({raw_list}) -> pertahankan cache")
+        except Exception as e:
+            if "sorry" in str(e).lower() or "captcha" in str(e).lower():
+                self.log(f"wvengine refresh: {e}")
+                self.needs_captcha = True
+                self.needs_login = False
+            elif "belum login" in str(e):
+                self.log(f"wvengine refresh: {e}")
+                self.needs_login = True
+            else:
+                self.log("wvengine refresh error:", repr(e))
+        finally:
+            if spawned_here and self.server.S.settings.get("low_ram", True) and not self.busy_accts:
+                self._trim_idle_workers(None)
+
+    def _heartbeat_loop(self):
+        time.sleep(1.2)
+        cache_fresh = bool(self.server.S.google_accounts) and (time.time() - self._cache_loaded_at < 86400)
+        last_reg = time.time() if cache_fresh else 0.0
+        suspended_once = False
+        trim_process_ws()
+        while not self.quitting:
+            try:
+                if not self.sleeping and self.server.S.settings.get("engine_mode", "webview2") != "brave":
+                    now = time.time()
+                    self.server.S.last_poll = now
+                    if not self.server.S.google_accounts and not self.needs_captcha and not self.needs_login and (now - last_reg > 1800):
+                        last_reg = now
+                        self.refresh_accounts(fresh=False)
+                        suspended_once = False
+                    elif self.workers and not self.busy_accts and (now - self.last_worker_use > float(self.server.S.settings.get("park_after_s", 600))):
+                        if self.server.S.settings.get("low_ram", True):
+                            self._trim_idle_workers(None)
+                            self.log(f"wvengine: worker idle diparkir (>{int(float(self.server.S.settings.get('park_after_s', 600)))}d)")
+                            suspended_once = True
+                        elif not suspended_once:
+                            for w in list(self.workers.values()):
+                                try:
+                                    w.hide()
+                                    set_wv_mem_state(w, low=True, suspend=True)
+                                except Exception:
+                                    pass
+                            trim_process_ws()
+                            suspended_once = True
+                else:
+                    time.sleep(1.0)
+                    continue
+            except Exception:
+                pass
+            time.sleep(5.0)
+
+    def submit_job(self, job: dict, timeout: float = 600.0) -> dict:
+        kind = job.get("kind", "run")
+        acct = int(job.get("account", 0))
+        if kind == "cmd":
+            cmd = str(job.get("cmd") or "")
+            if cmd == "GWB_REGISTER":
+                self.refresh_accounts(fresh=bool(job.get("fresh")))
+                return {"id": job.get("id"), "ok": True}
+            if cmd == "GWB_ADD_ACCOUNT":
+                self.open_login("https://accounts.google.com/AddSession?continue=https%3A%2F%2Fgemini.google.com%2Fapp")
+                return {"id": job.get("id"), "ok": True}
+            if cmd == "GWB_OPEN":
+                if job.get("focus"):
+                    self.open_account_win(acct)
+                else:
+                    with self._lock_for(acct):
+                        self._ensure_worker(acct, show=False)
+                return {"id": job.get("id"), "ok": True}
+            if cmd == "GWB_SWAP":
+                fr = job.get("from")
+                if fr is not None and int(fr) in self.workers:
+                    w_old = self.workers.pop(int(fr), None)
+                    self.worker_loaded.pop(int(fr), None)
+                    self._destroy_win(w_old)
+                with self._lock_for(int(job.get("to") or 0)):
+                    self._ensure_worker(int(job.get("to") or 0), show=False)
+                threading.Thread(target=lambda: self.refresh_accounts(fresh=True), daemon=True).start()
+                return {"id": job.get("id"), "ok": True}
+            if cmd == "GWB_OPEN_ALL":
+                slots = [int(a) for a in (self.server.slots() or [0, 1, 2])]
+                def _open_all():
+                    for idx, a in enumerate(slots):
+                        if self.quitting:
+                            return
+                        self.open_account_win(a, stagger_idx=idx)
+                        time.sleep(0.18)
+                threading.Thread(target=_open_all, daemon=True, name="gwb-open-all").start()
+                return {"id": job.get("id"), "ok": True, "count": len(slots)}
+            return {"id": job.get("id"), "ok": False, "error": f"unknown cmd: {cmd}"}
+
+        if kind == "reload":
+            for w in list(self.workers.values()):
+                self._inject(w)
+            self.refresh_accounts(fresh=True)
+            return {"id": job.get("id"), "ok": True}
+
+        self.sleeping = False
+        self.server.S.sleeping = False
+        self.busy_accts.add(acct)
+        try:
+            with self._lock_for(acct):
+                show = not bool(self.server.S.settings.get("hidden_browser", True))
+                if kind == "run":
+                    self.server.set_progress(acct, "Menyiapkan tab WebView2", "Memuat & memeriksa kesiapan halaman Gemini…", "prep")
+                w = self._ensure_worker(acct, target_url=None if kind in ("chats", "delchats") else job.get("chatUrl"), new_chat=False if kind in ("chats", "delchats") else bool(job.get("newChat")), show=show)
+                if kind in ("chats", "delchats"):
+                    msg = {"id": job.get("id"), "type": "GWB_CHATS" if kind == "chats" else "GWB_DELCHATS",
+                           "limit": job.get("limit") or 200, "cids": job.get("cids") or []}
+                elif kind == "modes":
+                    msg = {"id": job.get("id"), "type": "GWB_MODES"}
+                else:
+                    msg = {
+                        "id": job.get("id"),
+                        "type": "GWB_RUN",
+                        "text": job.get("text") or "",
+                        "mode": job.get("mode"),
+                        "images": job.get("images") or [],
+                    }
+                # Video/GIF attachments: Gemini builds a thumbnail with a <video> element, which never decodes
+                # in a hidden WebView2 (chip stuck on "Memuat gambar"). Make the window visible but off-screen.
+                stealth = (not show) and any(str(it.get("mime", "")).startswith("video/") or str(it.get("mime", "")) == "image/gif"
+                                             for it in (job.get("images") or []) if isinstance(it, dict))
+                if stealth:
+                    try:
+                        w.move(-32000, -32000)
+                        w.show()
+                        w.move(-32000, -32000)
+                        self.log(f"wvengine: worker u{acct} ditampilkan di luar layar (lampiran video)")
+                    except Exception as e:
+                        self.log("wvengine: gagal mode luar-layar:", repr(e))
+                try:
+                    res = self._call_any_js(w, msg, timeout=timeout)
+                finally:
+                    if stealth:
+                        try:
+                            w.hide()
+                            w.move(100, 100)
+                        except Exception:
+                            pass
+                if not isinstance(res, dict):
+                    res = {"ok": False, "error": "respons worker tidak valid"}
+                if isinstance(res.get("media"), list) and res["media"]:
+                    self.server.set_progress(acct, "Mengunduh media hasil", "Menyimpan gambar / audio / file dari Gemini…", "media")
+                    res["media"] = self._resolve_media_with_cookies(w, res["media"])
+                res["id"] = job.get("id")
+                return res
+        except Exception as e:
+            msg_err = str(e)
+            if "no longer valid" in msg_err or "ProcessFailed" in msg_err:
+                w_dead = self.workers.pop(acct, None)
+                self.worker_loaded.pop(acct, None)
+                self._destroy_win(w_dead)
+            return {"id": job.get("id"), "ok": False, "error": msg_err}
+        finally:
+            self.busy_accts.discard(acct)
+            self.last_worker_use = time.time()
+            self.server.S.last_poll = self.last_worker_use
+            if kind == "run":
+                self._trim_idle_workers(acct)
+
+    def shutdown(self):
+        self.quitting = True
+        self.sleeping = True
+        for w in [self.login_win, *self.view_wins.values(), *self.workers.values()]:
+            self._destroy_win(w)
+        self.workers.clear()
+        self.view_wins.clear()
+        self.view_visible.clear()
+        self.login_win = None
