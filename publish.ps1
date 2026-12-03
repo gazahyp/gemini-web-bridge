@@ -62,3 +62,27 @@ if ($bad.Count -gt 0) {
 Compress-Archive -Path (Join-Path $Stage '*') -DestinationPath $ZipPath -CompressionLevel Optimal
 $kb = [math]::Round((Get-Item $ZipPath).Length / 1024, 1)
 Write-Host "PUBLISH_OK: $ZipPath ($kb KB, clean audit passed)" -ForegroundColor Green
+
+$sfxSrc = Join-Path $AppDir 'tools\sfx-installer.cs'
+$sfxExe = Join-Path $DistRoot 'Gemini-Web-Bridge-Installer.exe'
+$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$ico = Join-Path $AppDir 'extension\icons\icon.ico'
+if ((Test-Path $sfxSrc) -and (Test-Path $csc)) {
+    if (Test-Path $sfxExe) { Remove-Item $sfxExe -Force }
+    $cscArgs = @(
+        '/nologo', '/target:winexe', '/optimize+',
+        "/out:$sfxExe",
+        "/resource:$ZipPath,payload.zip",
+        '/reference:System.IO.Compression.dll',
+        '/reference:System.IO.Compression.FileSystem.dll',
+        '/reference:System.Windows.Forms.dll'
+    )
+    if (Test-Path $ico) { $cscArgs += "/win32icon:$ico" }
+    $cscArgs += $sfxSrc
+    $cout = & $csc @cscArgs 2>&1
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $sfxExe)) {
+        throw "Gagal kompilasi installer tunggal: $($cout -join ' ')"
+    }
+    $exeKb = [math]::Round((Get-Item $sfxExe).Length / 1024, 1)
+    Write-Host "INSTALLER_EXE_OK: $sfxExe ($exeKb KB)" -ForegroundColor Green
+}
