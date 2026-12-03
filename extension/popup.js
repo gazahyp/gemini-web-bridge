@@ -23,8 +23,10 @@ let lastBootAcctsKey = "";
 function syncSpinners(root = document) {
   if (!root?.querySelectorAll) return;
   for (const el of root.querySelectorAll(".spin, .boot-step.active .boot-dot, .b-loading, .st-busy .avatar i, .skel-av, .skel-line, .proc-bar span, .acct-name-fx, .tier-pill, .avatar")) {
-    for (const a of el.getAnimations?.() || []) {
-      try { a.startTime = 0; } catch (_) {}
+    let anims = [];
+    try { anims = el.getAnimations?.({ subtree: true }) || []; } catch (_) { anims = el.getAnimations?.() || []; }
+    for (const a of anims) {
+      try { if (a.startTime !== 0) a.startTime = 0; } catch (_) {}
     }
   }
 }
@@ -1210,6 +1212,7 @@ function render() {
       })()}`;
         el.dataset.sig = coreSig;
         el.innerHTML = html;
+        syncSpinners(el);
       } else {
         const extraEl = el.querySelector('[data-role="state-extra"]');
         if (extraEl && extraEl.textContent !== extra) extraEl.textContent = extra;
@@ -1228,7 +1231,6 @@ function render() {
       }
     }
     syncAcctLockRing(rebuiltAccts);
-    syncSpinners(wrap);
   }
 
   const tot = s.accounts.reduce((o, a) => ({ ok: o.ok + a.stats.ok, fail: o.fail + a.stats.fail, tools: o.tools + a.stats.tools, out: o.out + a.stats.chars_out }), { ok: 0, fail: 0, tools: 0, out: 0 });
