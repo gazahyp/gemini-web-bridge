@@ -821,7 +821,8 @@ async def ext_register(req: Request):
             S._last_gacc = desc
             log("akun Google di Brave:", desc)
         S.google_accounts = [{"index": int(g.get("index", 0)), "email": str(g.get("email", "")),
-                              "name": str(g.get("name", "")), "photo": str(g.get("photo", ""))}
+                              "name": str(g.get("name", "")), "photo": str(g.get("photo", "")),
+                              "tier": str(g.get("tier") or "")}
                              for g in data["google_accounts"] if isinstance(g, dict)]
         for g in S.google_accounts:  # fill email for slots whose tab hasn't reported one
             a = S.accounts.get(g["index"])
@@ -844,11 +845,31 @@ async def ext_result(req: Request):
     return {"ok": True}
 
 
+def _infer_tier(acct_info: dict | None, g_info: dict | None) -> str:
+    """Resolve Gemini plan tier ('ultra' | 'pro' | 'free' | '') prioritizing Google HTML/DOM tier."""
+    for src in (acct_info, g_info):
+        t = str((src or {}).get("tier") or "").lower()
+        if t in ("ultra", "pro", "free"):
+            return t
+    q = (acct_info or {}).get("quota") or {}
+    for it in (q.get("items") or []):
+        tot = it.get("total")
+        if isinstance(tot, (int, float)) and tot >= 1000:
+            # Never infer 'ultra' from quota total (Pro accounts can report 2400 or 48384)
+            return "pro"
+    return ""
+
+
 @app.get("/status")
 async def status():
     now = time.time()
     accts = []
     gmap = {g["index"]: g for g in S.google_accounts}
+    glist = []
+    for g in S.google_accounts:
+        gi = dict(g)
+        gi["tier"] = _infer_tier(S.accounts.get(g.get("index")), gi) or str(gi.get("tier") or "")
+        glist.append(gi)
     for slot, i in enumerate(slots()):
         a = S.accounts.get(i, {})
         seen = now - a.get("last_seen", 0) if a else None
@@ -867,7 +888,7 @@ async def status():
             state = "offline"
         g = gmap.get(i, {})
         accts.append({"slot": slot, "index": i, "email": a.get("email") or g.get("email"), "name": g.get("name"),
-                      "photo": g.get("photo"), "state": state, "enabled": acct_enabled(i), "quota": a.get("quota"),
+                      "photo": g.get("photo"), "tier": _infer_tier(a, g), "state": state, "enabled": acct_enabled(i), "quota": a.get("quota"),
                       "cooldown_s": max(0, round(cd)), "busy_s": round(now - S.running[i]) if i in S.running else 0,
                       "progress": S.progress.get(i) if i in S.running else None,
                       "stats": S.stats.get(i, {"ok": 0, "fail": 0, "tools": 0, "chars_in": 0, "chars_out": 0})})
@@ -888,7 +909,7 @@ async def status():
             "browser_mode": eng.browser_mode() if eng is not None else await asyncio.to_thread(autobrave.browser_mode),
             "browser_sleeping": S.sleeping,
             "seconds_since_poll": round(now - S.last_poll, 1) if S.last_poll else None,
-            "settings": S.settings, "accounts": accts, "google_accounts": S.google_accounts,
+            "settings": S.settings, "accounts": accts, "google_accounts": glist,
             "hermes": hermes_sync.get_status(),
             "skills": skills_bridge.get_status(),
             "connectivity": {

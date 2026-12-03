@@ -22,7 +22,7 @@ let lastBootAcctsKey = "";
 // Keep looping CSS spinners/pulses phase-locked to document timeline so DOM updates never stutter
 function syncSpinners(root = document) {
   if (!root?.querySelectorAll) return;
-  for (const el of root.querySelectorAll(".spin, .boot-step.active .boot-dot, .b-loading, .st-busy .avatar i, .skel-av, .skel-line, .proc-bar span")) {
+  for (const el of root.querySelectorAll(".spin, .boot-step.active .boot-dot, .b-loading, .st-busy .avatar i, .skel-av, .skel-line, .proc-bar span, .acct-name-fx, .tier-pill, .avatar")) {
     for (const a of el.getAnimations?.() || []) {
       try { a.startTime = 0; } catch (_) {}
     }
@@ -131,6 +131,9 @@ function shortName(email, name) {
   if (!email) return "Akun";
   return email.split("@")[0].slice(0, 12);
 }
+function displayEmail(email) {
+  return String(email || "").replace(/@gmail\.com$/i, "");
+}
 function acctByIndex(i) {
   return state?.accounts.find((a) => a.index === i) || (state?.google_accounts || []).find((g) => g.index === i);
 }
@@ -197,6 +200,14 @@ function closeMenu() {
   render();
 }
 
+function tierOf(obj) {
+  const t = String(obj?.tier || "").toLowerCase();
+  if (t === "ultra") return { id: "ultra", label: "ULTRA" };
+  if (t === "pro") return { id: "pro", label: "PRO" };
+  if (t === "free") return { id: "free", label: "FREE" };
+  return null;
+}
+
 function openMenu(slot, anchor) {
   document.querySelectorAll(".acct-menu").forEach((m) => m.remove());
   document.querySelectorAll(".card.menu-open").forEach((c) => c.classList.remove("menu-open"));
@@ -207,24 +218,26 @@ function openMenu(slot, anchor) {
   const m = document.createElement("div");
   m.className = "acct-menu";
   const canRemove = state.accounts.length > 1;
-  m.innerHTML = `<div class="menu-title">Kelola slot ${esc(shortName(cur.email, cur.name))}…</div>` +
+  m.innerHTML = `<div class="menu-title">Pilih atau ganti akun…</div>` +
     (list.length ? "" : `<div class="menu-empty">${icon("loader", "spin")} Membaca akun Google…</div>`) +
     list.map((g) => {
       const isCur = g.index === cur.index;
       const other = used.has(g.index) && !isCur ? used.get(g.index) : null;
+      const tier = tierOf(g) || tierOf(used.get(g.index));
+      const tierTag = tier ? `<span class="tier-pill tier-${tier.id}">${tier.label}</span>` : "";
       const sub = isCur ? "sedang dipakai" : other ? `tukar posisi dengan ${shortName(other.email, other.name)}` : "belum dipakai";
       const addSlotBtn = (!isCur && !other && state.accounts.length < 5)
         ? `<span class="mi-add-slot" role="button" tabindex="0" data-add-slot="${g.index}" data-tip="Tambahkan sebagai kartu akun baru">+ Slot</span>`
         : "";
       return `<button class="menu-item ${isCur ? "cur" : ""}" data-pick="${g.index}" ${isCur ? "disabled" : ""}>
-        <span class="mi-av">${esc((g.email || "?")[0].toUpperCase())}</span>
-        <span class="mi-txt"><b>${esc(g.email)}</b><small>${esc(sub)}</small></span>
+        <span class="mi-av${tier ? ` tier-${tier.id}` : ""}">${esc((g.email || "?")[0].toUpperCase())}</span>
+        <span class="mi-txt"><span class="mi-top"><b>${esc(displayEmail(g.email))}</b>${tierTag}</span><small>${esc(sub)}</small></span>
         ${addSlotBtn}${isCur ? icon("check", "mi-check") : ""}
       </button>`;
     }).join("") +
     `<div class="menu-sep"></div>` +
     `<button class="menu-item add" data-add="1"><span class="mi-av">${icon("plus")}</span><span class="mi-txt"><b>Tambah akun Google</b><small>login akun baru di aplikasi</small></span></button>` +
-    `<button class="menu-item danger" data-remove-slot="${cur.index}" ${canRemove ? "" : "disabled"}><span class="mi-av">${icon("trash")}</span><span class="mi-txt"><b>Hapus akun ini</b><small>${canRemove ? "keluarkan dari daftar Bridge" : "minimal 1 akun aktif"}</small></span></button>`;
+    (canRemove ? `<button class="menu-item danger" data-remove-slot="${cur.index}"><span class="mi-av">${icon("trash")}</span><span class="mi-txt"><b>Hapus akun ini</b><small>copot dari daftar Bridge</small></span></button>` : "");
   const card = anchor.closest(".card");
   card.classList.add("menu-open");
   card.appendChild(m);
@@ -884,14 +897,19 @@ function render() {
   }
   $("#idleSleep").value = String(s.settings.idle_sleep_min ?? 5);
 
-  // mode segment: Auto + one button per account (by name, not index)
+  // mode segment: Auto + one button per account (by name, not index) + tier badge
   const seg = $("#mode");
-  const segKey = s.accounts.map((a) => `${a.index}:${a.email}`).join(",");
+  const segKey = s.accounts.map((a) => `${a.index}:${a.email}:${tierOf(a)?.id || ""}`).join(",");
   const rebuiltSeg = seg.dataset.key !== segKey;
   if (rebuiltSeg) {
     seg.dataset.key = segKey;
     seg.innerHTML = `<span class="seg-thumb"></span><button data-mode="auto">${icon("sparkles")}<span>Auto</span></button>` +
-      s.accounts.map((a) => `<button data-mode="u${a.index}"${a.email ? ` data-tip="${esc(a.email)}"` : ""}><span>${esc(shortName(a.email, a.name))}</span></button>`).join("");
+      s.accounts.map((a) => {
+        const tier = tierOf(a);
+        const tierBadge = tier ? `<span class="tier-pill seg-tier tier-${tier.id}">${tier.label}</span>` : "";
+        const tipTxt = a.email ? `${a.email}${tier ? ` (${tier.label})` : ""}` : "";
+        return `<button data-mode="u${a.index}"${tipTxt ? ` data-tip="${esc(tipTxt)}"` : ""}><span class="seg-name">${esc(shortName(a.email, a.name))}</span>${tierBadge}</button>`;
+      }).join("");
     seg.classList.add("has-thumb");
     seg.style.gridTemplateColumns = `1.1fr ${"1fr ".repeat(s.accounts.length)}`;
   }
@@ -923,9 +941,10 @@ function render() {
     wrap.dataset.acctsKey = acctsKey;
     if (rebuiltAccts) wrap.innerHTML = "";
     for (const a of s.accounts) {
+      const tier = tierOf(a);
       const locked = s.settings.mode === `u${a.index}`;
       const loadingAcct = !a.email && warmingUp;
-      const cls = `card st-${a.state}${locked ? " locked" : ""}`;
+      const cls = `card acct-card st-${a.state}${tier ? ` tier-${tier.id}` : ""}${locked ? " locked" : ""}`;
       let el = rebuiltAccts ? null : wrap.querySelector(`section.card[data-acct="${a.index}"]`);
       if (!el) {
         el = document.createElement("section");
@@ -939,20 +958,22 @@ function render() {
         : `<span class="badge b-${a.state}" data-role="state-badge">${STATE_TXT[a.state]}<span data-role="state-extra">${extra}</span></span>`;
       const tr = testResults[a.index];
       const testSig = tr ? `${tr._shownAt}:${tr.ok}:${tr.secs}:${tr.tools}:${tr.text}:${tr.error}` : "";
-      const coreSig = JSON.stringify([a.index, a.slot, a.email, loadingAcct, a.state, a.enabled, locked, s.extension_online, s.needs_captcha, !!testing[a.index], a.stats.ok, a.stats.fail, a.quota, testSig]);
+      const coreSig = JSON.stringify([a.index, a.slot, a.email, tier?.id || "", loadingAcct, a.state, a.enabled, locked, s.extension_online, s.needs_captcha, !!testing[a.index], a.stats.ok, a.stats.fail, a.quota, testSig]);
       if (el.dataset.sig !== coreSig && !tr?._leaving) {
+        const shownName = displayEmail(a.email);
         const html = `
       <div class="acct">
         <div class="avatar">${loadingAcct ? icon("loader", "spin") : esc(a.email ? a.email[0].toUpperCase() : "?")}<i></i></div>
         <div class="acct-main">
           <div class="name-row">
-            <div class="email ${loadingAcct ? "acct-loading" : ""}"${a.email ? ` data-tip="${esc(a.email)}"` : ""}><span class="mq">${esc(a.email || (loadingAcct ? "Memuat akun…" : "Belum terdeteksi"))}</span></div>
+            <div class="email ${loadingAcct ? "acct-loading" : ""}"${a.email ? ` data-tip="${esc(a.email)}"` : ""}><span class="mq">${a.email && !loadingAcct ? `<span class="acct-name-fx ${tier ? `t-${tier.id}` : ""}">${esc(shownName)}</span>` : esc(loadingAcct ? "Memuat akun…" : "Belum terdeteksi")}</span></div>
             ${ring(a.quota)}
             ${s.needs_captcha ? `<button class="swap verify" data-act="verify" data-i="${a.index}" data-tip="Google minta verifikasi CAPTCHA, klik untuk menyelesaikan">${icon("alert")}</button>` : ""}
             <button class="swap" data-act="menu" data-slot="${a.slot}" data-tip="Ganti ke akun Google lain">${icon("swap")}</button>
           </div>
           <div class="meta">
             ${badgeHtml}
+            ${tier ? `<span class="tier-pill tier-${tier.id}">${tier.label}</span>` : ""}
             ${locked ? '<span class="badge b-locked">dikunci</span>' : ""}
             <span>${a.stats.ok} ok${a.stats.fail ? ` · ${a.stats.fail} gagal` : ""}</span></div>
         </div>

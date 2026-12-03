@@ -1,7 +1,7 @@
 // Gemini Web Bridge — content script on gemini.google.com: types a prompt, waits, returns the answer as markdown.
 (() => {
   // re-injection after an extension reload must win over the orphaned old script
-  const GWB_VER = "2.31";
+  const GWB_VER = "2.33";
   const HAS_EXT = typeof chrome !== "undefined" && !!chrome.runtime?.id;
   if (window.__gwbLoaded === GWB_VER) return;
   window.__gwbLoaded = GWB_VER;
@@ -941,15 +941,36 @@
     }
     return null;
   }
+  function tierFromDom() {
+    try {
+      const hdr = document.querySelector('[class*="attribution"], [class*="pill-ui-logo"], bard-mode-switcher, header');
+      const t = (hdr?.innerText || "").toUpperCase();
+      if (/\bAI\s+ULTRA\b|\bULTRA\b/.test(t)) return "ultra";
+      if (/\bAI\s+PRO\b|\bPRO\b/.test(t)) return "pro";
+      if (document.querySelector('[data-mode-id="upsell_MODE_CATEGORY_ULTRA"]')) return "pro";
+      if (document.querySelector('[data-mode-id*="upsell_"]')) return "free";
+      return tierFromHtml(document.documentElement?.innerHTML || "");
+    } catch (_) {}
+    return "";
+  }
+  function tierFromHtml(html) {
+    if (!html) return "";
+    if (/upsell_MODE_CATEGORY_ULTRA/i.test(html)) return "pro";
+    if (/upsell_MODE_CATEGORY_(PRO|THINKING|ADVANCED|PLUS)/i.test(html)) return "free";
+    if (/"AI Ultra"|"Google AI Ultra"|Gemini Ultra/i.test(html)) return "ultra";
+    if (/"AI Pro"|"Google AI Pro"|Gemini Advanced/i.test(html)) return "pro";
+    return "";
+  }
   async function listAccounts(max = 4) {
     const out = [];
     const seen = new Set();
-    // Seed from the already-loaded Gemini page first to avoid an extra fetch for the active slot
+    // Seed from the already-loaded Gemini page first to avoid an extra fetch when tier is already known
     const curIdx = account();
     const curEm = email();
-    if (curEm && !IGNORED_EMAIL_RE.test(curEm)) {
+    const curTier = curEm ? tierFromDom() : "";
+    if (curEm && !IGNORED_EMAIL_RE.test(curEm) && curTier) {
       seen.add(curEm);
-      out.push({ index: curIdx, email: curEm, key: "dom" });
+      out.push({ index: curIdx, email: curEm, key: "dom", tier: curTier });
     }
     for (let n = 0; n < max; n++) {
       if (out.some((x) => x.index === n)) continue;
@@ -965,7 +986,7 @@
       const found = emailFromHtml(html);
       if (!found || (n > 0 && landedIdx !== n) || seen.has(found.email)) break; // no more accounts
       seen.add(found.email);
-      out.push({ index: n, email: found.email, key: found.key });
+      out.push({ index: n, email: found.email, key: found.key, tier: tierFromHtml(html) });
     }
     return out.sort((a, b) => a.index - b.index);
   }

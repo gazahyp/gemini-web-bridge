@@ -862,7 +862,13 @@ class WebViewEngine:
                     self.server.S._last_gacc = desc
                     self.log("akun Google di WebView2:", desc)
                 self.server.S.google_accounts = [
-                    {"index": int(g.get("index", 0)), "email": str(g.get("email", "")), "name": "", "photo": ""}
+                    {
+                        "index": int(g.get("index", 0)),
+                        "email": str(g.get("email", "")),
+                        "name": "",
+                        "photo": "",
+                        "tier": str(g.get("tier") or ""),
+                    }
                     for g in raw_list if isinstance(g, dict)
                 ]
                 for g in self.server.S.google_accounts:
