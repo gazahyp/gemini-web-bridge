@@ -1335,6 +1335,8 @@ function paintStatic() {
   $("#loginBtn").innerHTML = icon("user") + "Login Akun";
   const hs = $("#hermesSend");
   if (hs) hs.innerHTML = icon("send") + "Kirim";
+  const hm = $("#hermesMic");
+  if (hm) hm.innerHTML = icon("mic");
   const hc = $("#hermesCopy");
   if (hc) hc.innerHTML = icon("copy");
   const hcl = $("#hermesClear");
@@ -1836,6 +1838,8 @@ document.addEventListener("click", async (ev) => {
     return;
   }
   if (b.id === "hermesSend") return sendAskHermes();
+  if (b.id === "hermesMic") return toggleVoiceRecord();
+  if (b.id === "hermesRecCancel") return cancelVoiceRecord();
   if (b.id === "hermesCopy") {
     const txt = hermesFullAnswer || $("#hermesAnsText")?.textContent || "";
     if (txt) {
@@ -1897,6 +1901,84 @@ let hermesBusy = false;
 let hermesFullAnswer = "";
 let hermesTypeTimer = null;
 let clarifyState = null;
+let recState = null;
+
+function setRecUi(active, sec = 0) {
+  const mic = $("#hermesMic"), bar = $("#hermesRecBar"), secEl = $("#hermesRecSec");
+  if (mic) {
+    mic.classList.toggle("rec", active);
+    mic.innerHTML = icon(active ? "square" : "mic");
+    mic.dataset.tip = active ? "Selesai rekam & kirim voice note" : "Rekam voice note suara";
+  }
+  if (bar) bar.hidden = !active;
+  if (secEl) {
+    const m = Math.floor(sec / 60), s = String(sec % 60).padStart(2, "0");
+    secEl.textContent = `${m}:${s}`;
+  }
+}
+
+function cancelVoiceRecord() {
+  if (!recState) return;
+  recState.cancelled = true;
+  clearInterval(recState.timer);
+  try { if (recState.mr.state !== "inactive") recState.mr.stop(); } catch (_) {}
+  try { recState.stream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+  recState = null;
+  setRecUi(false);
+}
+
+async function toggleVoiceRecord() {
+  if (hermesBusy) return;
+  if (recState) {
+    clearInterval(recState.timer);
+    try { recState.mr.stop(); } catch (_) { cancelVoiceRecord(); }
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+    toast("Perekam mikrofon tidak tersedia di browser ini");
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+      ? "audio/webm;codecs=opus"
+      : (MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "");
+    const mr = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    const chunks = [];
+    const st = { mr, stream, chunks, sec: 0, cancelled: false, timer: null };
+    recState = st;
+    mr.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+    mr.onstop = () => {
+      clearInterval(st.timer);
+      try { stream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+      const wasCancelled = st.cancelled;
+      recState = null;
+      setRecUi(false);
+      if (wasCancelled || !chunks.length) return;
+      const blob = new Blob(chunks, { type: mr.mimeType || "audio/webm" });
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const dataUrl = String(reader.result || "");
+        if (dataUrl.startsWith("data:")) {
+          const ext = (mr.mimeType || "").includes("ogg") ? "ogg" : "webm";
+          sendAskHermes(null, { audio_data: dataUrl, audio_name: `voice_${Date.now()}.${ext}` });
+        }
+      };
+      reader.readAsDataURL(blob);
+    };
+    mr.start(200);
+    setRecUi(true, 0);
+    st.timer = setInterval(() => {
+      if (!recState) return;
+      recState.sec++;
+      setRecUi(true, recState.sec);
+      if (recState.sec >= 90) toggleVoiceRecord();
+    }, 1000);
+  } catch (e) {
+    setRecUi(false);
+    toast("Izin mikrofon ditolak / tidak ada mic");
+  }
+}
 
 function hidePanelSmooth(el, afterFn = null) {
   if (!el || el.hidden) {
@@ -2080,12 +2162,13 @@ async function submitClarify(skipped) {
   await sendAskHermes(msgs);
 }
 
-async function sendAskHermes(contMessages = null) {
+async function sendAskHermes(contMessages = null, voiceAttach = null) {
   if (hermesBusy) return;
   const qEl = $("#hermesQ");
   const isCont = Array.isArray(contMessages) && contMessages.length > 0;
+  const hasAudio = !!(voiceAttach && voiceAttach.audio_data);
   const q = isCont ? "" : (qEl?.value || "").trim();
-  if (!isCont && !q) { toast("Tulis pertanyaan dulu"); qEl?.focus(); return; }
+  if (!isCont && !q && !hasAudio) { toast("Tulis pertanyaan atau rekam suara dulu"); qEl?.focus(); return; }
   const btn = $("#hermesSend"), box = $("#hermesAnsBox"), meta = $("#hermesAnsMeta"), body = $("#hermesAnsText"), mediaEl = $("#hermesAnsMedia");
   clearTimeout(hermesTypeTimer);
   hermesBusy = true;
@@ -2098,8 +2181,8 @@ async function sendAskHermes(contMessages = null) {
     box.classList.add("is-loading");
   }
   if (mediaEl) { mediaEl.innerHTML = ""; mediaEl.hidden = true; }
-  const viaGem = isCont || hermesMode === "gemini";
-  if (meta) meta.textContent = viaGem ? "Gemini → Hermes memproses…" : "Hermes memproses…";
+  const viaGem = isCont || hasAudio || hermesMode === "gemini";
+  if (meta) meta.textContent = hasAudio ? "Mengirim voice note ke Gemini…" : (viaGem ? "Gemini → Hermes memproses…" : "Hermes memproses…");
   if (body) {
     body.classList.remove("typing");
     body.innerHTML = `<div class="ask-think-skel"><span></span><span></span></div>`;
@@ -2108,7 +2191,13 @@ async function sendAskHermes(contMessages = null) {
   try {
     const payload = isCont
       ? { action: "ask_hermes", via_gemini: true, messages: contMessages }
-      : { action: "ask_hermes", question: q, via_gemini: viaGem, session_id: viaGem ? "" : hermesSessionId };
+      : {
+          action: "ask_hermes",
+          question: q,
+          via_gemini: viaGem,
+          session_id: viaGem ? "" : hermesSessionId,
+          ...(hasAudio ? { audio_data: voiceAttach.audio_data, audio_name: voiceAttach.audio_name } : {}),
+        };
     const r = await api("/ext/action", payload);
     if (box) box.classList.remove("is-loading");
     if (!r || !r.ok) {

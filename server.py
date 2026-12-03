@@ -1075,17 +1075,31 @@ async def ext_action(req: Request):
                 msgs = raw_msgs
             else:
                 q = str(data.get("question") or "").strip()
-                if not q:
+                audio_data = str(data.get("audio_data") or "").strip()
+                audio_name = str(data.get("audio_name") or "voice_note.webm").strip()
+                if not q and not audio_data:
                     return {"ok": False, "error": "Pertanyaan kosong"}
+                user_content: Any = q
+                if audio_data:
+                    parts = []
+                    if q:
+                        parts.append({"type": "text", "text": q})
+                    else:
+                        parts.append({"type": "text", "text": "Dengarkan voice note audio terlampir ini lalu tanggapi dengan jelas."})
+                    parts.append({"type": "audio", "filename": audio_name, "file_data": audio_data})
+                    user_content = parts
                 msgs = [
                     {
                         "role": "system",
                         "content": (
-                            "Kamu terhubung dengan Hermes Agent melalui tool `gwb_ask_hermes`, dan juga punya tool `clarify` untuk menampilkan kartu pilihan bernomor (single/multi-select) ke pengguna. "
-                            "Jika pertanyaan masih ambigu atau butuh pilihan dari pengguna (atau pengguna meminta pertanyaan pilihan), panggil `clarify` dulu; jika sudah jelas, gunakan `gwb_ask_hermes` untuk bertanya ke Hermes lalu sampaikan jawabannya."
+                            "Kamu berjalan di Gemini Web Bridge dengan akses tool lokal PC: `gwb_ask_hermes` (tanya/delegasi ke Hermes Agent), "
+                            "`gwb_voice_note` (buat & kirim voice note audio MP3 berbahasa Indonesia/Inggris dengan mengembalikan baris `MEDIA:...`), "
+                            "`clarify` (tampilkan kartu pilihan bernomor interaktif), plus tool file, terminal, python, web, screenshot, clipboard, Obsidian, dan MCP. "
+                            "Jika pengguna meminta voice note / audio ucapan, panggil `gwb_voice_note` dan sertakan baris `MEDIA:...` apa adanya di jawabanmu. "
+                            "Jika pertanyaan masih butuh pilihan dari pengguna, panggil `clarify`. Jika butuh bantuan Hermes Agent, panggil `gwb_ask_hermes`."
                         ),
                     },
-                    {"role": "user", "content": q},
+                    {"role": "user", "content": user_content},
                 ]
             t0 = time.perf_counter()
             try:
@@ -1905,6 +1919,7 @@ async def _run_internal_tool_loop(
     skill_calls = [c for c in calls if c["function"]["name"] in internal_names]
     ext_calls = [c for c in calls if c["function"]["name"] not in internal_names]
     ran_count = 0
+    tool_media_lines: list[str] = []
     dt = time.time() - t0
     for _hop in range(8 if use_local else 3):
         if not skill_calls or not res.get("chatUrl"):
@@ -1921,9 +1936,15 @@ async def _run_internal_tool_loop(
             ts0 = time.perf_counter()
             if sname == "gwb_ask_hermes":
                 set_progress(acct, "Menanya Hermes Agent", "Gemini sedang meneruskan pertanyaan ke Hermes…", "tool")
+            elif sname == "gwb_voice_note":
+                set_progress(acct, "Membuat voice note", "Mengubah teks menjadi audio voice note…", "media")
             else:
                 set_progress(acct, f"Menjalankan tool ({sname})", "Bridge mengeksekusi permintaan tool lokal / MCP…", "tool")
             sout = await asyncio.to_thread(_run_bridge_skill_tool, sname, sargs)
+            if isinstance(sout, dict) and sout.get("ok") and isinstance(sout.get("media_line"), str):
+                ml = sout["media_line"].strip()
+                if ml and ml not in tool_media_lines:
+                    tool_media_lines.append(ml)
             _log_tool_exec(acct, sname, sargs, sout if isinstance(sout, dict) else {"result": sout}, (time.perf_counter() - ts0) * 1000)
             ran_count += 1
             delta.append({
@@ -1955,6 +1976,10 @@ async def _run_internal_tool_loop(
         calls, clean = parse_tool_calls(text, all_names)
         skill_calls = [c for c in calls if c["function"]["name"] in internal_names]
         ext_calls = [c for c in calls if c["function"]["name"] not in internal_names]
+    if tool_media_lines and not ext_calls:
+        missing = [ml for ml in tool_media_lines if ml not in clean]
+        if missing:
+            clean = (clean + "\n\n" if clean.strip() else "") + "\n".join(missing)
     return res, text, media_items, ext_calls, clean, ran_count, dt
 
 

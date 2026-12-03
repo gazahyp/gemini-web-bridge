@@ -996,6 +996,103 @@ def _run_python_code(code: str, timeout_s: int = 20) -> dict[str, Any]:
         return {"ok": False, "error": str(e)[:200]}
 
 
+def _run_voice_note(text: str, voice: str = "", rate: str = "+0%", filename: str = "") -> dict[str, Any]:
+    """Generate a natural voice note MP3 via edge-tts (with offline Windows SAPI fallback)."""
+    spoken = (text or "").strip()
+    if not spoken:
+        return {"ok": False, "error": "Teks voice note kosong"}
+    if len(spoken) > 4000:
+        spoken = spoken[:4000]
+    v_in = (voice or "").strip().lower()
+    voice_map = {
+        "": "id-ID-GadisNeural",
+        "id": "id-ID-GadisNeural",
+        "gadis": "id-ID-GadisNeural",
+        "cewek": "id-ID-GadisNeural",
+        "female": "id-ID-GadisNeural",
+        "ardi": "id-ID-ArdiNeural",
+        "cowok": "id-ID-ArdiNeural",
+        "male": "id-ID-ArdiNeural",
+        "en": "en-US-AriaNeural",
+        "english": "en-US-AriaNeural",
+    }
+    chosen_voice = voice_map.get(v_in, voice.strip()) or "id-ID-GadisNeural"
+    r_str = (rate or "+0%").strip()
+    if not re.fullmatch(r"[+-]\d+%", r_str):
+        r_str = "+0%"
+
+    media_dir = HERE / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    safe = re.sub(r"[^a-zA-Z0-9._-]+", "_", (filename or "").strip()).strip("_") or f"voice_{int(time.time())}.mp3"
+    if not safe.lower().endswith((".mp3", ".wav")):
+        safe += ".mp3"
+    out_path = media_dir / safe
+
+    # 1. Try edge-tts (natural Indonesian / multilingual neural voices)
+    edge_err = ""
+    try:
+        import asyncio
+        import edge_tts
+
+        async def _synth():
+            comm = edge_tts.Communicate(spoken, chosen_voice, rate=r_str)
+            await comm.save(str(out_path))
+
+        asyncio.run(_synth())
+        if out_path.is_file() and out_path.stat().st_size > 200:
+            p_posix = str(out_path).replace("\\", "/")
+            return {
+                "ok": True,
+                "engine": "edge-tts",
+                "voice": chosen_voice,
+                "path": str(out_path),
+                "media_line": f"MEDIA:{p_posix}",
+                "size_kb": round(out_path.stat().st_size / 1024, 1),
+            }
+    except Exception as e:
+        edge_err = str(e)[:180]
+
+    # 2. Offline Windows SAPI fallback (+ optional ffmpeg conversion to mp3)
+    try:
+        wav_path = out_path.with_suffix(".wav")
+        ps = (
+            "Add-Type -AssemblyName System.Speech; "
+            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+            "$txt = [Console]::In.ReadToEnd(); "
+            f"$s.SetOutputToWaveFile('{str(wav_path).replace(chr(39), chr(39)*2)}'); "
+            "$s.Speak($txt); $s.Dispose()"
+        )
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command", ps],
+            input=spoken, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=25, creationflags=NO_WINDOW,
+        )
+        if proc.returncode == 0 and wav_path.is_file() and wav_path.stat().st_size > 200:
+            final_p = wav_path
+            ff = shutil.which("ffmpeg")
+            if ff and out_path.suffix.lower() == ".mp3":
+                ff_proc = subprocess.run(
+                    [ff, "-y", "-i", str(wav_path), "-codec:a", "libmp3lame", "-qscale:a", "4", str(out_path)],
+                    capture_output=True, timeout=20, creationflags=NO_WINDOW,
+                )
+                if ff_proc.returncode == 0 and out_path.is_file():
+                    wav_path.unlink(missing_ok=True)
+                    final_p = out_path
+            p_posix = str(final_p).replace("\\", "/")
+            return {
+                "ok": True,
+                "engine": "windows-sapi",
+                "voice": "system-default",
+                "path": str(final_p),
+                "media_line": f"MEDIA:{p_posix}",
+                "size_kb": round(final_p.stat().st_size / 1024, 1),
+            }
+    except Exception as e2:
+        return {"ok": False, "error": f"TTS gagal (edge: {edge_err}; sapi: {str(e2)[:120]})"}
+
+    return {"ok": False, "error": edge_err or "Gagal membuat audio voice note"}
+
+
 LOCAL_TOOL_SCHEMAS = [
     {
         "type": "function",
@@ -1370,6 +1467,23 @@ LOCAL_TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_voice_note",
+            "description": "Generate a natural speech voice note audio file (.mp3) from text (supports Indonesian voices 'gadis'/'ardi', English 'en', or Edge TTS voice name) and return a playable MEDIA: line.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "description": "Spoken message text for the voice note"},
+                    "voice": {"type": "string", "description": "Optional voice: 'gadis' (default Indonesian female), 'ardi' (Indonesian male), 'en', or full voice ID"},
+                    "rate": {"type": "string", "description": "Optional speed adjustment like '+10%' or '-10%'"},
+                    "filename": {"type": "string", "description": "Optional output mp3 filename"},
+                },
+                "required": ["text"],
+            },
+        },
+    },
 ]
 
 LOCAL_TOOL_NAMES = {t["function"]["name"] for t in LOCAL_TOOL_SCHEMAS}
@@ -1441,4 +1555,11 @@ def execute(name: str, args: dict[str, Any], device_reader=None) -> dict[str, An
         return _run_todo(str(args.get("action") or "list"), its if isinstance(its, list) else None, str(args.get("text") or ""), int(args.get("index") or 0))
     if name == "gwb_python":
         return _run_python_code(str(args.get("code") or ""), int(args.get("timeout_s") or 20))
+    if name == "gwb_voice_note":
+        return _run_voice_note(
+            str(args.get("text") or ""),
+            str(args.get("voice") or ""),
+            str(args.get("rate") or "+0%"),
+            str(args.get("filename") or ""),
+        )
     return {"error": f"unknown bridge tool: {name}"}

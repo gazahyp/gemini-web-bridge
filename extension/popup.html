@@ -163,8 +163,14 @@
       </div>
     </div>
     <div class="ask-row">
-      <textarea id="hermesQ" rows="2" placeholder="Tanya Gemini (bisa ke Hermes)…"></textarea>
+      <textarea id="hermesQ" rows="2" placeholder="Tanya Gemini (bisa voice note / Hermes)…"></textarea>
+      <button type="button" class="mini-btn ask-mic" id="hermesMic" data-tip="Rekam voice note suara"></button>
       <button class="mini-btn primary ask-send" id="hermesSend" data-tip="Kirim (Ctrl+Enter)"></button>
+    </div>
+    <div class="rec-bar" id="hermesRecBar" hidden>
+      <i class="rec-dot" aria-hidden="true"></i>
+      <span class="rec-txt">Merekam suara… <b id="hermesRecSec">0:00</b></span>
+      <button type="button" class="mini-pill" id="hermesRecCancel">Batal</button>
     </div>
     <div class="clarify-box" id="clarifyBox" hidden>
       <div class="clarify-head">
