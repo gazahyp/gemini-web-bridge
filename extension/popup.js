@@ -1341,8 +1341,11 @@ function paintStatic() {
   $("#loginBtn").innerHTML = icon("user") + "Login Akun";
   const hs = $("#hermesSend");
   if (hs) hs.innerHTML = icon("send") + "Kirim";
-  const hm = $("#hermesMic");
-  if (hm) hm.innerHTML = icon("mic");
+  const swMic = $('#askInputSwitch button[data-imode="mic"]');
+  if (swMic) swMic.innerHTML = icon("mic") + "Mic";
+  const swFile = $('#askInputSwitch button[data-imode="file"]');
+  if (swFile) swFile.innerHTML = icon("paperclip") + "File";
+  syncAskInputMode(false);
   const hc = $("#hermesCopy");
   if (hc) hc.innerHTML = icon("copy");
   const hcl = $("#hermesClear");
@@ -1838,7 +1841,24 @@ document.addEventListener("click", async (ev) => {
     return;
   }
   if (b.id === "hermesSend") return hermesBusy ? stopAskHermes() : sendAskHermes();
-  if (b.id === "hermesMic" || b.id === "hermesRecSend") return toggleVoiceRecord();
+  if (b.dataset.imode) {
+    if (recState && b.dataset.imode !== "mic") { toast("Selesaikan atau batalkan rekaman suara dulu"); return; }
+    setAskInputMode(b.dataset.imode, true);
+    return;
+  }
+  if (b.id === "hermesAttachMore") { $("#hermesFileInput")?.click(); return; }
+  if (b.dataset.rmAtt) {
+    pendingAttachments = pendingAttachments.filter((a) => a.id !== b.dataset.rmAtt);
+    renderPendingAttachments();
+    syncAskInputMode(false);
+    return;
+  }
+  if (b.id === "hermesMic") {
+    if (recState) return toggleVoiceRecord();
+    if (askInputMode === "file") { $("#hermesFileInput")?.click(); return; }
+    return toggleVoiceRecord();
+  }
+  if (b.id === "hermesRecSend") return toggleVoiceRecord();
   if (b.id === "hermesRecCancel") return cancelVoiceRecord();
   if (b.id === "hermesCopy") {
     const txt = hermesFullAnswer || $("#hermesAnsText")?.textContent || "";
@@ -1885,6 +1905,9 @@ document.addEventListener("click", async (ev) => {
 });
 
 const ASK_STORE_KEY = "gwb_ask_state_v1";
+const ASK_INPUT_MODE_KEY = "gwb_ask_input_mode";
+let askInputMode = (() => { try { return localStorage.getItem(ASK_INPUT_MODE_KEY) === "file" ? "file" : "mic"; } catch (_) { return "mic"; } })();
+let pendingAttachments = [];
 let windowReloading = false;
 let askBootChecked = false;
 let askRestoring = false;
@@ -1910,7 +1933,15 @@ function trimMsgsForStore(msgs) {
     if (!Array.isArray(m.content)) return m;
     return {
       ...m,
-      content: m.content.map((p) => (p && typeof p === "object" && p.type === "audio" ? { type: "text", text: "[Voice note audio]" } : p)),
+      content: m.content.map((p) => {
+        if (!p || typeof p !== "object") return p;
+        if (p.type === "audio") return { type: "text", text: `[Voice note: ${p.filename || "audio"}]` };
+        if (p.type === "image_url") return { type: "text", text: "[Gambar terlampir]" };
+        if (p.type === "file" || p.type === "video" || p.type === "input_file" || p.type === "document") {
+          return { type: "text", text: `[Lampiran: ${p.filename || p.name || "file"}]` };
+        }
+        return p;
+      }),
     };
   });
 }
@@ -2018,6 +2049,9 @@ function endAskSession() {
   clarifyState = null;
   try { sessionStorage.removeItem(ASK_STORE_KEY); } catch (_) {}
   if ($("#hermesQ")) $("#hermesQ").disabled = false;
+  pendingAttachments = [];
+  renderPendingAttachments();
+  syncAskInputMode(false);
   syncAskActionBtns();
   hidePanelSmooth($("#clarifyBox"));
   hidePanelSmooth($("#hermesAnsBox"), () => {
@@ -2037,8 +2071,13 @@ function setRecUi(active, sec = 0, voiceDetected = false, liveText = "") {
   if (mic) {
     mic.classList.toggle("rec", active);
     mic.classList.toggle("is-voice", active && voiceDetected);
-    mic.innerHTML = icon(active ? "square" : "mic");
-    mic.dataset.tip = active ? "Selesai rekam & kirim voice note" : "Rekam voice note suara";
+    if (active) {
+      mic.classList.remove("is-file-mode");
+      mic.innerHTML = icon("square");
+      mic.dataset.tip = "Selesai rekam & kirim voice note";
+    } else {
+      syncAskInputMode(false);
+    }
   }
   if (bar) {
     bar.hidden = !active;
@@ -2784,13 +2823,174 @@ async function maybeResumeAskSession(s) {
   }
 }
 
+function syncAskInputMode(animate = false) {
+  const sw = $("#askInputSwitch");
+  const hm = $("#hermesMic");
+  const qEl = $("#hermesQ");
+  const isFile = askInputMode === "file";
+  if (sw) {
+    sw.classList.toggle("is-file", isFile);
+    sw.querySelectorAll("button[data-imode]").forEach((btn) => btn.classList.toggle("on", btn.dataset.imode === askInputMode));
+  }
+  if (hm && !recState) {
+    hm.classList.toggle("is-file-mode", isFile);
+    const n = pendingAttachments.length;
+    const badge = n > 0 ? `<span class="ask-mic-badge">${n}</span>` : "";
+    hm.innerHTML = icon(isFile ? "paperclip" : "mic") + badge;
+    hm.dataset.tip = isFile
+      ? "Tambah gambar, video, audio, atau file (klik kanan = ganti ke Mic)"
+      : "Rekam voice note suara (klik kanan = ganti ke File)";
+    if (animate) {
+      hm.classList.remove("mode-pop");
+      void hm.offsetWidth;
+      hm.classList.add("mode-pop");
+    }
+  }
+  if (qEl) {
+    qEl.placeholder = isFile
+      ? "Tanya soal file/gambar (bisa drag & drop atau Ctrl+V)…"
+      : "Tanya Gemini (bisa ke Hermes)…";
+  }
+}
+
+function setAskInputMode(mode, animate = true) {
+  askInputMode = mode === "file" ? "file" : "mic";
+  try { localStorage.setItem(ASK_INPUT_MODE_KEY, askInputMode); } catch (_) {}
+  syncAskInputMode(animate);
+}
+
+function fmtFileSize(bytes) {
+  const b = Number(bytes || 0);
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${Math.round(b / 1024)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(1).replace(".", ",")} MB`;
+}
+
+function renderPendingAttachments() {
+  const bar = $("#hermesAttachBar");
+  if (!bar) return;
+  if (!pendingAttachments.length) {
+    bar.hidden = true;
+    bar.innerHTML = "";
+    return;
+  }
+  bar.hidden = false;
+  const chips = pendingAttachments.map((att) => {
+    const isImg = String(att.mime || "").startsWith("image/");
+    const ext = (att.name.split(".").pop() || "FILE").toUpperCase().slice(0, 4);
+    const thumb = isImg
+      ? `<img class="attach-thumb" src="${esc(att.data)}" alt="" />`
+      : `<span class="attach-ext">${esc(ext)}</span>`;
+    return `<div class="attach-chip">${thumb}<div class="attach-meta"><span class="attach-name">${esc(att.name)}</span><span class="attach-sz">${esc(fmtFileSize(att.size))}</span></div><button type="button" class="attach-x" data-rm-att="${esc(att.id)}" aria-label="Hapus lampiran">${icon("x")}</button></div>`;
+  }).join("");
+  bar.innerHTML = chips + (pendingAttachments.length < 6 ? `<button type="button" class="attach-add-btn" id="hermesAttachMore">${icon("plus")}Tambah</button>` : "");
+}
+
+function addFilesToAsk(fileList) {
+  const incoming = [...(fileList || [])].filter(Boolean);
+  if (!incoming.length) return;
+  const room = Math.max(0, 6 - pendingAttachments.length);
+  if (!room) { toast("Maksimal 6 lampiran sekaligus"); return; }
+  const picked = incoming.slice(0, room);
+  if (incoming.length > room) toast(`Hanya ${room} file tambahan yang dimuat (maks 6)`);
+  let skipped = 0;
+  for (const f of picked) {
+    if (f.size > 20 * 1024 * 1024) { skipped++; continue; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const data = String(reader.result || "");
+      if (!data) return;
+      pendingAttachments.push({
+        id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name: f.name || "lampiran",
+        mime: f.type || "",
+        size: f.size || 0,
+        data,
+      });
+      renderPendingAttachments();
+      syncAskInputMode(false);
+    };
+    reader.readAsDataURL(f);
+  }
+  if (skipped) toast("File > 20 MB dilewati");
+}
+
+document.addEventListener("change", (ev) => {
+  if (ev.target?.id === "hermesFileInput") {
+    addFilesToAsk(ev.target.files);
+    ev.target.value = "";
+  }
+});
+
+document.addEventListener("contextmenu", (ev) => {
+  const hm = ev.target?.closest?.("#hermesMic");
+  if (!hm || recState) return;
+  ev.preventDefault();
+  const next = askInputMode === "file" ? "mic" : "file";
+  setAskInputMode(next, true);
+  toast(next === "file" ? "Mode: Tambah File & Gambar" : "Mode: Rekam Mikrofon");
+});
+
+document.addEventListener("paste", (ev) => {
+  if (ev.target?.id !== "hermesQ") return;
+  const files = [...(ev.clipboardData?.files || [])];
+  if (!files.length) return;
+  ev.preventDefault();
+  addFilesToAsk(files);
+  toast(`${files.length} lampiran ditempel`);
+});
+
+(() => {
+  let dragDepth = 0;
+  document.addEventListener("dragenter", (ev) => {
+    const card = ev.target?.closest?.("#askHermesCard");
+    if (!card || !ev.dataTransfer?.types?.includes?.("Files")) return;
+    dragDepth++;
+    card.classList.add("drop-active");
+  });
+  document.addEventListener("dragover", (ev) => {
+    const card = ev.target?.closest?.("#askHermesCard");
+    if (!card || !ev.dataTransfer?.types?.includes?.("Files")) return;
+    ev.preventDefault();
+  });
+  document.addEventListener("dragleave", (ev) => {
+    const card = ev.target?.closest?.("#askHermesCard");
+    if (!card) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) card.classList.remove("drop-active");
+  });
+  document.addEventListener("drop", (ev) => {
+    const card = $("#askHermesCard");
+    dragDepth = 0;
+    card?.classList.remove("drop-active");
+    if (!ev.target?.closest?.("#askHermesCard")) return;
+    const files = [...(ev.dataTransfer?.files || [])];
+    if (!files.length) return;
+    ev.preventDefault();
+    addFilesToAsk(files);
+  });
+})();
+
 async function sendAskHermes(contMessages = null, voiceAttach = null) {
   if (hermesBusy) return;
   const qEl = $("#hermesQ");
   const isCont = Array.isArray(contMessages) && contMessages.length > 0;
   const hasAudio = !!(voiceAttach && voiceAttach.audio_data);
+  const filesToSend = !isCont && pendingAttachments.length
+    ? pendingAttachments.map(({ name, mime, data }) => ({ name, mime, data }))
+    : [];
+  const hasFiles = filesToSend.length > 0;
   const q = isCont ? "" : (qEl?.value || "").trim();
-  if (!isCont && !q && !hasAudio) { toast("Tulis pertanyaan atau rekam suara dulu"); qEl?.focus(); return; }
+  if (!isCont && !q && !hasAudio && !hasFiles) {
+    toast(askInputMode === "file" ? "Tulis pertanyaan atau pilih file/gambar dulu" : "Tulis pertanyaan atau rekam suara dulu");
+    qEl?.focus();
+    return;
+  }
+  if (hasFiles) {
+    pendingAttachments = [];
+    renderPendingAttachments();
+    syncAskInputMode(false);
+  }
   clearTimeout(askPollTimer);
   askPollingReqId = "";
   const reqId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -2803,6 +3003,7 @@ async function sendAskHermes(contMessages = null, voiceAttach = null) {
   } : null;
   setAskLoadingUi({ reqId, isCont, voice: voiceMeta });
   const box = $("#hermesAnsBox"), meta = $("#hermesAnsMeta"), body = $("#hermesAnsText");
+  if (meta && hasFiles && !hasAudio) meta.textContent = `Mengirim ${filesToSend.length} lampiran ke Gemini…`;
   try {
     let followMsgs = null;
     if (!isCont && hermesConvoMsgs.length) {
@@ -2814,6 +3015,8 @@ async function sendAskHermes(contMessages = null, voiceAttach = null) {
           { type: "text", text: txtInstr },
           { type: "audio", filename: voiceAttach.audio_name, file_data: voiceAttach.audio_data },
         ];
+      } else if (hasFiles) {
+        uContent = q || `Periksa dan tanggapi lampiran berikut dengan jelas: ${filesToSend.map((f) => f.name).join(", ")}`;
       }
       followMsgs = [...hermesConvoMsgs, { role: "user", content: uContent }];
     }
@@ -2823,11 +3026,12 @@ async function sendAskHermes(contMessages = null, voiceAttach = null) {
       live_text: voiceAttach.live_text || "",
       dur_sec: Number(voiceAttach.dur_sec || 0),
     } : {};
+    const baseFiles = hasFiles ? { attachments: filesToSend } : {};
     const payload = isCont
       ? { action: "ask_hermes", via_gemini: true, req_id: hermesReqId, messages: contMessages }
       : followMsgs
-        ? { action: "ask_hermes", via_gemini: true, req_id: hermesReqId, messages: followMsgs, ...baseAudio }
-        : { action: "ask_hermes", question: q, via_gemini: true, req_id: hermesReqId, ...baseAudio };
+        ? { action: "ask_hermes", via_gemini: true, req_id: hermesReqId, messages: followMsgs, ...baseAudio, ...baseFiles }
+        : { action: "ask_hermes", question: q, via_gemini: true, req_id: hermesReqId, ...baseAudio, ...baseFiles };
     const r = await api("/ext/action", payload, hermesAbort.signal);
     if (windowReloading) return;
     applyAskResult(r, { isCont, hasAudio, voiceMeta });

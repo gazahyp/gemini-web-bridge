@@ -1273,7 +1273,32 @@ body.app-reloading { animation: winReloadOut .26s cubic-bezier(.4, 0, .2, 1) for
 .upd-drawer-foot { display: flex; justify-content: flex-end; margin-top: 6px; }
 
 /* ---- Ask Hermes quick bridge card ---- */
+.ask-hermes { transition: border-color .2s ease, box-shadow .2s ease, background .2s ease; }
+.ask-hermes.drop-active {
+  border-color: rgba(108,140,255,.85);
+  box-shadow: 0 0 0 2px rgba(99,102,241,.28), 0 10px 26px rgba(66,133,244,.2);
+  background: linear-gradient(180deg, rgba(66,133,244,.08), rgba(23,26,38,.96));
+}
 .ask-hermes .row.head { margin-bottom: 8px; }
+.ask-switch {
+  position: relative; display: grid; grid-template-columns: 1fr 1fr; padding: 2px; border-radius: 99px;
+  background: var(--card2); border: 1px solid var(--line);
+}
+.ask-switch-thumb {
+  position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc(50% - 2px); border-radius: 99px;
+  background: var(--grad); box-shadow: 0 2px 10px rgba(66,133,244,.38); pointer-events: none;
+  transition: transform .26s cubic-bezier(.22, 1.18, .36, 1);
+}
+.ask-switch.is-file .ask-switch-thumb { transform: translateX(100%); }
+.ask-switch button {
+  position: relative; z-index: 1; border: 0; background: transparent; color: var(--muted);
+  font: inherit; font-size: 10.5px; font-weight: 600; white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  padding: 3px 9px; border-radius: 99px; cursor: pointer; transition: color .18s ease;
+}
+.ask-switch button .ic { width: 11px; height: 11px; }
+.ask-switch button:hover { color: var(--fg); }
+.ask-switch button.on { color: #fff; }
 .ask-row { display: flex; align-items: flex-end; gap: 7px; }
 .ask-row textarea {
   flex: 1; min-width: 0; resize: none; border-radius: 12px; border: 1px solid var(--line);
@@ -1309,13 +1334,32 @@ body.app-reloading { animation: winReloadOut .26s cubic-bezier(.4, 0, .2, 1) for
 .ask-send:active:not(:disabled) { transform: scale(.94); }
 .ask-send .ic { width: 12px; height: 12px; }
 .ask-mic {
+  position: relative;
   flex: none; width: 32px; height: 32px; padding: 0; border-radius: 11px;
   display: inline-flex; align-items: center; justify-content: center;
   border: 1px solid var(--line); background: var(--card2); color: var(--fg);
-  cursor: pointer; transition: background .16s ease, border-color .16s ease, transform .14s ease, box-shadow .18s ease;
+  cursor: pointer; transition: background .16s ease, border-color .16s ease, transform .14s ease, box-shadow .18s ease, color .18s ease;
 }
 .ask-mic:hover:not(:disabled) { border-color: rgba(124,140,255,.65); background: #262b3b; }
 .ask-mic:active:not(:disabled) { transform: scale(.92); }
+.ask-mic.is-file-mode {
+  border-color: rgba(108,140,255,.45); background: rgba(99,102,241,.14); color: #bfdbfe;
+}
+.ask-mic.is-file-mode:hover:not(:disabled) {
+  border-color: rgba(56,189,248,.7); background: rgba(99,102,241,.24); color: #fff;
+}
+.ask-mic.mode-pop { animation: askBtnPop .28s cubic-bezier(.22, 1.32, .36, 1); }
+@keyframes askBtnPop {
+  0% { transform: scale(.82) rotate(-8deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+.ask-mic-badge {
+  position: absolute; top: -5px; right: -5px; min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: 99px; background: var(--grad); color: #fff;
+  font-size: 9.5px; font-weight: 750; line-height: 16px; text-align: center;
+  box-shadow: 0 2px 8px rgba(66,133,244,.55); border: 1.5px solid #161923;
+  pointer-events: none;
+}
 .ask-mic.rec {
   background: rgba(239,91,107,.22); border-color: rgba(239,91,107,.75); color: #ff8fa3;
   box-shadow: 0 0 12px rgba(239,91,107,.42); animation: pulse 1.1s ease-in-out infinite;
@@ -1325,6 +1369,47 @@ body.app-reloading { animation: winReloadOut .26s cubic-bezier(.4, 0, .2, 1) for
   box-shadow: 0 0 14px rgba(52,211,153,.52);
 }
 .ask-mic .ic { width: 14px; height: 14px; }
+.ask-attach-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 7px;
+  padding: 6px 8px; border-radius: 12px;
+  background: rgba(99,102,241,.08); border: 1px solid rgba(108,140,255,.26);
+  animation: askExpandIn .22s cubic-bezier(.16, 1, .3, 1);
+}
+.ask-attach-bar[hidden] { display: none; }
+.attach-chip {
+  position: relative; display: inline-flex; align-items: center; gap: 6px;
+  max-width: 170px; padding: 3px 6px 3px 4px; border-radius: 9px;
+  background: rgba(15,17,23,.65); border: 1px solid rgba(255,255,255,.1);
+  font-size: 10.5px; color: var(--fg);
+}
+.attach-thumb {
+  width: 26px; height: 26px; border-radius: 6px; object-fit: cover; flex: none;
+  border: 1px solid rgba(255,255,255,.12);
+}
+.attach-ext {
+  width: 26px; height: 26px; border-radius: 6px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: rgba(99,102,241,.22); color: #a5b4fc; font-size: 8.5px; font-weight: 750; letter-spacing: .02em;
+}
+.attach-meta { min-width: 0; display: flex; flex-direction: column; line-height: 1.2; }
+.attach-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 96px; font-weight: 600; }
+.attach-sz { font-size: 9px; color: var(--muted); }
+.attach-x {
+  border: 0; background: rgba(255,255,255,.07); color: var(--muted);
+  width: 16px; height: 16px; padding: 0; border-radius: 50%; flex: none;
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  transition: background .15s ease, color .15s ease;
+}
+.attach-x:hover { background: rgba(239,91,107,.28); color: #fff; }
+.attach-x .ic { width: 10px; height: 10px; }
+.attach-add-btn {
+  border: 1px dashed rgba(124,140,255,.45); background: transparent; color: #a5b4fc;
+  border-radius: 8px; padding: 4px 8px; font: inherit; font-size: 10px; font-weight: 650;
+  display: inline-flex; align-items: center; gap: 3px; cursor: pointer;
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+.attach-add-btn:hover { background: rgba(99,102,241,.16); color: #fff; border-color: rgba(124,140,255,.8); }
+.attach-add-btn .ic { width: 11px; height: 11px; }
 .rec-bar {
   display: flex; align-items: center; gap: 8px; margin-top: 7px; padding: 7px 9px; border-radius: 12px;
   background: linear-gradient(135deg, rgba(239,91,107,.14), rgba(155,114,203,.1));

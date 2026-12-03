@@ -987,6 +987,40 @@ _ASK_JOBS: dict[str, dict[str, Any]] = {}
 _ASK_LAST_ID: str = ""
 
 
+def _build_ask_attachment_parts(attachments: Any) -> tuple[list[dict[str, Any]], list[str]]:
+    """Convert popup attachment payloads into multimodal content parts for collect_images()."""
+    parts: list[dict[str, Any]] = []
+    names: list[str] = []
+    if not isinstance(attachments, list):
+        return parts, names
+    for idx, att in enumerate(attachments[:8], 1):
+        if not isinstance(att, dict):
+            continue
+        fd = str(att.get("data") or att.get("file_data") or "").strip()
+        if not fd:
+            continue
+        mime = str(att.get("mime") or "").split(";")[0].strip().lower()
+        name = str(att.get("name") or att.get("filename") or f"lampiran_{idx}").strip()
+        if not mime and fd.startswith("data:"):
+            m = re.match(r"^data:([^;,]+)", fd)
+            if m:
+                mime = m.group(1).strip().lower()
+        if not mime:
+            mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        if not fd.startswith("data:"):
+            fd = f"data:{mime};base64,{fd}"
+        names.append(name)
+        if mime.startswith("image/"):
+            parts.append({"type": "image_url", "image_url": {"url": fd}})
+        elif mime.startswith("video/"):
+            parts.append({"type": "video", "filename": name, "file_data": fd})
+        elif mime.startswith("audio/"):
+            parts.append({"type": "audio", "filename": name, "file_data": fd})
+        else:
+            parts.append({"type": "file", "filename": name, "file_data": fd})
+    return parts, names
+
+
 def _prune_ask_jobs() -> None:
     finished = [k for k, v in _ASK_JOBS.items() if v.get("status") != "running"]
     if len(finished) <= 8:
@@ -1192,12 +1226,21 @@ async def ext_action(req: Request):
         q = str(data.get("question") or "").strip()
         live_text = str(data.get("live_text") or "").strip()
         dur_sec = int(data.get("dur_sec") or 0)
+        attach_parts, attach_names = _build_ask_attachment_parts(data.get("attachments"))
         has_audio = False
         msgs: list[dict[str, Any]] = []
         if via_gemini:
             raw_msgs = data.get("messages")
             if isinstance(raw_msgs, list) and raw_msgs:
                 msgs = raw_msgs
+                if attach_parts:
+                    last_m = msgs[-1] if isinstance(msgs[-1], dict) and msgs[-1].get("role") == "user" else None
+                    if last_m is not None:
+                        c = last_m.get("content")
+                        if isinstance(c, list):
+                            last_m["content"] = [*c, *attach_parts]
+                        else:
+                            last_m["content"] = [{"type": "text", "text": str(c or q or "Periksa lampiran terlampir.")}, *attach_parts]
                 last_u = next((m for m in reversed(msgs) if isinstance(m, dict) and m.get("role") == "user"), None)
                 if last_u:
                     uc = last_u.get("content")
@@ -1209,21 +1252,25 @@ async def ext_action(req: Request):
                 audio_data = str(data.get("audio_data") or "").strip()
                 audio_name = str(data.get("audio_name") or "voice_note.webm").strip()
                 has_audio = bool(audio_data)
-                if not q and not audio_data:
+                if not q and not audio_data and not attach_parts:
                     return {"ok": False, "error": "Pertanyaan kosong"}
                 user_content: Any = q
-                if audio_data:
+                if audio_data or attach_parts:
                     parts = []
-                    txt_instr = (
-                        f"{q}\n\n" if q else ""
-                    ) + (
-                        "Dengarkan voice note audio terlampir ini dengan seksama. "
-                        "Pada BARIS PERTAMA balasanmu, WAJIB tuliskan transkrip ucapan suara pengguna dengan format persis:\n"
-                        "[TRANSKRIP]: \"<kata-kata yang diucapkan di audio>\"\n"
-                        "Lalu di baris baru setelahnya tuliskan tanggapanmu secara jelas."
-                    )
-                    parts.append({"type": "text", "text": txt_instr})
-                    parts.append({"type": "audio", "filename": audio_name, "file_data": audio_data})
+                    if audio_data:
+                        txt_instr = (
+                            f"{q}\n\n" if q else ""
+                        ) + (
+                            "Dengarkan voice note audio terlampir ini dengan seksama. "
+                            "Pada BARIS PERTAMA balasanmu, WAJIB tuliskan transkrip ucapan suara pengguna dengan format persis:\n"
+                            "[TRANSKRIP]: \"<kata-kata yang diucapkan di audio>\"\n"
+                            "Lalu di baris baru setelahnya tuliskan tanggapanmu secara jelas."
+                        )
+                        parts.append({"type": "text", "text": txt_instr})
+                        parts.append({"type": "audio", "filename": audio_name, "file_data": audio_data})
+                    else:
+                        parts.append({"type": "text", "text": q or f"Periksa dan tanggapi lampiran berikut dengan jelas: {', '.join(attach_names)}"})
+                    parts.extend(attach_parts)
                     user_content = parts
                 msgs = [
                     {
