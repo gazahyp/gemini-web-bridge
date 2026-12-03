@@ -594,6 +594,12 @@ def forget_bridge_chats(acct: int, cids: list[str]):
     ids = {c[2:] for c in gone}
     S.convs = [c for c in S.convs if not (c.get("account") == acct and
                (re.search(r"/app/([0-9a-f]+)", c.get("chat_url") or "") or [None, None])[1] in ids)]
+    last_urls = getattr(S, "last_chat_urls", None)
+    if isinstance(last_urls, dict):
+        u = str(last_urls.get(acct) or "")
+        m_last = re.search(r"/app/([0-9a-f]+)", u)
+        if m_last and m_last.group(1) in ids:
+            last_urls.pop(acct, None)
     save_convs()
     try:
         crashguard.atomic_write_json(BRIDGE_CHATS_FILE, d, indent=None)
@@ -1766,8 +1772,9 @@ async def ext_action(req: Request):
         cids = [str(c) for c in (data.get("cids") or []) if c]
         if data.get("scope") == "bridge":
             cids = sorted(mine)
-        protected = [cid for cid in cids if cid in active_cids]
-        cids = [cid for cid in cids if cid not in active_cids]
+        force_cids = {str(x) for x in (data.get("force_cids") or []) if x}
+        protected = [cid for cid in cids if cid in active_cids and cid not in force_cids]
+        cids = [cid for cid in cids if cid not in active_cids or cid in force_cids]
         if not cids:
             return {"ok": True, "deleted": [], "failed": [], "protected": protected}
         async with acct_lock(acct):
@@ -2275,6 +2282,7 @@ How to reply:
 ```
 - Notepad/editors: write content via file tool first, then open the saved file (avoid GUI SendKeys).
 - Images, audio, video & attachments: view/listen/read attached files directly. For image creation/editing, generate natively via Gemini Web Imagen (never paste web search links). For files/media created by local tools, put `MEDIA:C:/path/to/file.ext` on its own line.
+- Local PC connection: NEVER say "tidak bisa terhubung ke laptop / tidak punya akses device" — you ARE already connected via Gemini Web Bridge / Hermes. Immediately invoke `gwb_read_device` or client `terminal`/file tools to inspect or act.
 - Never invent tool outputs. If no tool is needed or the task is complete, answer directly.
 
 ## TOOLS
@@ -2381,7 +2389,7 @@ def _local_tools_enabled() -> bool:
     return bool(S.settings.get("local_tools", True))
 
 
-_BRIDGE_ALWAYS_NAMES = {"gwb_voice_note"}
+_BRIDGE_ALWAYS_NAMES = {"gwb_voice_note", "gwb_read_device"}
 
 
 def _effective_tools(tools: list[dict] | None, include_local: bool = False) -> list[dict] | None:
@@ -3002,13 +3010,30 @@ def _msg_has_media(m: dict) -> bool:
     return isinstance(c, str) and "MEDIA:" in c
 
 
+_USER_META_BLOCK_PAT = re.compile(
+    r"<(?:memory-context|system-reminder|session-context|available_skills|tools|tool_definitions)>[\s\S]*?(?:</(?:memory-context|system-reminder|session-context|available_skills|tools|tool_definitions)>|$)",
+    re.I,
+)
+
+
+def _clean_user_intent_text(txt: str) -> str:
+    """Remove Hermes-injected XML context blocks and fenced code so intent checks inspect real user words."""
+    if not txt:
+        return ""
+    s = _USER_META_BLOCK_PAT.sub(" ", txt)
+    s = re.sub(r"```[\s\S]*?```", " ", s)
+    return s.strip()
+
+
 def _image_gen_state(messages: list[dict]) -> tuple[bool, bool]:
-    """Return (want_image_gen, has_subject) inspecting the latest 2 user turns."""
+    """Return (want_image_gen, has_subject) inspecting clean user turns without injected metadata."""
     user_msgs = [m for m in messages if m.get("role") == "user"]
     if not user_msgs:
         return False, False
-    users = [_content_to_text(m.get("content")).strip() for m in user_msgs]
+    users = [_clean_user_intent_text(_content_to_text(m.get("content"))) for m in user_msgs]
     last_u = users[-1]
+    if not last_u:
+        return False, False
     if _msg_has_media(user_msgs[-1]) and not (IMAGE_GEN_INTENT_PAT.search(last_u) and _EDIT_IMG_PAT.search(last_u)):
         return False, False
     if IMAGE_GEN_INTENT_PAT.search(last_u):
@@ -3291,14 +3316,14 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
             res = None
             full_imgs = await asyncio.to_thread(collect_images, messages)
             if want_img:
-                last_u = next((_content_to_text(m.get("content")).strip() for m in reversed(messages) if m.get("role") == "user"), "")
+                last_u = next((_clean_user_intent_text(_content_to_text(m.get("content"))) for m in reversed(messages) if m.get("role") == "user"), "")
                 retry_prompt = (
                     "Gunakan generator gambar bawaan Gemini Web (Imagen) langsung untuk membuat gambar sesuai permintaan berikut:\n\n"
                     + (last_u or "Buatkan gambar sesuai permintaan.")
                 )
                 retry_extra = []
             else:
-                retry_prompt, retry_extra = build_fitted_full_prompt(messages, tools, include_local=use_local, image_hint=want_img)
+                retry_prompt, retry_extra = build_fitted_full_prompt(messages, tools, include_local=use_local, image_hint=want_img, allow_tools=allow_tools, lean_mode=True)
             full_imgs = [*full_imgs, *retry_extra]
             async with acct_lock(acct):
                 S.running[acct] = time.time()
@@ -3467,7 +3492,7 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
                         media_items = i_media
                         calls, clean = parse_tool_calls(text, all_names) if all_names else ([], text)
                 if not _has_generated_media(media_items) and has_img_subj:
-                    last_u_img = next((_content_to_text(m.get("content")).strip() for m in reversed(messages) if m.get("role") == "user"), "")
+                    last_u_img = next((_clean_user_intent_text(_content_to_text(m.get("content"))) for m in reversed(messages) if m.get("role") == "user"), "")
                     if last_u_img:
                         async with acct_lock(acct):
                             S.running[acct] = time.time()

@@ -1,10 +1,13 @@
 """Built-in local filesystem, terminal, Obsidian vault, and MCP tools for direct Bridge chat."""
 from __future__ import annotations
 
+import ctypes
 import json
 import os
+import platform
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -96,15 +99,73 @@ def _discover_mcp_configs() -> dict[str, dict[str, Any]]:
             raw = data.get("mcp_servers")
             if isinstance(raw, dict):
                 for name, cfg in raw.items():
+                    if str(name) == "gemini_web_bridge":
+                        continue
                     if isinstance(cfg, dict) and cfg.get("enabled", True):
                         servers[str(name)] = {"source": "hermes", **cfg}
             elif isinstance(raw, list):
                 for cfg in raw:
-                    if isinstance(cfg, dict) and cfg.get("name"):
+                    if isinstance(cfg, dict) and cfg.get("name") and str(cfg["name"]) != "gemini_web_bridge":
                         servers[str(cfg["name"])] = {"source": "hermes", **cfg}
         except Exception:
             pass
     return servers
+
+
+def default_device_reader() -> dict[str, Any]:
+    """Read local OS, CPU, RAM, disk, and battery metrics without depending on server.py."""
+    ram_total = ram_avail = ram_pct = None
+    battery = None
+    uptime_min = None
+    cpu_name = platform.processor() or "Unknown CPU"
+    if os.name == "nt":
+        try:
+            class _MEMSTAT(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            class _POWERSTAT(ctypes.Structure):
+                _fields_ = [
+                    ("ACLineStatus", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte),
+                    ("BatteryLifePercent", ctypes.c_ubyte), ("SystemStatusFlag", ctypes.c_ubyte),
+                    ("BatteryLifeTime", ctypes.c_ulong), ("BatteryFullLifeTime", ctypes.c_ulong),
+                ]
+
+            k32 = ctypes.WinDLL("kernel32")
+            ms = _MEMSTAT()
+            ms.dwLength = ctypes.sizeof(_MEMSTAT)
+            if k32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+                ram_total = round(ms.ullTotalPhys / (1024 ** 3), 1)
+                ram_avail = round(ms.ullAvailPhys / (1024 ** 3), 1)
+                ram_pct = int(ms.dwMemoryLoad)
+            ps = _POWERSTAT()
+            if k32.GetSystemPowerStatus(ctypes.byref(ps)) and ps.BatteryFlag != 128 and ps.BatteryLifePercent <= 100:
+                battery = f"{ps.BatteryLifePercent}% ({'AC/Charging' if ps.ACLineStatus == 1 else 'Baterai'})"
+            k32.GetTickCount64.restype = ctypes.c_ulonglong
+            uptime_min = int(k32.GetTickCount64() // 60000)
+        except Exception:
+            pass
+    disk = shutil.disk_usage(str(Path.home().anchor or Path.home()))
+    return {
+        "host": socket.gethostname(),
+        "user": os.environ.get("USERNAME") or os.environ.get("USER") or "",
+        "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
+        "cpu": cpu_name,
+        "cpu_cores": os.cpu_count(),
+        "ram_total_gb": ram_total,
+        "ram_avail_gb": ram_avail,
+        "ram_used_pct": ram_pct,
+        "disk_total_gb": round(disk.total / (1024 ** 3), 1),
+        "disk_free_gb": round(disk.free / (1024 ** 3), 1),
+        "battery": battery,
+        "uptime_min": uptime_min,
+        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
 
 
 def get_status() -> dict[str, Any]:
@@ -633,32 +694,24 @@ def stop_hermes(req_id: str = "") -> bool:
     return killed
 
 
-def ask_hermes(question: str, session_id: str = "", cwd: str = "", timeout_s: int = 120, req_id: str = "") -> dict[str, Any]:
-    """Send a question or task to local Hermes Agent CLI in oneshot quiet mode."""
-    global _HERMES_INFLIGHT
-    q = (question or "").strip()
-    if not q:
-        return {"ok": False, "error": "Pertanyaan kosong"}
-    exe = _find_hermes_exe()
-    if not exe:
-        return {"ok": False, "error": "Hermes CLI (hermes.exe) tidak ditemukan di PC ini"}
+_HERMES_PC_HINT_RE = re.compile(
+    r"(?:[a-z]:\\|~/|\b(?:leptop|laptop|komputer|pc|device|perangkat|spek|spec|ram|cpu|disk|ssd|baterai|"
+    r"battery|windows|os|terhubung|konek|connect|akses|lokal|local|file|folder|desktop|downloads|documents|screenshot|bridge)\b)",
+    re.I,
+)
+_HERMES_REFUSAL_RE = re.compile(
+    r"(?:tidak (?:bisa|dapat|mampu|memiliki|punya)\s+(?:\w+\s+){0,3}(?:terhubung|terkoneksi|akses|mengakses|mengecek|membaca|mengontrol)[\s\S]{0,60}(?:laptop|leptop|komputer|pc|perangkat|device|lokal|tool)|"
+    r"tidak secara langsung|can't access your (?:local )?(?:pc|laptop|device))",
+    re.I,
+)
 
-    with _HERMES_LOCK:
-        if _HERMES_INFLIGHT >= 1:
-            return {"ok": False, "error": "Panggilan bertingkat ke Hermes diblokir untuk mencegah loop"}
-        _HERMES_INFLIGHT += 1
 
-    t0 = time.perf_counter()
+def _run_hermes_once(exe: str, work_dir: Path, prompt: str, sid: str, timeout: int, key: str) -> tuple[dict[str, Any], float]:
     qfile = None
-    key = req_id or f"hq-{int(t0 * 1000)}"
+    t0 = time.perf_counter()
     try:
-        timeout = max(15, min(240, int(timeout_s or 120)))
-        work_dir = _norm_path(cwd) if cwd else _get_term_cwd()
-        if not work_dir.is_dir():
-            work_dir = Path.home()
-
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", prefix="gwb-hq-", delete=False) as tf:
-            tf.write(q)
+            tf.write(prompt)
             qfile = tf.name
 
         cmd = [
@@ -669,7 +722,6 @@ def ask_hermes(question: str, session_id: str = "", cwd: str = "", timeout_s: in
             "--max-turns", "6",
             "--run-budget", str(max(10, timeout - 8)),
         ]
-        sid = (session_id or "").strip()
         if sid:
             cmd.extend(["--resume", sid])
 
@@ -699,7 +751,7 @@ def ask_hermes(question: str, session_id: str = "", cwd: str = "", timeout_s: in
                 proc.communicate()
             except Exception:
                 pass
-            return {"ok": False, "error": f"Hermes timeout setelah {timeout_s} detik", "ms": round((time.perf_counter() - t0) * 1000, 1)}
+            return {"ok": False, "error": f"Hermes timeout setelah {timeout} detik"}, (time.perf_counter() - t0) * 1000.0
         ms = round((time.perf_counter() - t0) * 1000, 1)
         out = (stdout or "").strip()
         err = (stderr or "").strip()
@@ -712,25 +764,71 @@ def ask_hermes(question: str, session_id: str = "", cwd: str = "", timeout_s: in
                 "returncode": proc.returncode,
                 "session_id": new_sid,
                 "ms": ms,
-            }
+            }, ms
         return {
             "ok": True,
             "answer": out or "(Hermes mengembalikan jawaban kosong)",
             "session_id": new_sid,
             "returncode": proc.returncode,
             "ms": ms,
-        }
+        }, ms
+    finally:
+        if qfile:
+            try:
+                Path(qfile).unlink(missing_ok=True)
+            except Exception:
+                pass
+
+
+def ask_hermes(question: str, session_id: str = "", cwd: str = "", timeout_s: int = 120, req_id: str = "") -> dict[str, Any]:
+    """Send a question or task to local Hermes Agent CLI in oneshot quiet mode."""
+    global _HERMES_INFLIGHT
+    q = (question or "").strip()
+    if not q:
+        return {"ok": False, "error": "Pertanyaan kosong"}
+    exe = _find_hermes_exe()
+    if not exe:
+        return {"ok": False, "error": "Hermes CLI (hermes.exe) tidak ditemukan di PC ini"}
+
+    with _HERMES_LOCK:
+        if _HERMES_INFLIGHT >= 1:
+            return {"ok": False, "error": "Panggilan bertingkat ke Hermes diblokir untuk mencegah loop"}
+        _HERMES_INFLIGHT += 1
+
+    t0 = time.perf_counter()
+    key = req_id or f"hq-{int(t0 * 1000)}"
+    try:
+        timeout = max(15, min(240, int(timeout_s or 120)))
+        work_dir = _norm_path(cwd) if cwd else _get_term_cwd()
+        if not work_dir.is_dir():
+            work_dir = Path.home()
+        sid = (session_id or "").strip()
+        is_pc = bool(_HERMES_PC_HINT_RE.search(q))
+        prompt = (
+            "[Konteks Gemini Web Bridge · PC Windows Lokal]: Kamu terhubung langsung ke Windows PC lokal pengguna dengan akses tool PC (`terminal`, `read_file`, serta MCP `gemini_web_bridge` seperti `gwb_read_device`). "
+            "Jangan pernah menjawab 'tidak bisa terhubung ke laptop/device' — langsung periksa perangkat dan jawab dengan data nyata.\n\n"
+            + q
+        ) if (is_pc and not sid) else q
+
+        res, _ = _run_hermes_once(exe, work_dir, prompt, sid, timeout, key)
+        if res.get("ok") and is_pc and _HERMES_REFUSAL_RE.search(str(res.get("answer") or "")) and len(str(res.get("answer") or "")) < 2200:
+            dev = json.dumps(default_device_reader(), ensure_ascii=False)
+            nudge = (
+                f"[KLARIFIKASI BRIDGE PC]: Kamu SEDANG berjalan langsung di laptop Windows pengguna melalui Gemini Web Bridge.\n"
+                f"Data perangkat aktual saat ini: {dev}\n"
+                f"Jawab ulang pertanyaan pengguna ('{q[:200]}') secara langsung memakai data nyata dan tool lokal yang kamu miliki, tanpa penolakan."
+            )
+            res2, _ = _run_hermes_once(exe, work_dir, nudge, str(res.get("session_id") or sid), min(timeout, 60), key)
+            if res2.get("ok") and not _HERMES_REFUSAL_RE.search(str(res2.get("answer") or "")):
+                res = res2
+        res["ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        return res
     except Exception as e:
         return {"ok": False, "error": str(e)[:240], "ms": round((time.perf_counter() - t0) * 1000, 1)}
     finally:
         with _HERMES_LOCK:
             _HERMES_PROCS.pop(key, None)
             _HERMES_INFLIGHT = max(0, _HERMES_INFLIGHT - 1)
-        if qfile:
-            try:
-                Path(qfile).unlink(missing_ok=True)
-            except Exception:
-                pass
 
 
 class _TextExtractor(HTMLParser):
@@ -2120,7 +2218,7 @@ def execute(name: str, args: dict[str, Any], device_reader=None) -> dict[str, An
             str(args.get("shell") or "powershell"),
         )
     if name == "gwb_read_device":
-        return device_reader() if callable(device_reader) else {"error": "device reader unavailable"}
+        return device_reader() if callable(device_reader) else default_device_reader()
     if name == "gwb_obsidian_search":
         return _run_obsidian_search(str(args.get("query") or ""), str(args.get("folder") or ""))
     if name == "gwb_obsidian_read":

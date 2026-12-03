@@ -10,8 +10,12 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sys
+import threading
 import time
 from pathlib import Path
+
+_SYNC_LOCK = threading.Lock()
 
 DEFAULT_MODELS = [
     "gemini-web-auto",
@@ -208,6 +212,38 @@ def _extract_provider_ids(blocks: list[str], port: int) -> list[str]:
     return ids
 
 
+def _sync_mcp_section(text: str, bridge_dir: Path | None = None) -> str:
+    """Ensure Hermes config.yaml registers `gemini_web_bridge` MCP server for direct device/PC tools."""
+    bdir = bridge_dir or Path(__file__).resolve().parent
+    mcp_script = bdir / "gwb_mcp.py"
+    if not mcp_script.is_file():
+        return text
+    venv_py = bdir / ".venv" / "Scripts" / "python.exe"
+    py_exe = str(venv_py if venv_py.is_file() else Path(sys.executable))
+    block = (
+        "  gemini_web_bridge:\n"
+        f"    command: {py_exe}\n"
+        "    args:\n"
+        f"    - {mcp_script}\n"
+        "    enabled: true\n"
+    )
+    m = re.search(r"^mcp_servers:\s*\n", text, re.M)
+    if not m:
+        if text and not text.endswith("\n"):
+            text += "\n"
+        return text + "mcp_servers:\n" + block
+    start = m.end()
+    nxt = re.search(r"^\S", text[start:], re.M)
+    end = start + nxt.start() if nxt else len(text)
+    section = text[start:end]
+    blocks = [b for b in re.split(r"(?m)^(?=  \S)", section) if b]
+    kept = [b for b in blocks if not b.startswith("  gemini_web_bridge:")]
+    new_section = "".join([block, *kept])
+    if new_section and not new_section.endswith("\n"):
+        new_section += "\n"
+    return text[:start] + new_section + text[end:]
+
+
 def _sync_file(cfg_path: Path, prefixes: list[str], port: int, model_ids: list[str], log=print) -> tuple[bool, list[str]]:
     key_env = _ensure_key_env(cfg_path, log=log)
     existed = cfg_path.is_file()
@@ -266,6 +302,7 @@ def _sync_file(cfg_path: Path, prefixes: list[str], port: int, model_ids: list[s
     if new_section and not new_section.endswith("\n"):
         new_section += "\n"
     new_text = text[:start] + new_section + text[end:]
+    new_text = _sync_mcp_section(new_text)
     if eol == "\r\n":
         new_text = new_text.replace("\n", "\r\n")
 
@@ -279,8 +316,21 @@ def _sync_file(cfg_path: Path, prefixes: list[str], port: int, model_ids: list[s
         if not bak.exists():
             shutil.copy2(cfg_path, bak)
     tmp = cfg_path.with_suffix(".yaml.gwsync.tmp")
-    tmp.write_text(new_text, encoding="utf-8")
-    os.replace(tmp, cfg_path)
+    for attempt in range(6):
+        try:
+            tmp.write_text(new_text, encoding="utf-8")
+            os.replace(tmp, cfg_path)
+            break
+        except PermissionError:
+            if attempt >= 5:
+                # Fallback direct in-place write if another Windows process temporarily prevents replace
+                cfg_path.write_text(new_text, encoding="utf-8")
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                break
+            time.sleep(0.08 * (attempt + 1))
     return True, provider_ids
 
 
@@ -292,58 +342,59 @@ def sync(
     force: bool = False,
 ) -> dict:
     """Auto-detect Hermes configs and sync `gemini-web` + per-account providers & models."""
-    global _last_key, _status
-    clean_prefixes = list(dict.fromkeys(p.strip() for p in (prefixes or []) if p and p.strip()))
-    model_ids = _norm_models(models)
+    with _SYNC_LOCK:
+        global _last_key, _status
+        clean_prefixes = list(dict.fromkeys(p.strip() for p in (prefixes or []) if p and p.strip()))
+        model_ids = _norm_models(models)
 
-    homes, configs = discover_targets()
-    key = (tuple(clean_prefixes), port, tuple(model_ids), tuple(str(p) for p in configs))
-    if not force and key == _last_key and _status.get("last_sync"):
-        return dict(_status)
+        homes, configs = discover_targets()
+        key = (tuple(clean_prefixes), port, tuple(model_ids), tuple(str(p) for p in configs))
+        if not force and key == _last_key and _status.get("last_sync"):
+            return dict(_status)
 
-    if not configs:
+        if not configs:
+            _last_key = key
+            _status = {
+                "detected": False,
+                "homes": [str(h) for h in homes],
+                "configs": [],
+                "providers": [],
+                "models": model_ids,
+                "last_sync": time.time(),
+                "changed": False,
+                "error": None,
+            }
+            return dict(_status)
+
+        any_changed = False
+        all_providers: list[str] = []
+        errors: list[str] = []
+        for cfg in configs:
+            try:
+                changed, pids = _sync_file(cfg, clean_prefixes, port, model_ids, log=log)
+                any_changed = any_changed or changed
+                for pid in pids:
+                    if pid not in all_providers:
+                        all_providers.append(pid)
+            except Exception as e:
+                errors.append(f"{cfg.name}: {e}")
+                log(f"hermes_sync error ({cfg}): {e!r}")
+
         _last_key = key
         _status = {
-            "detected": False,
+            "detected": True,
             "homes": [str(h) for h in homes],
-            "configs": [],
-            "providers": [],
+            "configs": [str(c) for c in configs],
+            "providers": all_providers,
             "models": model_ids,
             "last_sync": time.time(),
-            "changed": False,
-            "error": None,
+            "changed": any_changed,
+            "error": "; ".join(errors) if errors else None,
         }
+        if any_changed:
+            acct_info = ", ".join(clean_prefixes) if clean_prefixes else "rotasi"
+            log(f"hermes_sync: {len(configs)} config diperbarui ({len(all_providers)} provider, {len(model_ids)} model) -> {acct_info}")
         return dict(_status)
-
-    any_changed = False
-    all_providers: list[str] = []
-    errors: list[str] = []
-    for cfg in configs:
-        try:
-            changed, pids = _sync_file(cfg, clean_prefixes, port, model_ids, log=log)
-            any_changed = any_changed or changed
-            for pid in pids:
-                if pid not in all_providers:
-                    all_providers.append(pid)
-        except Exception as e:
-            errors.append(f"{cfg.name}: {e}")
-            log(f"hermes_sync error ({cfg}): {e!r}")
-
-    _last_key = key
-    _status = {
-        "detected": True,
-        "homes": [str(h) for h in homes],
-        "configs": [str(c) for c in configs],
-        "providers": all_providers,
-        "models": model_ids,
-        "last_sync": time.time(),
-        "changed": any_changed,
-        "error": "; ".join(errors) if errors else None,
-    }
-    if any_changed:
-        acct_info = ", ".join(clean_prefixes) if clean_prefixes else "rotasi"
-        log(f"hermes_sync: {len(configs)} config diperbarui ({len(all_providers)} provider, {len(model_ids)} model) -> {acct_info}")
-    return dict(_status)
 
 
 def get_status() -> dict:
