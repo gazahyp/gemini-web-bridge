@@ -2073,7 +2073,13 @@ function endAskSession() {
     if ($("#hermesAnsText")) $("#hermesAnsText").textContent = "";
     if ($("#hermesAnsMedia")) { $("#hermesAnsMedia").innerHTML = ""; $("#hermesAnsMedia").hidden = true; }
     if ($("#hermesVoiceUser")) $("#hermesVoiceUser").hidden = true;
-    if ($("#hermesVoiceAudio")) { $("#hermesVoiceAudio").removeAttribute("src"); $("#hermesVoiceAudio").hidden = true; }
+    const vp = $("#hermesVoicePlayer");
+    if (vp) {
+      vp.querySelectorAll(".vn-player").forEach((pl) => { try { pl._audio?.pause(); } catch (_) {} });
+      delete vp.dataset.src;
+      vp.innerHTML = "";
+      vp.hidden = true;
+    }
     if ($("#hermesVoiceTxt")) $("#hermesVoiceTxt").textContent = "";
   });
   toast("Sesi percakapan dihentikan & direset");
@@ -2356,6 +2362,18 @@ function showPanelSmooth(el) {
   }
 }
 
+const VN_BAR_HEIGHTS = [35, 65, 90, 50, 75, 100, 60, 45, 85, 70, 55, 95, 65, 40, 80, 55, 72, 48];
+function voicePlayerHtml(src) {
+  return `<div class="vn-player" data-src="${esc(src)}">` +
+    `<button type="button" class="vn-play" aria-label="Putar / jeda">${icon("play")}</button>` +
+    `<div class="vn-mid">` +
+      `<div class="vn-track">${VN_BAR_HEIGHTS.map((h, bi) => `<span class="vn-bar" style="height:${h}%;animation-delay:${(bi % 5) * 90}ms"></span>`).join("")}</div>` +
+      `<div class="vn-sub"><span class="vn-time">0:00 / 0:00</span></div>` +
+    `</div>` +
+    `<button type="button" class="vn-spd">1x</button>` +
+  `</div>`;
+}
+
 function renderAnswerMedia(mediaBox, rawText, serverMedia) {
   if (!mediaBox) return;
   let items = Array.isArray(serverMedia) ? serverMedia.slice() : [];
@@ -2379,7 +2397,6 @@ function renderAnswerMedia(mediaBox, rawText, serverMedia) {
     return;
   }
   mediaBox.hidden = false;
-  const barHeights = [35, 65, 90, 50, 75, 100, 60, 45, 85, 70, 55, 95, 65, 40, 80, 55, 72, 48];
   mediaBox.innerHTML = items.map((it) => {
     const src = BRIDGE + (it.url || "");
     const preview = it.kind === "image"
@@ -2387,14 +2404,7 @@ function renderAnswerMedia(mediaBox, rawText, serverMedia) {
       : it.kind === "video"
         ? `<video class="ask-media-video" controls playsinline src="${esc(src)}"></video>`
         : it.kind === "audio"
-          ? `<div class="vn-player" data-src="${esc(src)}">` +
-              `<button type="button" class="vn-play" aria-label="Putar / jeda">${icon("play")}</button>` +
-              `<div class="vn-mid">` +
-                `<div class="vn-track">${barHeights.map((h, bi) => `<span class="vn-bar" style="height:${h}%;animation-delay:${(bi % 5) * 90}ms"></span>`).join("")}</div>` +
-                `<div class="vn-sub"><span class="vn-time">0:00 / 0:00</span></div>` +
-              `</div>` +
-              `<button type="button" class="vn-spd">1x</button>` +
-            `</div>`
+          ? voicePlayerHtml(src)
           : "";
     return `<div class="ask-media-item">${preview}<div class="ask-media-bar"><span class="ask-media-name" title="${esc(it.path)}">${esc(it.name)}</span><button type="button" class="ask-media-open" data-open-media="${esc(it.path)}">Buka</button></div></div>`;
   }).join("");
@@ -2412,6 +2422,7 @@ function bindVoicePlayers(root) {
     const src = pl.dataset.src;
     if (!src) continue;
     const audio = new Audio(src);
+    pl._audio = audio;
     const playBtn = pl.querySelector(".vn-play");
     const spdBtn = pl.querySelector(".vn-spd");
     const track = pl.querySelector(".vn-track");
@@ -2593,24 +2604,35 @@ function syncVoiceUserBanner(voice, isCont = false) {
       audio_data: voice?.audio_data || "",
     } : null;
   }
-  const vuBox = $("#hermesVoiceUser"), vuTag = $("#hermesVoiceTag"), vuAudio = $("#hermesVoiceAudio"), vuTxt = $("#hermesVoiceTxt");
+  const vuBox = $("#hermesVoiceUser"), vuTag = $("#hermesVoiceTag"), vuPlayer = $("#hermesVoicePlayer"), vuTxt = $("#hermesVoiceTxt");
   if (!vuBox || isCont) return;
   if (!hasAudio) {
     vuBox.hidden = true;
-    if (vuAudio) { vuAudio.removeAttribute("src"); vuAudio.hidden = true; }
+    if (vuPlayer) {
+      vuPlayer.querySelectorAll(".vn-player").forEach((pl) => { try { pl._audio?.pause(); } catch (_) {} });
+      delete vuPlayer.dataset.src;
+      vuPlayer.innerHTML = "";
+      vuPlayer.hidden = true;
+    }
     return;
   }
   vuBox.hidden = false;
   const ds = Number(voice?.dur_sec || 0);
   const durLbl = ds > 0 ? ` (${Math.floor(ds / 60)}:${String(ds % 60).padStart(2, "0")})` : "";
   if (vuTag) vuTag.innerHTML = icon("mic") + `Suara kamu${durLbl}`;
-  if (vuAudio) {
+  if (vuPlayer) {
     if (voice?.audio_data) {
-      vuAudio.src = voice.audio_data;
-      vuAudio.hidden = false;
+      if (vuPlayer.dataset.src !== voice.audio_data) {
+        vuPlayer.querySelectorAll(".vn-player").forEach((pl) => { try { pl._audio?.pause(); } catch (_) {} });
+        vuPlayer.dataset.src = voice.audio_data;
+        vuPlayer.innerHTML = voicePlayerHtml(voice.audio_data);
+        bindVoicePlayers(vuPlayer);
+      }
+      vuPlayer.hidden = false;
     } else {
-      vuAudio.removeAttribute("src");
-      vuAudio.hidden = true;
+      delete vuPlayer.dataset.src;
+      vuPlayer.innerHTML = "";
+      vuPlayer.hidden = true;
     }
   }
   if (vuTxt) {

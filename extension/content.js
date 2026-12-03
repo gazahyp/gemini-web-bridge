@@ -627,18 +627,34 @@
     const m = /^\/u\/(\d+)\//.exec(location.pathname + "/");
     return m ? `/u/${m[1]}` : "";
   }
-  async function batchExecute(rpcid, payload) {
-    let t = pageTokens();
-    if (!t.at) {
-      const html = await (await fetch(`${userPrefix()}/app`, { credentials: "include" })).text();
-      const g = (k) => (new RegExp(`"${k}":"([^"]*)"`).exec(html) || [])[1] || null;
-      t = { at: g("SNlM0e"), bl: g("cfb2h"), sid: g("FdrFJe"), hl: t.hl };
+  const _pfxTokens = new Map();
+  async function tokensFor(pfx) {
+    const curPfx = userPrefix();
+    if (!pfx || pfx === curPfx) {
+      const pt = pageTokens();
+      if (pt.at) return pt;
     }
-    const params = new URLSearchParams({ rpcids: rpcid, hl: t.hl, _reqid: String(Math.floor(Math.random() * 90000) + 10000), rt: "c", "source-path": `${userPrefix()}/app` });
+    const cached = _pfxTokens.get(pfx);
+    if (cached && Date.now() - cached.ts < 300000 && cached.at) return cached;
+    const r = await fetch(`${pfx}/app`, { credentials: "include" });
+    if (r.status === 429 || r.url.includes("/sorry") || r.url.includes("accounts.google.com")) {
+      return { error: `HTTP ${r.status}`, blocked: true };
+    }
+    const html = await r.text();
+    const g = (k) => (new RegExp(`"${k}":"([^"]*)"`).exec(html) || [])[1] || null;
+    const tok = { at: g("SNlM0e"), bl: g("cfb2h"), sid: g("FdrFJe"), hl: document.documentElement.lang || "en", ts: Date.now() };
+    if (tok.at) _pfxTokens.set(pfx, tok);
+    return tok;
+  }
+  async function batchExecute(rpcid, payload, acctIdx = null) {
+    const pfx = (acctIdx !== null && acctIdx !== undefined) ? `/u/${Number(acctIdx)}` : userPrefix();
+    const t = await tokensFor(pfx);
+    if (t?.blocked) return { status: 429, parts: [] };
+    const params = new URLSearchParams({ rpcids: rpcid, hl: t.hl || "en", _reqid: String(Math.floor(Math.random() * 90000) + 10000), rt: "c", "source-path": `${pfx}/app` });
     if (t.bl) params.set("bl", t.bl);
     if (t.sid) params.set("f.sid", t.sid);
     const body = new URLSearchParams({ at: t.at || "", "f.req": JSON.stringify([[[rpcid, payload, null, "generic"]]]) });
-    const r = await fetch(`${userPrefix()}/_/BardChatUi/data/batchexecute?${params}`, {
+    const r = await fetch(`${pfx}/_/BardChatUi/data/batchexecute?${params}`, {
       method: "POST", credentials: "include",
       headers: { "Content-Type": "application/x-www-form-urlencoded;charset=utf-8", "X-Same-Domain": "1" },
       body,
@@ -749,11 +765,11 @@
   }
 
   const QUOTA_LABEL = { 4: "pro", 11: "flash", 15: "thinking" };
-  async function readQuota() {
+  async function readQuota(acctIdx = null) {
     const res = { ok: true, items: [] };
     for (const payload of ["[[[1,4],[6,6],[1,15]]]", "[[[1,11],[2,11],[6,11]]]"]) {
       try {
-        const r = await batchExecute("qpEbW", payload);
+        const r = await batchExecute("qpEbW", payload, acctIdx);
         if (r.status !== 200) { res.error = `HTTP ${r.status}`; continue; }
         for (const body of r.parts) {
           for (const it of body?.[0] || []) {
@@ -1023,7 +1039,7 @@
     };
     if (msg?.type === "GWB_PING") return pingInfo();
     (async () => {
-      if (msg?.type === "GWB_QUOTA") return await readQuota();
+      if (msg?.type === "GWB_QUOTA") return await readQuota(msg?.account ?? null);
       if (msg?.type === "GWB_MODES") return await probeModes();
       if (msg?.type === "GWB_ACCOUNTS") return await listAccounts();
       if (msg?.type === "GWB_CHATS") return await listChats(msg.limit || 200);
@@ -1038,7 +1054,7 @@
   if (HAS_EXT) {
     chrome.runtime.onMessage.addListener((msg, _s, reply) => {
       if (msg?.type === "GWB_QUOTA") {
-        readQuota().then(reply).catch((e) => reply({ ok: false, error: String(e?.message || e) }));
+        readQuota(msg?.account ?? null).then(reply).catch((e) => reply({ ok: false, error: String(e?.message || e) }));
         return true;
       }
       if (msg?.type === "GWB_CHATS") { listChats(msg.limit || 200).then(sendResponse); return true; }

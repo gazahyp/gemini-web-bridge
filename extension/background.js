@@ -280,7 +280,8 @@ async function register() {
       // quota every ~2 min per account
       const key = `q${r.account}`;
       const cached = (await chrome.storage.session.get(key))[key];
-      if (!cached || Date.now() - cached.ts > 120000) {
+      const resetPassed = (cached?.q?.items || []).some((it) => it?.reset && Date.now() >= it.reset * 1000 + 5000);
+      if (!cached || resetPassed || Date.now() - cached.ts > 120000) {
         try {
           const q = await chrome.tabs.sendMessage(t.id, { type: "GWB_QUOTA" });
           if (q) await chrome.storage.session.set({ [key]: { ts: Date.now(), q } });

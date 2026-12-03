@@ -195,6 +195,7 @@ class WebViewEngine:
         self._pending: dict[str, tuple[threading.Event, dict]] = {}
         self._pending_lock = threading.Lock()
         self._quota_cache: dict[int, tuple[float, dict]] = {}
+        self._quota_retry_at: dict[int, float] = {}
 
         self._cache_file = self.content_js_path.parent.parent / "accounts_cache.json"
         self.last_worker_use = 0.0
@@ -789,6 +790,125 @@ class WebViewEngine:
         trim_process_ws()
         self.log(f"wvengine: worker ditidurkan ({reason}, 0 MB worker RAM)")
 
+    @staticmethod
+    def _quota_reset_passed(q: dict | None, now: float | None = None) -> bool:
+        """True if any quota item's reset timestamp has already passed."""
+        if not isinstance(q, dict):
+            return False
+        ts_now = time.time() if now is None else now
+        for it in q.get("items") or []:
+            if isinstance(it, dict):
+                rs = it.get("reset")
+                if isinstance(rs, (int, float)) and rs > 0 and ts_now >= float(rs) + 5:
+                    return True
+        return False
+
+    def _query_slot_quota(self, w_fallback: webview.Window | None, acct: int) -> dict | None:
+        """Query qpEbW quota for *acct* using its own live worker or a fallback worker."""
+        w_acct = self.workers.get(acct)
+        if w_acct is not None and self.worker_loaded.get(acct):
+            msg = {"type": "GWB_QUOTA"}
+            target = w_acct
+        elif w_fallback is not None:
+            msg = {"type": "GWB_QUOTA", "account": int(acct)}
+            target = w_fallback
+        else:
+            return None
+        q_res = self._call_async_js(target, msg, timeout=15)
+        if isinstance(q_res, dict) and ("items" in q_res or "ok" in q_res):
+            return q_res
+        return None
+
+    def _refresh_slot_quotas(self, w_fallback: webview.Window | None, target_accts: list[int], fresh: bool = False) -> bool:
+        """Refresh missing, stale, or reset-expired quotas for *target_accts*."""
+        updated = False
+        now = time.time()
+        seen: set[int] = set()
+        for raw_a in target_accts:
+            a = int(raw_a)
+            if a in seen:
+                continue
+            seen.add(a)
+            if a in self.busy_accts:
+                continue
+            cached = self._quota_cache.get(a)
+            prev_acct = self.server.S.accounts.get(a) or {}
+            prev_q = prev_acct.get("quota") or (cached[1] if cached else None)
+            expired = self._quota_reset_passed(prev_q, now)
+            stale = (not cached) or (now - cached[0] > 600) or (fresh and now - cached[0] > 60)
+            if not (expired or stale):
+                continue
+            if not fresh and now < self._quota_retry_at.get(a, 0.0):
+                continue
+            if updated:
+                time.sleep(0.35)
+            q_res = self._query_slot_quota(w_fallback, a)
+            if q_res is not None:
+                self._quota_cache[a] = (now, q_res)
+                if self._quota_reset_passed(q_res, now):
+                    # Gemini's backend hasn't rolled over the timestamp yet; back off 60s
+                    self._quota_retry_at[a] = now + 60.0
+                else:
+                    self._quota_retry_at.pop(a, None)
+                if q_res != prev_acct.get("quota"):
+                    self.log(f"kuota u{a}:", json.dumps(q_res, ensure_ascii=False)[:500])
+                if a in self.server.S.accounts:
+                    self.server.S.accounts[a]["quota"] = q_res
+                    self.server.S.accounts[a]["last_seen"] = now
+                updated = True
+            else:
+                self._quota_retry_at[a] = now + 60.0
+        return updated
+
+    def refresh_expired_quotas(self):
+        """Background check: refresh quotas for any slot whose reset time has passed or is missing."""
+        if (
+            self.sleeping
+            or self.quitting
+            or not self.started.is_set()
+            or self.needs_login
+            or self.needs_captcha
+            or time.time() < self._sorry_until
+            or self.server.S.settings.get("engine_mode", "webview2") == "brave"
+            or not self.server.S.google_accounts
+        ):
+            return
+        now = time.time()
+        slots = [int(a) for a in (self.server.slots() or [])]
+        need: list[int] = []
+        for a in slots:
+            if a in self.busy_accts or now < self._quota_retry_at.get(a, 0.0):
+                continue
+            cached = self._quota_cache.get(a)
+            q = (self.server.S.accounts.get(a) or {}).get("quota") or (cached[1] if cached else None)
+            if q is None or self._quota_reset_passed(q, now):
+                need.append(a)
+        if not need:
+            return
+        spawned_here = False
+        w = next((self.workers.get(a) for a in need if a in self.workers and self.worker_loaded.get(a)), None)
+        if w is None:
+            w = next((wk for a, wk in self.workers.items() if self.worker_loaded.get(a)), None)
+        try:
+            if w is None:
+                spawned_here = True
+                with self._lock_for(need[0]):
+                    w = self._ensure_worker(need[0], show=not self.server.S.settings.get("hidden_browser", True))
+                self._inject(w)
+            if self._refresh_slot_quotas(w, need, fresh=True):
+                self._save_accounts_cache()
+        except Exception:
+            for a in need:
+                self._quota_retry_at[a] = time.time() + 60.0
+        finally:
+            if spawned_here and w is not None and self.server.S.settings.get("hidden_browser", True) and not self.busy_accts:
+                try:
+                    w.hide()
+                    set_wv_mem_state(w, low=True, suspend=True)
+                except Exception:
+                    pass
+                trim_process_ws()
+
     def refresh_accounts(self, fresh: bool = False, source_win: webview.Window | None = None):
         if self.sleeping or self.quitting or not self.started.is_set() or self.server.S.settings.get("engine_mode", "webview2") == "brave":
             return
@@ -834,24 +954,14 @@ class WebViewEngine:
                 em = ping.get("email") or prev.get("email")
                 if em and em != prev.get("email"):
                     self.log(f"akun u{acct} terdeteksi: {em}")
-                q = None
                 now = time.time()
-                cached = self._quota_cache.get(acct)
-                if (fresh and (not cached or now - cached[0] > 60)) or not cached or now - cached[0] > 600:
-                    q_res = self._call_async_js(w, {"type": "GWB_QUOTA"}, timeout=15)
-                    if isinstance(q_res, dict) and ("items" in q_res or "ok" in q_res):
-                        q = q_res
-                        self._quota_cache[acct] = (now, q)
-                        if q != prev.get("quota"):
-                            self.log(f"kuota u{acct}:", json.dumps(q, ensure_ascii=False)[:500])
-                else:
-                    q = cached[1]
                 self.server.S.accounts[acct] = {
                     "email": em,
                     "url": cur,
                     "last_seen": now,
-                    "quota": q or prev.get("quota"),
+                    "quota": prev.get("quota"),
                 }
+                self._refresh_slot_quotas(w, [acct], fresh=fresh)
 
             raw_list = self._call_any_js(w, {"type": "GWB_ACCOUNTS"}, timeout=20)
             if isinstance(raw_list, list) and raw_list:
@@ -882,6 +992,7 @@ class WebViewEngine:
                             "last_seen": time.time(),
                             "quota": (self._quota_cache.get(g["index"]) or (0, None))[1],
                         }
+                self._refresh_slot_quotas(w, slots, fresh=fresh)
                 self._save_accounts_cache()
                 try:
                     self.server.sync_slots_to_detected()
@@ -910,8 +1021,13 @@ class WebViewEngine:
             else:
                 self.log("wvengine refresh error:", repr(e))
         finally:
-            if spawned_here and self.server.S.settings.get("low_ram", True) and not self.busy_accts:
-                self._trim_idle_workers(None)
+            if spawned_here and w is not None and self.server.S.settings.get("hidden_browser", True) and not self.busy_accts:
+                try:
+                    w.hide()
+                    set_wv_mem_state(w, low=True, suspend=True)
+                except Exception:
+                    pass
+                trim_process_ws()
 
     def _heartbeat_loop(self):
         time.sleep(1.2)
@@ -928,7 +1044,9 @@ class WebViewEngine:
                         last_reg = now
                         self.refresh_accounts(fresh=False)
                         suspended_once = False
-                    elif self.workers and not self.busy_accts and (now - self.last_worker_use > float(self.server.S.settings.get("park_after_s", 600))):
+                    else:
+                        self.refresh_expired_quotas()
+                    if self.workers and not self.busy_accts and (now - self.last_worker_use > float(self.server.S.settings.get("park_after_s", 600))):
                         if self.server.S.settings.get("low_ram", True):
                             self._trim_idle_workers(None)
                             self.log(f"wvengine: worker idle diparkir (>{int(float(self.server.S.settings.get('park_after_s', 600)))}d)")
@@ -1049,6 +1167,21 @@ class WebViewEngine:
                 if isinstance(res.get("media"), list) and res["media"]:
                     self.server.set_progress(acct, "Mengunduh media hasil", "Menyimpan gambar / audio / file dari Gemini…", "media")
                     res["media"] = self._resolve_media_with_cookies(w, res["media"])
+                if kind == "run" and res.get("ok"):
+                    try:
+                        now_q = time.time()
+                        c_q = self._quota_cache.get(acct)
+                        prev_q = (self.server.S.accounts.get(acct) or {}).get("quota") or (c_q[1] if c_q else None)
+                        if not c_q or (now_q - c_q[0] > 120) or self._quota_reset_passed(prev_q, now_q):
+                            q_now = self._query_slot_quota(w, acct)
+                            if q_now is not None:
+                                self._quota_cache[acct] = (now_q, q_now)
+                                if acct in self.server.S.accounts:
+                                    self.server.S.accounts[acct]["quota"] = q_now
+                                    self.server.S.accounts[acct]["last_seen"] = now_q
+                                self._save_accounts_cache()
+                    except Exception:
+                        pass
                 res["id"] = job.get("id")
                 return res
         except Exception as e:
