@@ -274,93 +274,101 @@
     <div class="label">Pengaturan</div>
 
     <div class="set-group">Browser &amp; Daya</div>
-    <div class="row set">
-      <span>Browser tersembunyi</span>
-      <label class="switch sm"><input type="checkbox" id="hiddenBrowser" /><span></span></label>
-    </div>
-    <div class="row set">
-      <span>Mode hemat RAM (1 tab)</span>
-      <label class="switch sm"><input type="checkbox" id="lowRam" /><span></span></label>
-    </div>
-    <div class="row set">
-      <span>Pin tab Gemini bot</span>
-      <label class="switch sm"><input type="checkbox" id="pinTabs" /><span></span></label>
-    </div>
-    <div class="row set">
-      <span>Pulihkan otomatis</span>
-      <label class="switch sm"><input type="checkbox" id="autoRecover" /><span></span></label>
-    </div>
-    <div class="row set">
-      <span>Suara animasi awal</span>
-      <label class="switch sm"><input type="checkbox" id="bootSound" /><span></span></label>
+    <div class="set-panel">
+      <div class="row set">
+        <span>Browser tersembunyi</span>
+        <label class="switch sm"><input type="checkbox" id="hiddenBrowser" /><span></span></label>
+      </div>
+      <div class="row set">
+        <span>Mode hemat RAM (1 tab)</span>
+        <label class="switch sm"><input type="checkbox" id="lowRam" /><span></span></label>
+      </div>
+      <div class="row set">
+        <span>Pin tab Gemini bot</span>
+        <label class="switch sm"><input type="checkbox" id="pinTabs" /><span></span></label>
+      </div>
+      <div class="row set">
+        <span>Pulihkan otomatis</span>
+        <label class="switch sm"><input type="checkbox" id="autoRecover" /><span></span></label>
+      </div>
     </div>
 
-    <div class="set-group">Integrasi &amp; Penjaga</div>
-    <div class="row set">
-      <div class="set-lbl">
-        <span>Tool lokal langsung</span>
-        <small class="set-sub" id="toolsSub">File · CMD · Obsidian · MCP</small>
+    <div class="set-group">Suara &amp; Notifikasi</div>
+    <div class="set-panel">
+      <div class="row set">
+        <span>Suara animasi awal</span>
+        <label class="switch sm"><input type="checkbox" id="bootSound" /><span></span></label>
       </div>
-      <label class="switch sm"><input type="checkbox" id="localTools" /><span></span></label>
-    </div>
-    <div class="row set">
-      <div class="set-lbl">
-        <span>Skill Obsidian</span>
-        <small class="set-sub" id="skillsCount">memuat…</small>
+      <div class="row set">
+        <span>Notifikasi saat sesi selesai</span>
+        <label class="switch sm"><input type="checkbox" id="doneNotify" /><span></span></label>
       </div>
-      <div class="set-right">
-        <button class="sync-btn" id="syncSkills" data-tip="Muat ulang skill Obsidian" aria-label="Muat ulang skill Obsidian"></button>
-        <label class="switch sm"><input type="checkbox" id="obsidianSkills" /><span></span></label>
+      <div class="row set">
+        <span>Suara efek saat sesi selesai</span>
+        <label class="switch sm"><input type="checkbox" id="doneSound" /><span></span></label>
       </div>
     </div>
-    <div class="row set">
-      <div class="set-lbl">
-        <span>Penjaga mati mendadak</span>
-        <small class="set-sub" id="crashSub">memuat…</small>
+
+    <div class="set-group">Integrasi &amp; Pemeliharaan</div>
+    <div class="set-panel">
+      <div class="row set">
+        <div class="set-lbl">
+          <span>Tool lokal langsung</span>
+          <small class="set-sub" id="toolsSub">File · CMD · Obsidian · MCP</small>
+        </div>
+        <label class="switch sm"><input type="checkbox" id="localTools" /><span></span></label>
       </div>
-      <button class="mini-pill" id="crashReset" data-tip="Reset penghitung" aria-label="Reset penghitung"></button>
-    </div>
-    <div class="row set">
-      <span>Cek update otomatis</span>
-      <label class="switch sm"><input type="checkbox" id="autoUpdate" /><span></span></label>
-    </div>
-    <div class="row set">
-      <span>Notifikasi saat sesi selesai</span>
-      <label class="switch sm"><input type="checkbox" id="doneNotify" /><span></span></label>
-    </div>
-    <div class="row set">
-      <span>Suara efek saat sesi selesai</span>
-      <label class="switch sm"><input type="checkbox" id="doneSound" /><span></span></label>
-    </div>
-    <div class="row set">
-      <div class="set-lbl">
-        <span>Pembaruan (GitHub)</span>
-        <small class="set-sub" id="updateRowTxt">memuat…</small>
+      <div class="row set">
+        <div class="set-lbl">
+          <span>Skill Obsidian</span>
+          <small class="set-sub" id="skillsCount">memuat…</small>
+        </div>
+        <div class="set-right">
+          <button class="sync-btn" id="syncSkills" data-tip="Muat ulang skill Obsidian" aria-label="Muat ulang skill Obsidian"></button>
+          <label class="switch sm"><input type="checkbox" id="obsidianSkills" /><span></span></label>
+        </div>
       </div>
-      <div class="set-right update-right">
-        <div class="update-top-acts">
+      <div class="row set">
+        <div class="set-lbl">
+          <span>Penjaga mati mendadak</span>
+          <small class="set-sub" id="crashSub">memuat…</small>
+        </div>
+        <button class="mini-pill" id="crashReset" data-tip="Reset penghitung" aria-label="Reset penghitung"></button>
+      </div>
+      <div class="row set">
+        <span>Cek update otomatis</span>
+        <label class="switch sm"><input type="checkbox" id="autoUpdate" /><span></span></label>
+      </div>
+      <div class="row set set-update">
+        <div class="set-lbl">
+          <span>Pembaruan (GitHub)</span>
+          <small class="set-sub" id="updateRowTxt">memuat…</small>
+        </div>
+        <div class="set-right update-right">
           <button class="mini-pill" id="applyUpdateBtn" hidden data-tip="Unduh &amp; pasang update"></button>
           <button class="mini-pill" id="checkUpdateBtn" data-tip="Cek pembaruan sekarang"></button>
+          <button class="mini-pill" id="updateNotesBtn" data-tip="Lihat keterangan &amp; detail pembaruan"></button>
         </div>
-        <button class="mini-pill" id="updateNotesBtn" data-tip="Lihat keterangan &amp; detail pembaruan"></button>
       </div>
+      <div class="tools-drawer update-drawer" id="updateNotesDrawer" hidden></div>
     </div>
-    <div class="tools-drawer update-drawer" id="updateNotesDrawer" hidden></div>
 
     <div class="set-group">Batas Waktu</div>
-    <div class="row set">
-      <span>Tidur otomatis saat idle</span>
-      <select id="idleSleep">
-        <option value="0">Mati</option><option value="3">3 mnt</option>
-        <option value="5">5 mnt</option><option value="10">10 mnt</option><option value="30">30 mnt</option>
-      </select>
-    </div>
-    <div class="row set">
-      <span>Jeda akun kena limit</span>
-      <select id="cooldown">
-        <option value="10">10 mnt</option><option value="30">30 mnt</option>
-        <option value="60">1 jam</option><option value="180">3 jam</option>
-      </select>
+    <div class="set-panel">
+      <div class="row set">
+        <span>Tidur otomatis saat idle</span>
+        <select id="idleSleep">
+          <option value="0">Mati</option><option value="3">3 mnt</option>
+          <option value="5">5 mnt</option><option value="10">10 mnt</option><option value="30">30 mnt</option>
+        </select>
+      </div>
+      <div class="row set">
+        <span>Jeda akun kena limit</span>
+        <select id="cooldown">
+          <option value="10">10 mnt</option><option value="30">30 mnt</option>
+          <option value="60">1 jam</option><option value="180">3 jam</option>
+        </select>
+      </div>
     </div>
   </section>
 
