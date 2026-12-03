@@ -218,7 +218,7 @@ function tierOf(obj) {
 function avatarContent(photo, fallbackTxt) {
   const fb = `<span class="av-fb">${fallbackTxt}</span>`;
   if (!photo) return fb;
-  return `${fb}<img class="av-img" src="${esc(photo)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()" />`;
+  return `${fb}<img class="av-img" src="${esc(photo)}" alt="" draggable="false" referrerpolicy="no-referrer" onerror="this.remove()" />`;
 }
 
 function openMenu(slot, anchor) {
@@ -407,6 +407,7 @@ function renderBootSplash(s) {
     splashDone = true;
     splash.classList.add("out");
     revealCards();
+    syncCrashAutoTimer();
     requestAnimationFrame(() => { syncModeThumb(true); syncAcctLockRing(true); });
     setTimeout(() => { splash.classList.remove("fast"); syncAcctLockRing(true); }, 520);
   } else {
@@ -591,10 +592,73 @@ function fmtSpan(sec) {
   return (sec / 3600).toFixed(1).replace(".", ",") + " jam";
 }
 
+const CRASH_AUTO_HIDE_MS = 6000;
 let crashKey = "";
+let crashDismissedKey = "";
+let crashAutoTimer = 0;
+let crashRemainMs = 0;
+let crashArmedAt = 0;
+let crashHover = false;
+let crashLeaving = false;
+
+function dismissCrashBanner() {
+  const ban = $("#crashBanner");
+  clearTimeout(crashAutoTimer);
+  crashAutoTimer = 0;
+  crashRemainMs = 0;
+  if (crashKey) crashDismissedKey = crashKey;
+  if (!ban || ban.hidden || crashLeaving) return;
+  crashLeaving = true;
+  ban.classList.remove("is-counting");
+  ban.classList.add("is-leaving");
+  setTimeout(async () => {
+    ban.hidden = true;
+    ban.classList.remove("is-leaving");
+    crashLeaving = false;
+    try { await api("/ext/action", { action: "crash_ack" }); } catch (_) {}
+    refresh();
+  }, 270);
+}
+
+function syncCrashAutoTimer() {
+  const ban = $("#crashBanner");
+  if (!ban || ban.hidden || crashLeaving || !crashKey || crashKey === crashDismissedKey) return;
+  const canRun = splashDone && !document.hidden && !crashHover;
+  if (!canRun) {
+    if (crashAutoTimer) {
+      clearTimeout(crashAutoTimer);
+      crashAutoTimer = 0;
+      crashRemainMs = Math.max(0, crashRemainMs - Math.max(0, Date.now() - crashArmedAt));
+    }
+    return;
+  }
+  if (!crashAutoTimer && crashRemainMs > 0) {
+    if (!ban.classList.contains("is-counting")) {
+      void ban.offsetWidth;
+      ban.classList.add("is-counting");
+    }
+    crashArmedAt = Date.now();
+    crashAutoTimer = setTimeout(() => {
+      crashAutoTimer = 0;
+      dismissCrashBanner();
+    }, crashRemainMs);
+  }
+}
+
+document.addEventListener("visibilitychange", syncCrashAutoTimer);
+
 function renderCrash(cg) {
   const sub = $("#crashSub"), ban = $("#crashBanner");
-  if (!cg) { sub.textContent = "tidak aktif (backend lama)"; ban.hidden = true; return; }
+  if (!ban.dataset.boundAuto) {
+    ban.dataset.boundAuto = "1";
+    ban.addEventListener("pointerenter", () => { crashHover = true; syncCrashAutoTimer(); });
+    ban.addEventListener("pointerleave", () => { crashHover = false; syncCrashAutoTimer(); });
+  }
+  if (!cg) {
+    clearTimeout(crashAutoTimer); crashAutoTimer = 0; crashRemainMs = 0; crashLeaving = false;
+    ban.classList.remove("is-counting", "is-leaving");
+    sub.textContent = "tidak aktif (backend lama)"; ban.hidden = true; return;
+  }
   const parts = [`${cg.total}x mati mendadak`];
   if (cg.total) parts.push(`laptop ${cg.power} · crash ${cg.crash}`);
   if (cg.restarts) parts.push(`restart otomatis ${cg.restarts}`);
@@ -605,20 +669,31 @@ function renderCrash(cg) {
     ? `Terakhir: ${last.reason_text}, ${fmtWhen(last.last_alive)} (jalan ${fmtSpan(last.uptime_s)}). Tiap 15 dtk status disimpan; kalau sesi berikutnya menemukan status masih "jalan", itu dihitung mati mendadak. Shutdown Windows normal & tombol Keluar tidak dihitung.`
     : "Belum pernah mati mendadak. Shutdown Windows normal & tombol Keluar tidak dihitung.";
   const show = !!(cg.unseen && last);
-  ban.hidden = !show;
-  if (!show) return;
+  if (!show) {
+    clearTimeout(crashAutoTimer); crashAutoTimer = 0; crashRemainMs = 0; crashLeaving = false;
+    ban.classList.remove("is-counting", "is-leaving");
+    ban.hidden = true;
+    return;
+  }
   const key = String(last.ts);
-  if (key === crashKey) return;
-  crashKey = key;
-  const isPower = last.reason === "power";
-  $("#crashIc").innerHTML = icon(isPower ? "power" : "bug");
-  ban.classList.toggle("is-crash", !isPower);
-  $("#crashTitle").textContent = isPower ? "Laptop sempat mati mendadak" : "Aplikasi sempat crash";
-  const fixed = (last.repaired || []).length;
-  $("#crashText").textContent =
-    `Terakhir hidup ${fmtWhen(last.last_alive)} (jalan ${fmtSpan(last.uptime_s)}). ` +
-    `Bridge sudah dipulihkan otomatis` + (fixed ? `, ${fixed} file data diperbaiki.` : ", data aman.") +
-    ` Total ${cg.total}x.`;
+  if (crashLeaving || key === crashDismissedKey) return;
+  ban.hidden = false;
+  if (key !== crashKey) {
+    crashKey = key;
+    clearTimeout(crashAutoTimer); crashAutoTimer = 0;
+    crashRemainMs = CRASH_AUTO_HIDE_MS;
+    ban.classList.remove("is-counting", "is-leaving");
+    const isPower = last.reason === "power";
+    $("#crashIc").innerHTML = icon(isPower ? "power" : "bug");
+    ban.classList.toggle("is-crash", !isPower);
+    $("#crashTitle").textContent = isPower ? "Laptop sempat mati mendadak" : "Aplikasi sempat crash";
+    const fixed = (last.repaired || []).length;
+    $("#crashText").textContent =
+      `Terakhir hidup ${fmtWhen(last.last_alive)} (jalan ${fmtSpan(last.uptime_s)}). ` +
+      `Bridge sudah dipulihkan otomatis` + (fixed ? `, ${fixed} file data diperbaiki.` : ", data aman.") +
+      ` Total ${cg.total}x.`;
+  }
+  syncCrashAutoTimer();
 }
 
 let updateDismissedKey = "";
@@ -1941,8 +2016,7 @@ document.addEventListener("click", async (ev) => {
   if (b.id === "openAll") { sendExt({ type: "GWB_OPEN_ALL" }); toast("Membuka tab semua akun…"); }
   if (b.id === "resetSessions") { await api("/ext/action", { action: "reset_sessions" }); toast("Sesi chat direset"); refresh(); }
   if (b.id === "crashAck") {
-    $("#crashBanner").hidden = true;
-    await api("/ext/action", { action: "crash_ack" }); return refresh();
+    dismissCrashBanner(); return;
   }
   if (b.id === "crashReset") {
     await api("/ext/action", { action: "crash_reset" }); toast("Penghitung mati mendadak direset"); return refresh();
@@ -3987,6 +4061,7 @@ paintStatic();
 initSelects();
 initTooltips();
 initSmoothScroll();
+initAccountDrag();
 window.addEventListener("resize", () => { syncModeThumb(true); syncAcctLockRing(true); });
 let isSoftReload = false;
 const isTrayPreload = location.search.includes("tray=1");
@@ -4210,3 +4285,231 @@ function applyMarquee() {
 }
 new MutationObserver(() => requestAnimationFrame(applyMarquee)).observe(document.getElementById("accounts") || document.body, { childList: true, subtree: true });
 window.addEventListener("resize", applyMarquee);
+
+// ---------- click-and-hold vertical swipe reorder on account cards
+function initAccountDrag() {
+  const wrap = $("#accounts");
+  if (!wrap) return;
+  const HOLD_MS = 220;
+  const ARM_MS = 65;
+  const CANCEL_DIST = 8;
+  let ses = null;
+  let suppressClickUntil = 0;
+
+  wrap.addEventListener("click", (ev) => {
+    if (Date.now() < suppressClickUntil) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+  }, true);
+  wrap.addEventListener("dragstart", (ev) => ev.preventDefault());
+
+  const clearTimers = (s) => {
+    clearTimeout(s.armTimer);
+    clearTimeout(s.holdTimer);
+  };
+
+  const buildPerm = (cards, startIdx, targetIdx) => {
+    const perm = cards.filter((_, idx) => idx !== startIdx);
+    perm.splice(targetIdx, 0, cards[startIdx]);
+    return perm;
+  };
+
+  const measurePerm = (cards, rects, idxMap, gap, startIdx, k) => {
+    const perm = buildPerm(cards, startIdx, k);
+    const tops = new Map();
+    let y = rects[0].top;
+    let dragMid = 0;
+    for (const c of perm) {
+      const h = rects[idxMap.get(c)].height;
+      tops.set(c, y);
+      if (c === cards[startIdx]) dragMid = y + h / 2;
+      y += h + gap;
+    }
+    return { perm, tops, dragMid };
+  };
+
+  const applyShifts = (s, nextTarget) => {
+    s.targetIdx = nextTarget;
+    const { tops } = s.layouts[nextTarget];
+    for (let i = 0; i < s.cards.length; i++) {
+      const c = s.cards[i];
+      if (i === s.startIdx) continue;
+      const shift = tops.get(c) - s.rects[i].top;
+      c.style.transform = Math.abs(shift) > 0.5 ? `translateY(${shift.toFixed(1)}px)` : "";
+    }
+  };
+
+  const updateDrag = (clientY) => {
+    if (!ses || !ses.dragging) return;
+    const rawDy = clientY - ses.startY;
+    const dy = Math.max(ses.minDy, Math.min(ses.maxDy, rawDy));
+    ses.dragCard.style.transform = `translateY(${dy.toFixed(1)}px) scale(1.015)`;
+    const curMid = ses.startMid + dy;
+    let bestIdx = ses.targetIdx;
+    let bestScore = Math.abs(curMid - ses.layouts[bestIdx].dragMid);
+    for (let k = 0; k < ses.layouts.length; k++) {
+      const dist = Math.abs(curMid - ses.layouts[k].dragMid) + (k === ses.targetIdx ? 0 : 6);
+      if (dist < bestScore) {
+        bestScore = dist;
+        bestIdx = k;
+      }
+    }
+    if (bestIdx !== ses.targetIdx) applyShifts(ses, bestIdx);
+  };
+
+  const activateDrag = () => {
+    if (!ses || ses.dragging) return;
+    const cards = [...wrap.querySelectorAll("section.card.acct-card[data-acct]")];
+    const startIdx = cards.indexOf(ses.dragCard);
+    if (cards.length < 2 || startIdx < 0 || menuSlot !== null) {
+      ses.dragCard.classList.remove("is-holding");
+      ses = null;
+      return;
+    }
+    const rects = cards.map((c) => c.getBoundingClientRect());
+    const idxMap = new Map(cards.map((c, idx) => [c, idx]));
+    const gap = cards.length >= 2 ? Math.max(0, rects[1].top - rects[0].bottom) : 10;
+    const layouts = cards.map((_, k) => measurePerm(cards, rects, idxMap, gap, startIdx, k));
+
+    ses.dragging = true;
+    ses.cards = cards;
+    ses.rects = rects;
+    ses.startIdx = startIdx;
+    ses.targetIdx = startIdx;
+    ses.layouts = layouts;
+    ses.startMid = rects[startIdx].top + rects[startIdx].height / 2;
+    ses.minDy = rects[0].top - rects[startIdx].top - 14;
+    ses.maxDy = rects[cards.length - 1].bottom - rects[startIdx].bottom + 14;
+
+    ses.dragCard.classList.remove("is-holding");
+    ses.dragCard.classList.add("is-dragging");
+    for (let i = 0; i < cards.length; i++) {
+      if (i !== startIdx) cards[i].classList.add("is-shifting");
+    }
+    document.body.classList.add("acct-reordering");
+    document.getElementById("gwbTip")?.classList.remove("show");
+    try { window.getSelection?.()?.removeAllRanges?.(); } catch (_) {}
+    acctHoldUntil = Date.now() + 30000;
+    try { ses.dragCard.setPointerCapture(ses.pointerId); } catch (_) {}
+    updateDrag(ses.curY);
+  };
+
+  const finishDrag = async (cancelled) => {
+    const s = ses;
+    if (!s) return;
+    ses = null;
+    clearTimers(s);
+    s.dragCard.classList.remove("is-holding");
+    if (!s.dragging) return;
+
+    suppressClickUntil = Date.now() + 220;
+    try { s.dragCard.releasePointerCapture(s.pointerId); } catch (_) {}
+    document.body.classList.remove("acct-reordering");
+
+    const moved = !cancelled && s.targetIdx !== s.startIdx;
+    if (moved) {
+      const perm = s.layouts[s.targetIdx].perm;
+      const newSlots = perm.map((c) => Number(c.dataset.acct));
+      const visualTop = s.dragCard.getBoundingClientRect().top;
+
+      for (const c of s.cards) {
+        c.style.transition = "none";
+        if (c !== s.dragCard) {
+          c.classList.remove("is-shifting");
+          c.style.transform = "";
+        }
+      }
+      s.dragCard.classList.remove("is-dragging");
+
+      for (let pos = 0; pos < perm.length; pos++) {
+        const c = perm[pos];
+        wrap.appendChild(c);
+        const swapBtn = c.querySelector('.swap[data-act="menu"]');
+        if (swapBtn) swapBtn.dataset.slot = String(pos);
+      }
+      wrap.dataset.acctsKey = newSlots.join(",");
+
+      const newTop = s.dragCard.getBoundingClientRect().top;
+      const delta = visualTop - newTop;
+      s.dragCard.style.transform = `translateY(${delta.toFixed(1)}px) scale(1.012)`;
+      void s.dragCard.offsetWidth;
+      for (const c of s.cards) c.style.transition = "";
+      s.dragCard.classList.add("is-dropping");
+      requestAnimationFrame(() => { s.dragCard.style.transform = ""; });
+      setTimeout(() => { s.dragCard.classList.remove("is-dropping"); }, 220);
+
+      if (state?.accounts?.length) {
+        const byIdx = new Map(state.accounts.map((a) => [a.index, { ...a }]));
+        const reordered = newSlots.map((idx, pos) => {
+          const item = byIdx.get(idx);
+          if (item) item.slot = pos;
+          return item;
+        }).filter(Boolean);
+        if (reordered.length === newSlots.length) state.accounts = reordered;
+      }
+
+      acctHoldUntil = Date.now() + 260;
+      syncAcctLockRing(false);
+      await setSettings({ slots: newSlots }, "Urutan akun diperbarui");
+      return;
+    }
+
+    s.dragCard.classList.remove("is-dragging");
+    s.dragCard.classList.add("is-dropping");
+    for (const c of s.cards) c.style.transform = "";
+    acctHoldUntil = Date.now() + 220;
+    syncAcctLockRing(false);
+    setTimeout(() => {
+      for (const c of s.cards) c.classList.remove("is-shifting", "is-dropping");
+    }, 220);
+  };
+
+  wrap.addEventListener("pointerdown", (ev) => {
+    if (ses) return;
+    if (ev.pointerType === "mouse" && ev.button !== 0) return;
+    if (menuSlot !== null || !state?.accounts || state.accounts.length < 2) return;
+    if (ev.target?.closest?.("button, input, label, a, select, textarea, .switch, .acct-menu")) return;
+    const card = ev.target?.closest?.("section.card.acct-card[data-acct]");
+    if (!card || card.parentElement !== wrap) return;
+
+    const s = {
+      dragCard: card,
+      pointerId: ev.pointerId,
+      startX: ev.clientX,
+      startY: ev.clientY,
+      curY: ev.clientY,
+      dragging: false,
+      armTimer: 0,
+      holdTimer: 0,
+    };
+    s.armTimer = setTimeout(() => { if (ses === s && !s.dragging) card.classList.add("is-holding"); }, ARM_MS);
+    s.holdTimer = setTimeout(() => { if (ses === s) activateDrag(); }, HOLD_MS);
+    ses = s;
+  });
+
+  window.addEventListener("pointermove", (ev) => {
+    if (!ses || ev.pointerId !== ses.pointerId) return;
+    ses.curY = ev.clientY;
+    if (!ses.dragging) {
+      if (Math.hypot(ev.clientX - ses.startX, ev.clientY - ses.startY) > CANCEL_DIST) {
+        clearTimers(ses);
+        ses.dragCard.classList.remove("is-holding");
+        ses = null;
+      }
+      return;
+    }
+    updateDrag(ev.clientY);
+  }, { passive: true });
+
+  window.addEventListener("pointerup", (ev) => {
+    if (ses && ev.pointerId === ses.pointerId) finishDrag(false);
+  });
+  window.addEventListener("pointercancel", (ev) => {
+    if (ses && ev.pointerId === ses.pointerId) finishDrag(true);
+  });
+  window.addEventListener("lostpointercapture", (ev) => {
+    if (ses && ses.dragging && ev.pointerId === ses.pointerId) finishDrag(false);
+  });
+  window.addEventListener("blur", () => { if (ses) finishDrag(true); });
+}

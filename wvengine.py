@@ -480,7 +480,23 @@ class WebViewEngine:
                 cur = (w.get_current_url() or "").split("?")[0]
             except Exception:
                 cur = ""
-            if new_chat or (target_url and cur != target_url.split("?")[0]) or ("gemini.google.com" not in cur):
+            same_base = cur.rstrip("/") == desired.split("?")[0].rstrip("/")
+            if new_chat:
+                try:
+                    resp_cnt = int(w.evaluate_js("document.querySelectorAll('model-response').length") or 0)
+                except Exception:
+                    resp_cnt = 1
+                if (not same_base or resp_cnt > 0) and not getattr(self, "_recreating", False):
+                    # Reused dirty chat tabs in WebView2 can retain stale upload handlers or hang same-URL navigation.
+                    self.workers.pop(acct, None)
+                    self.worker_loaded.pop(acct, None)
+                    self._destroy_win(w)
+                    self._recreating = True
+                    try:
+                        return self._ensure_worker_locked(acct, target_url, new_chat, show)
+                    finally:
+                        self._recreating = False
+            elif (target_url and not same_base) or ("gemini.google.com" not in cur):
                 ev.clear()
                 w.load_url(desired)
             if show or not self.server.S.settings.get("hidden_browser", True):
@@ -1184,12 +1200,9 @@ class WebViewEngine:
                         "mode": job.get("mode"),
                         "images": job.get("images") or [],
                     }
-                # Video/Audio/GIF attachments: Gemini renders upload preview/media elements that can stall
-                # or get timer-throttled in a hidden WebView2. Reveal off-screen during upload/run.
-                stealth = (not show) and any(
-                    str(it.get("mime", "")).startswith(("video/", "audio/")) or str(it.get("mime", "")) == "image/gif"
-                    for it in (job.get("images") or []) if isinstance(it, dict)
-                )
+                # Any attachment upload (image/PDF/TXT/ZIP/video/audio) relies on DOM upload timers and
+                # preview hydration that Edge WebView2 throttles when hidden; reveal off-screen during run.
+                stealth = (not show) and bool(job.get("images"))
                 if stealth:
                     try:
                         w.move(-32000, -32000)

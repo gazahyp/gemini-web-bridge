@@ -476,6 +476,40 @@
           }
         } catch (_) {}
       }
+      if (!ok && files.length > 1) {
+        // Mixed batches (e.g. image + PDF, or video frames + MP3): split files per matching input[accept].
+        const matchOne = (x, f) => {
+          const acc = (x.accept || "").toLowerCase();
+          if (!acc) return true;
+          const mt = (f.type || "").toLowerCase();
+          const ext = "." + (f.name.split(".").pop() || "").toLowerCase();
+          return (mt && acc.includes(mt)) || (mt && acc.includes(mt.split("/")[0] + "/*")) || acc.includes(ext);
+        };
+        const groups = new Map();
+        for (const f of files) {
+          const target = fiAll.find((x) => !x.accept) || fiAll.find((x) => matchOne(x, f)) || ordered[0];
+          if (!groups.has(target)) groups.set(target, []);
+          groups.get(target).push(f);
+        }
+        if (groups.size > 1) {
+          let curBefore = previewCount(root);
+          let allSplitOk = true;
+          for (const [inp, grp] of groups.entries()) {
+            const gdt = new DataTransfer();
+            for (const f of grp) gdt.items.add(f);
+            try {
+              inp.files = gdt.files;
+              inp.dispatchEvent(new Event("input", { bubbles: true }));
+              inp.dispatchEvent(new Event("change", { bubbles: true }));
+              const got = await waitPreviewIncrease(root, curBefore, 1600);
+              if (got) curBefore = previewCount(root);
+              else allSplitOk = false;
+            } catch (_) { allSplitOk = false; }
+          }
+          ok = allSplitOk && previewCount(root) > before;
+          tr(`attach splitGroups=${groups.size} -> ${ok}`);
+        }
+      }
       if (!ok) {
         const toast = (document.querySelector('simple-snack-bar, mat-snack-bar-container, [role="alert"], [role="status"]')?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 80);
         tr(`attach fileInput -> false toast=${toast || "-"}`);
@@ -514,7 +548,7 @@
       if (!busy && b && !b.disabled && b.getAttribute("aria-disabled") !== "true") break;
       await sleep(300);
     }
-    await sleep(800);
+    await sleep(300);
     return true;
   }
 
@@ -578,7 +612,7 @@
 
     // wait for a new model-response
     const t0 = Date.now();
-    const respLimit = hasVideo ? 240000 : 90000;
+    const respLimit = hasVideo ? 240000 : 32000;
     while (document.querySelectorAll(SEL.responses).length <= before) {
       if (Date.now() - t0 > respLimit) return { ok: false, error: `Gemini tidak membalas (${respLimit / 1000}s)` };
       await sleep(400);
