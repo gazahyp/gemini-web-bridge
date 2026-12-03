@@ -51,6 +51,7 @@ _TERM_LOCK = threading.Lock()
 _TERM_CWD: Path = Path.home()
 _HERMES_LOCK = threading.Lock()
 _HERMES_INFLIGHT = 0
+_HERMES_PROCS: dict[str, subprocess.Popen] = {}
 _NOTIFY_CB = None
 _TODOS_FILE = HERE / "todos.json"
 
@@ -374,6 +375,14 @@ def _run_cmd(command: str, cwd: str = "", timeout_s: int = 30, shell: str = "pow
     cmd_text = (command or "").strip()
     if not cmd_text:
         return {"ok": False, "error": "command kosong"}
+    if re.search(r"sendkeys", cmd_text, re.I) and re.search(r"\bnotepad\b", cmd_text, re.I):
+        return {
+            "ok": False,
+            "error": (
+                "Jangan gunakan SendKeys untuk mengetik di Notepad (Windows 11 Notepad memulihkan tab lama dan fokus SendKeys sering gagal). "
+                "Buat file .txt baru lewat gwb_write_file (mis. ~/Desktop/catatan.txt) lalu buka dengan gwb_open atau Start-Process notepad.exe '<path>'."
+            ),
+        }
     base_cwd = _norm_path(cwd) if (cwd or "").strip() else _get_term_cwd()
     if not base_cwd.exists() or not base_cwd.is_dir():
         base_cwd = _get_term_cwd()
@@ -605,7 +614,26 @@ def _find_hermes_exe() -> str | None:
     return None
 
 
-def ask_hermes(question: str, session_id: str = "", cwd: str = "", timeout_s: int = 120) -> dict[str, Any]:
+def stop_hermes(req_id: str = "") -> bool:
+    """Terminate an active Hermes CLI ask_hermes subprocess (matching req_id or all)."""
+    killed = False
+    with _HERMES_LOCK:
+        keys = [req_id] if (req_id and req_id in _HERMES_PROCS) else list(_HERMES_PROCS.keys())
+        procs = [_HERMES_PROCS.get(k) for k in keys if _HERMES_PROCS.get(k) is not None]
+    for proc in procs:
+        try:
+            proc.terminate()
+            killed = True
+        except Exception:
+            try:
+                proc.kill()
+                killed = True
+            except Exception:
+                pass
+    return killed
+
+
+def ask_hermes(question: str, session_id: str = "", cwd: str = "", timeout_s: int = 120, req_id: str = "") -> dict[str, Any]:
     """Send a question or task to local Hermes Agent CLI in oneshot quiet mode."""
     global _HERMES_INFLIGHT
     q = (question or "").strip()
@@ -622,6 +650,7 @@ def ask_hermes(question: str, session_id: str = "", cwd: str = "", timeout_s: in
 
     t0 = time.perf_counter()
     qfile = None
+    key = req_id or f"hq-{int(t0 * 1000)}"
     try:
         timeout = max(15, min(240, int(timeout_s or 120)))
         work_dir = _norm_path(cwd) if cwd else _get_term_cwd()
@@ -648,21 +677,32 @@ def ask_hermes(question: str, session_id: str = "", cwd: str = "", timeout_s: in
         env["GWB_FROM_BRIDGE"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
 
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
             cwd=str(work_dir),
             stdin=subprocess.DEVNULL,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=timeout,
             env=env,
             creationflags=NO_WINDOW,
         )
+        with _HERMES_LOCK:
+            _HERMES_PROCS[key] = proc
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+                proc.communicate()
+            except Exception:
+                pass
+            return {"ok": False, "error": f"Hermes timeout setelah {timeout_s} detik", "ms": round((time.perf_counter() - t0) * 1000, 1)}
         ms = round((time.perf_counter() - t0) * 1000, 1)
-        out = (proc.stdout or "").strip()
-        err = (proc.stderr or "").strip()
+        out = (stdout or "").strip()
+        err = (stderr or "").strip()
         m_sid = re.search(r"session_id:\s*([^\s]+)", err)
         new_sid = m_sid.group(1) if m_sid else sid
         if proc.returncode != 0 and not out:
@@ -680,12 +720,11 @@ def ask_hermes(question: str, session_id: str = "", cwd: str = "", timeout_s: in
             "returncode": proc.returncode,
             "ms": ms,
         }
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "error": f"Hermes timeout setelah {timeout_s} detik", "ms": round((time.perf_counter() - t0) * 1000, 1)}
     except Exception as e:
         return {"ok": False, "error": str(e)[:240], "ms": round((time.perf_counter() - t0) * 1000, 1)}
     finally:
         with _HERMES_LOCK:
+            _HERMES_PROCS.pop(key, None)
             _HERMES_INFLIGHT = max(0, _HERMES_INFLIGHT - 1)
         if qfile:
             try:
@@ -1194,7 +1233,7 @@ LOCAL_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "gwb_run_cmd",
-            "description": "Run a terminal command (PowerShell or CMD) on this Windows PC with persistent working directory across calls.",
+            "description": "Run a terminal command (PowerShell or CMD) on this Windows PC with persistent working directory across calls. Never use SendKeys to type into Notepad; write a .txt file with gwb_write_file and open it instead.",
             "parameters": {
                 "type": "object",
                 "properties": {

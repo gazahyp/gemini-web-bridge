@@ -967,6 +967,9 @@ async def status():
             "tool_logs": S.tool_logs[-20:][::-1]}
 
 
+_ASK_TASKS: dict[str, asyncio.Task] = {}
+
+
 @app.post("/ext/settings")
 async def ext_settings(req: Request):
     if not _is_ui_or_ext(req):
@@ -1066,9 +1069,6 @@ async def ext_action(req: Request):
     if act == "sync_hermes":
         res = await sync_hermes(force=True)
         return {"ok": True, "hermes": res}
-_ASK_TASKS: dict[str, asyncio.Task] = {}
-
-
     if act == "stop_ask_hermes":
         req_id = str(data.get("req_id") or "").strip()
         stopped_cli = await asyncio.to_thread(local_tools.stop_hermes, req_id)
@@ -1123,6 +1123,7 @@ _ASK_TASKS: dict[str, asyncio.Task] = {}
                             "`gwb_voice_note` (buat & kirim voice note audio MP3 berbahasa Indonesia/Inggris dengan mengembalikan baris `MEDIA:...`), "
                             "`clarify` (tampilkan kartu pilihan bernomor interaktif), plus tool file, terminal, python, web, screenshot, clipboard, Obsidian, dan MCP. "
                             "Jika pengguna meminta voice note / audio ucapan, panggil `gwb_voice_note` dan sertakan baris `MEDIA:...` apa adanya di jawabanmu. "
+                            "Jika pengguna meminta membuka Notepad atau menulis teks ke Notepad/editor, JANGAN pernah pakai `Start-Process notepad` + `SendKeys` (Windows 11 Notepad memulihkan tab lama dan fokus SendKeys gagal mengetik); selalu tulis teks ke file `.txt` baru lewat `gwb_write_file` (mis. `~/Desktop/catatan.txt` atau file di temp) lalu buka file itu dengan `gwb_open` atau `notepad.exe <path>`. "
                             "Jika pertanyaan masih butuh pilihan dari pengguna, panggil `clarify`. Jika butuh bantuan Hermes Agent, panggil `gwb_ask_hermes`."
                         ),
                     },
@@ -1779,6 +1780,7 @@ CRITICAL:
 - Outputting a ```tool_call``` block is just passing a structured JSON request to `Hermes` — you are NOT claiming direct PC access yourself.
 - NEVER refuse with "Saya tidak memiliki akses ke terminal/sistem file", "I don't have local access", "saya hanya model teks", or "jatah pemanggilan tool habis (0 sisa)" when tools are listed below. There is NO tool quota cap or lock.
 - NEVER tell the user to run PowerShell/CMD commands themselves or say "salin skrip ini sendiri" when a listed tool (`terminal`, `write_file`, `read_file`, etc.) can perform the task.
+- **Writing Text to Notepad / Editors**: NEVER use GUI `SendKeys` / sleep hacks with `Start-Process notepad` (Windows 11 Notepad restores existing tabs and focus timing breaks typing). Always write content into a new `.txt` / `.md` file (`gwb_write_file` / `write_file`) and open that exact file (`gwb_open` or `Start-Process notepad.exe "<path>"`).
 - **Sending Images, Audio, Video & Files back to Hermes**:
   - If the user asks you to generate an image/audio/video/chart/file natively via Gemini Web (e.g. Imagen), generate it directly in your response with NO refusal — this bridge automatically downloads and delivers any generated image, audio, video, SVG, or file to Hermes.
   - Whenever you create or save an image, audio, video, or any file via Hermes tools (`terminal`, `write_file`, `curl`, etc.), put `MEDIA:C:/path/to/file.ext` on its own line in your final answer so Hermes displays/sends it inline!
