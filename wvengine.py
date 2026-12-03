@@ -553,6 +553,19 @@ class WebViewEngine:
         if removed:
             trim_process_ws()
 
+    def drop_worker(self, acct: int):
+        """Close and release a removed account's WebView2 worker/view windows."""
+        w = self.workers.pop(acct, None)
+        self.worker_loaded.pop(acct, None)
+        if w is not None:
+            self._destroy_win(w)
+        vw = self.view_wins.pop(acct, None)
+        self.view_visible.pop(acct, None)
+        if vw is not None:
+            self._destroy_win(vw)
+        if w is not None or vw is not None:
+            trim_process_ws()
+
     def _window_title(self, url: str | None = None) -> str:
         import re as _re
         u = str(url or "")

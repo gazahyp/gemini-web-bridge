@@ -312,7 +312,7 @@ def apply_update() -> dict[str, Any]:
             ".venv", ".git", "webview-data", "brave-profile", "media", "dist", "__pycache__",
             "settings.json", "settings.json.bak", "accounts_cache.json", "accounts_cache.json.bak",
             "convs.json", "convs.json.bak", "bridge-chats.json", "bridge-chats.json.bak",
-            "crash_history.json", "crash_history.json.bak", "runstate.json", "update_state.json",
+            "crash_history.json", "crash_history.json.bak", "runstate.json", "update_state.json", "todos.json",
             "bridge.log", "crash.log", "launcher.log", "setup.log", "supervisor.log", "supervisor.count",
         }
         # Mark clean exit so CrashGuard won't flag the self-update restart as a crash

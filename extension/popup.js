@@ -206,19 +206,25 @@ function openMenu(slot, anchor) {
   const list = state.google_accounts || [];
   const m = document.createElement("div");
   m.className = "acct-menu";
-  m.innerHTML = `<div class="menu-title">Ganti akun ${esc(shortName(cur.email, cur.name))} ke…</div>` +
-    (list.length ? "" : `<div class="menu-empty">${icon("loader", "spin")} Membaca akun Google di Brave…</div>`) +
+  const canRemove = state.accounts.length > 1;
+  m.innerHTML = `<div class="menu-title">Kelola slot ${esc(shortName(cur.email, cur.name))}…</div>` +
+    (list.length ? "" : `<div class="menu-empty">${icon("loader", "spin")} Membaca akun Google…</div>`) +
     list.map((g) => {
       const isCur = g.index === cur.index;
       const other = used.has(g.index) && !isCur ? used.get(g.index) : null;
       const sub = isCur ? "sedang dipakai" : other ? `tukar posisi dengan ${shortName(other.email, other.name)}` : "belum dipakai";
+      const addSlotBtn = (!isCur && !other && state.accounts.length < 5)
+        ? `<span class="mi-add-slot" role="button" tabindex="0" data-add-slot="${g.index}" data-tip="Tambahkan sebagai kartu akun baru">+ Slot</span>`
+        : "";
       return `<button class="menu-item ${isCur ? "cur" : ""}" data-pick="${g.index}" ${isCur ? "disabled" : ""}>
         <span class="mi-av">${esc((g.email || "?")[0].toUpperCase())}</span>
         <span class="mi-txt"><b>${esc(g.email)}</b><small>${esc(sub)}</small></span>
-        ${isCur ? icon("check", "mi-check") : ""}
+        ${addSlotBtn}${isCur ? icon("check", "mi-check") : ""}
       </button>`;
     }).join("") +
-    `<button class="menu-item add" data-add="1"><span class="mi-av">${icon("plus")}</span><span class="mi-txt"><b>Tambah akun Google</b><small>login akun baru di Brave</small></span></button>`;
+    `<div class="menu-sep"></div>` +
+    `<button class="menu-item add" data-add="1"><span class="mi-av">${icon("plus")}</span><span class="mi-txt"><b>Tambah akun Google</b><small>login akun baru di aplikasi</small></span></button>` +
+    `<button class="menu-item danger" data-remove-slot="${cur.index}" ${canRemove ? "" : "disabled"}><span class="mi-av">${icon("trash")}</span><span class="mi-txt"><b>Hapus akun ini</b><small>${canRemove ? "keluarkan dari daftar Bridge" : "minimal 1 akun aktif"}</small></span></button>`;
   const card = anchor.closest(".card");
   card.classList.add("menu-open");
   card.appendChild(m);
@@ -518,13 +524,13 @@ function renderUpdate(upd) {
     const statusTxt = (upd.applying || updatingNow)
       ? (upd.stage || "Memasang update…")
       : upd.checking
-        ? "Memeriksa pembaruan…"
+        ? "Mengecek…"
         : upd.available
-          ? `Tersedia pembaruan (${upd.remote_version ? "v" + upd.remote_version : remSha || "baru"})`
+          ? `Update ada (${upd.remote_version ? "v" + upd.remote_version : remSha || "baru"})`
           : upd.error
-            ? "Gagal cek pembaruan"
+            ? "Gagal cek"
             : upd.last_check
-              ? "Sudah versi terbaru"
+              ? "Versi terbaru"
               : "Belum dicek";
     const cDate = upd.commit_date ? new Date(upd.commit_date).toLocaleString("id-ID", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
     const lastChk = upd.last_check ? hhmm(upd.last_check) : "-";
@@ -532,7 +538,7 @@ function renderUpdate(upd) {
       ? `<div class="upd-msg err">${esc(upd.error)}</div>`
       : upd.commit_message
         ? `<div class="upd-msg">${esc(upd.commit_message)}</div>`
-        : `<div class="upd-msg">${upd.available ? "Pembaruan siap dipasang." : "Tidak ada perubahan terbaru yang menunggu di GitHub."}</div>`;
+        : `<div class="upd-msg">${upd.available ? "Update siap dipasang." : "Belum ada update baru."}</div>`;
     const drHtml =
       `<div class="upd-kv">` +
       `<span><b>Status:</b> ${esc(statusTxt)}</span>` +
@@ -814,9 +820,9 @@ function render() {
             return `<div class="tools-log-row ${st}" title="${esc(l.err || desc)}"><i></i><span class="tools-log-name">${esc((l.tool || "").replace(/^gwb_/, ""))}</span><span class="tools-log-sum">${esc(desc)}</span><span class="tools-log-ms">${esc(ms)}</span></div>`;
           }).join("")}</div>`
         : `<div class="tools-log-empty">Belum ada eksekusi tool lokal di sesi ini</div>`;
-      const tdHtml = `<div><b>Bridge Tool (${s.settings.local_tools === false ? "nonaktif" : `${tl.tool_count || 13} aktif`})</b> · Obsidian: ${tl.obsidian_exists ? "terhubung" : "tidak ada"}</div>` +
+      const tdHtml = `<div><b>Bridge Tool (${s.settings.local_tools === false ? "nonaktif" : `${tl.tool_count || 24} aktif`})</b> · Obsidian: ${tl.obsidian_exists ? "terhubung" : "tidak ada"}</div>` +
         (tl.cwd ? `<div class="tools-cwd" title="${esc(tl.cwd)}">CWD: <span>${esc(tl.cwd)}</span></div>` : "") +
-        `<div class="tools-tags"><span>Baca/Tulis File</span><span>Edit File</span><span>Kelola Folder</span><span>Terminal PS/CMD</span><span>Cari</span><span>Obsidian</span>${mcps || '<span>0 MCP</span>'}</div>` +
+        `<div class="tools-tags"><span>File &amp; Folder</span><span>Terminal &amp; Python</span><span>Web &amp; Fetch</span><span>Screenshot &amp; Clipboard</span><span>Hermes &amp; Memory</span><span>Todo &amp; Notify</span><span>Obsidian</span>${mcps || '<span>0 MCP</span>'}</div>` +
         logsHtml;
       if (td.dataset.sig !== tdHtml) {
         td.dataset.sig = tdHtml;
@@ -1104,7 +1110,7 @@ function paintStatic() {
   const cub = $("#checkUpdateBtn");
   if (cub) cub.innerHTML = icon("refresh") + "Cek";
   const unb = $("#updateNotesBtn");
-  if (unb) unb.innerHTML = icon("info") + "Keterangan";
+  if (unb) unb.innerHTML = icon("info") + "Info";
   $("#checkConn").innerHTML = icon("activity") + "Cek";
   $("#reconnectBtn").innerHTML = icon("plug") + "Sambung";
   $("#copyLocalUrl").innerHTML = icon("copy") + "Salin";
@@ -1487,8 +1493,31 @@ document.addEventListener("click", async (ev) => {
     const slot = Number(b.dataset.slot);
     return menuSlot === slot ? closeMenu() : openMenu(slot, b);
   }
+  if (ev.target.closest("[data-add-slot]")) {
+    const addBtn = ev.target.closest("[data-add-slot]");
+    const idx = Number(addBtn.dataset.addSlot);
+    const slots = state.accounts.map((a) => a.index);
+    if (!slots.includes(idx) && slots.length < 5) {
+      slots.push(idx);
+      closeMenu();
+      await setSettings({ slots }, `Slot ${labelOf(idx)} ditambahkan`);
+      sendExt({ type: "GWB_OPEN", account: idx, focus: false });
+      return refresh();
+    }
+    return;
+  }
   if (b.dataset.pick !== undefined) return pickAccount(menuSlot, Number(b.dataset.pick));
   if (b.dataset.add) { sendExt({ type: "GWB_ADD_ACCOUNT" }); return closeMenu(); }
+  if (b.dataset.removeSlot !== undefined) {
+    const idx = Number(b.dataset.removeSlot);
+    const lbl = labelOf(idx);
+    closeMenu();
+    try {
+      const r = await api("/ext/action", { action: "remove_account", account: idx });
+      toast(r?.ok ? `${lbl} dihapus dari Bridge` : (r?.error || "Gagal hapus akun"));
+    } catch (_) { toast("Gagal hapus akun: server mati"); }
+    return refresh();
+  }
   if (b.dataset.mode) {
     const m = b.dataset.mode;
     if (state?.settings) state.settings.mode = m;
@@ -1580,6 +1609,8 @@ document.addEventListener("click", async (ev) => {
   if (b.dataset.hmode) {
     hermesMode = b.dataset.hmode;
     document.querySelectorAll("#hermesModeSeg button").forEach((x) => x.classList.toggle("on", x === b));
+    const qEl = $("#hermesQ");
+    if (qEl) qEl.placeholder = hermesMode === "direct" ? "Kirim langsung ke Hermes…" : "Tanya Gemini (bisa ke Hermes)…";
     return;
   }
   if (b.id === "hermesSend") return sendAskHermes();

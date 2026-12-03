@@ -1182,6 +1182,29 @@ async def ext_action(req: Request):
         res = await run_job(0, "", None, False, kind="reload")
         log("reload ekstensi diminta:", res)
         return res
+    if act == "remove_account":
+        cur = slots()
+        if acct not in cur:
+            return {"ok": False, "error": "akun tidak ada di slot aktif"}
+        if len(cur) <= 1:
+            return {"ok": False, "error": "minimal 1 akun harus tetap aktif"}
+        new_slots = [x for x in cur if x != acct]
+        S.settings["slots"] = new_slots
+        S.settings["slots_manual"] = True
+        if S.settings.get("mode") == f"u{acct}":
+            S.settings["mode"] = "auto"
+        S.accounts.pop(acct, None)
+        S.stats.pop(acct, None)
+        S.cooldown.pop(acct, None)
+        S.convs = [c for c in S.convs if c.get("account") != acct]
+        save_convs()
+        save_settings()
+        eng = active_engine()
+        if eng is not None:
+            await asyncio.to_thread(eng.drop_worker, acct)
+        await sync_hermes(force=True)
+        log(f"u{acct} dihapus dari slot aktif -> sisa {new_slots}")
+        return {"ok": True, "slots": new_slots}
     if act == "probe_modes":
         if not ext_online():
             return {"ok": False, "error": "ekstensi offline"}
@@ -1636,7 +1659,7 @@ Rules:
 def _tool_names_line(tools: list[dict] | None) -> str:
     names = [((t.get("function") or t).get("name") or "").strip() for t in (tools or [])]
     names = [n for n in names if n]
-    return ", ".join(names[:40])
+    return ", ".join(names[:60])
 
 
 def _render_msg(m: dict, max_tool_chars: int = 60000) -> str | None:
@@ -1769,6 +1792,11 @@ def _log_tool_exec(acct: int, name: str, args: dict, out: dict, ms: float):
         or args.get("path")
         or args.get("note")
         or args.get("question")
+        or args.get("url")
+        or args.get("target")
+        or args.get("message")
+        or args.get("entry")
+        or args.get("text")
         or args.get("query")
         or (f"{args.get('server', '')}.{args.get('tool', '')}".strip(".") if name == "gwb_mcp_call" else None)
         or args.get("server")

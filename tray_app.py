@@ -1049,6 +1049,11 @@ def main():
             updater.set_notify_callback(lambda t, b: ic.notify(b, t))
         except Exception:
             pass
+        try:
+            import local_tools
+            local_tools.set_notify_callback(lambda t, b: ic.notify(b, t))
+        except Exception:
+            pass
         if crash_event:
             def _notify_crash():
                 time.sleep(2.5)

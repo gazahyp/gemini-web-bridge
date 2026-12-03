@@ -10,8 +10,13 @@ import tempfile
 import threading
 import time
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from pathlib import Path
+import sys
 from typing import Any
+import urllib.parse
+import urllib.request
+import webbrowser
 
 HERE = Path(__file__).resolve().parent
 
@@ -46,6 +51,13 @@ _TERM_LOCK = threading.Lock()
 _TERM_CWD: Path = Path.home()
 _HERMES_LOCK = threading.Lock()
 _HERMES_INFLIGHT = 0
+_NOTIFY_CB = None
+_TODOS_FILE = HERE / "todos.json"
+
+
+def set_notify_callback(cb) -> None:
+    global _NOTIFY_CB
+    _NOTIFY_CB = cb
 
 
 def _get_term_cwd() -> Path:
@@ -682,6 +694,308 @@ def ask_hermes(question: str, session_id: str = "", cwd: str = "", timeout_s: in
                 pass
 
 
+class _TextExtractor(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self._skip = 0
+        self.title = ""
+        self._in_title = False
+        self._chunks: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        t = tag.lower()
+        if t in ("script", "style", "noscript", "svg", "head"):
+            if t != "head":
+                self._skip += 1
+        elif t == "title":
+            self._in_title = True
+        elif t in ("p", "div", "br", "li", "h1", "h2", "h3", "h4", "tr", "section", "article"):
+            self._chunks.append("\n")
+
+    def handle_endtag(self, tag):
+        t = tag.lower()
+        if t in ("script", "style", "noscript", "svg") and self._skip > 0:
+            self._skip -= 1
+        elif t == "title":
+            self._in_title = False
+
+    def handle_data(self, data):
+        if self._in_title and not self.title:
+            self.title = " ".join(data.split())
+        if self._skip == 0:
+            s = " ".join(data.split())
+            if s:
+                self._chunks.append(s)
+
+
+def _run_web_fetch(url: str, max_chars: int = 12000) -> dict[str, Any]:
+    u = (url or "").strip()
+    if not u.startswith(("http://", "https://")):
+        return {"ok": False, "error": "URL harus diawali http:// atau https://"}
+    cap = max(500, min(40000, int(max_chars or 12000)))
+    try:
+        req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) GeminiWebBridge/1.0"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            raw = resp.read(1_500_000).decode("utf-8", errors="replace")
+            final_url = resp.geturl()
+        if "json" in ctype:
+            return {"ok": True, "url": final_url, "content_type": ctype, "text": raw[:cap]}
+        if "html" in ctype or "<html" in raw[:400].lower():
+            p = _TextExtractor()
+            p.feed(raw)
+            lines = [ln.strip() for ln in " ".join(p._chunks).split("\n") if ln.strip()]
+            clean = re.sub(r"\n{3,}", "\n\n", "\n".join(lines))
+            return {"ok": True, "url": final_url, "title": p.title, "text": clean[:cap], "truncated": len(clean) > cap}
+        return {"ok": True, "url": final_url, "content_type": ctype, "text": raw[:cap], "truncated": len(raw) > cap}
+    except Exception as e:
+        return {"ok": False, "url": u, "error": str(e)[:220]}
+
+
+def _run_web_search(query: str, limit: int = 6) -> dict[str, Any]:
+    q = (query or "").strip()
+    if not q:
+        return {"ok": False, "error": "query kosong"}
+    lim = max(1, min(10, int(limit or 6)))
+    try:
+        search_url = "https://html.duckduckgo.com/html/?" + urllib.parse.urlencode({"q": q})
+        req = urllib.request.Request(search_url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edge/130.0"})
+        with urllib.request.urlopen(req, timeout=18) as resp:
+            html_s = resp.read(800_000).decode("utf-8", errors="replace")
+        results = []
+        blocks = re.findall(r'<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>(.*?)(?=<a[^>]*class="result__a"|$)', html_s, re.S)
+        for href, raw_title, tail in blocks:
+            title = re.sub(r"<[^>]+>", "", raw_title)
+            title = " ".join(title.split())
+            url_m = urllib.parse.urlparse(href)
+            qs = urllib.parse.parse_qs(url_m.query)
+            final_u = qs.get("uddg", [href])[0]
+            if final_u.startswith("//"):
+                final_u = "https:" + final_u
+            sn_m = re.search(r'class="result__snippet"[^>]*>(.*?)</(?:a|div|span)>', tail, re.S)
+            snippet = " ".join(re.sub(r"<[^>]+>", "", sn_m.group(1)).split()) if sn_m else ""
+            if title and final_u:
+                results.append({"title": title, "url": final_u, "snippet": snippet[:240]})
+            if len(results) >= lim:
+                break
+        return {"ok": True, "query": q, "count": len(results), "results": results}
+    except Exception as e:
+        return {"ok": False, "query": q, "error": str(e)[:220]}
+
+
+def _run_clipboard(action: str, text: str = "") -> dict[str, Any]:
+    act = (action or "get").strip().lower()
+    if act == "get":
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command", "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-Clipboard -Raw"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8, creationflags=NO_WINDOW,
+        )
+        val = (proc.stdout or "").rstrip("\r\n")
+        return {"ok": proc.returncode == 0, "text": val[:16000], "length": len(val)}
+    if act == "set":
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command", "$v = [Console]::In.ReadToEnd(); Set-Clipboard -Value $v"],
+            input=text or "", capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8, creationflags=NO_WINDOW,
+        )
+        return {"ok": proc.returncode == 0, "length": len(text or ""), "error": (proc.stderr or "").strip()[:160] or None}
+    return {"ok": False, "error": "action harus 'get' atau 'set'"}
+
+
+def _run_screenshot(filename: str = "") -> dict[str, Any]:
+    try:
+        from PIL import ImageGrab
+        media_dir = HERE / "media"
+        media_dir.mkdir(parents=True, exist_ok=True)
+        safe = re.sub(r"[^a-zA-Z0-9._-]+", "_", (filename or "").strip()).strip("_") or f"screen_{int(time.time())}.png"
+        if not safe.lower().endswith(".png"):
+            safe += ".png"
+        out_path = media_dir / safe
+        try:
+            img = ImageGrab.grab(all_screens=True)
+        except Exception:
+            img = ImageGrab.grab()
+        img.save(out_path, format="PNG")
+        p_posix = str(out_path).replace("\\", "/")
+        return {"ok": True, "path": str(out_path), "media_line": f"MEDIA:{p_posix}", "width": img.width, "height": img.height}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:200]}
+
+
+def _run_notify(title: str, message: str) -> dict[str, Any]:
+    t = (title or "Gemini Web Bridge").strip()[:100]
+    m = (message or "").strip()[:300]
+    if not m:
+        return {"ok": False, "error": "message kosong"}
+    if callable(_NOTIFY_CB):
+        try:
+            _NOTIFY_CB(t, m)
+            return {"ok": True, "via": "tray"}
+        except Exception as e:
+            return {"ok": False, "error": str(e)[:180]}
+    return {"ok": False, "error": "tray notification callback belum aktif"}
+
+
+def _run_open(target: str) -> dict[str, Any]:
+    tgt = (target or "").strip()
+    if not tgt:
+        return {"ok": False, "error": "target kosong"}
+    try:
+        if tgt.startswith(("http://", "https://")):
+            webbrowser.open(tgt)
+            return {"ok": True, "opened": tgt, "kind": "url"}
+        p = _norm_path(tgt)
+        if not p.exists():
+            return {"ok": False, "error": f"target tidak ditemukan: {p}"}
+        os.startfile(str(p))
+        return {"ok": True, "opened": str(p), "kind": "path"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:200]}
+
+
+def _run_processes(action: str = "list", name_filter: str = "", pid: int = 0, limit: int = 25) -> dict[str, Any]:
+    import psutil
+    act = (action or "list").strip().lower()
+    if act == "kill":
+        p = int(pid or 0)
+        if p <= 4 or p == os.getpid():
+            return {"ok": False, "error": "PID sistem / proses sendiri tidak boleh dimatikan"}
+        try:
+            proc = psutil.Process(p)
+            pname = proc.name()
+            proc.terminate()
+            return {"ok": True, "killed_pid": p, "name": pname}
+        except Exception as e:
+            return {"ok": False, "error": str(e)[:180]}
+    filt = (name_filter or "").strip().lower()
+    lim = max(1, min(60, int(limit or 25)))
+    rows = []
+    for proc in psutil.process_iter(["pid", "name", "memory_info"]):
+        try:
+            nm = proc.info.get("name") or ""
+            if filt and filt not in nm.lower():
+                continue
+            mem_mb = round((proc.info["memory_info"].rss if proc.info.get("memory_info") else 0) / (1024 * 1024), 1)
+            rows.append({"pid": proc.info["pid"], "name": nm, "ram_mb": mem_mb})
+        except Exception:
+            pass
+    rows.sort(key=lambda r: -r["ram_mb"])
+    return {"ok": True, "total": len(rows), "processes": rows[:lim]}
+
+
+def _memory_dir() -> Path:
+    d = Path.home() / ".hermes" / "memories"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _run_memory(action: str = "list", target: str = "memory", entry: str = "", match: str = "") -> dict[str, Any]:
+    act = (action or "list").strip().lower()
+    fname = "USER.md" if (target or "").strip().lower() == "user" else "MEMORY.md"
+    fp = _memory_dir() / fname
+    raw = fp.read_text(encoding="utf-8", errors="replace") if fp.is_file() else ""
+    items = [s.strip() for s in re.split(r"\n§\n", raw) if s.strip()] if "\n§\n" in raw else ([ln.strip() for ln in raw.splitlines() if ln.strip()] if raw else [])
+    if act in ("list", "read"):
+        return {"ok": True, "file": str(fp), "count": len(items), "entries": items[:50]}
+    if act == "add":
+        txt = (entry or "").strip()
+        if not txt:
+            return {"ok": False, "error": "entry kosong"}
+        if txt not in items:
+            items.append(txt)
+        fp.write_text("\n§\n".join(items) + ("\n" if items else ""), encoding="utf-8")
+        return {"ok": True, "file": str(fp), "count": len(items)}
+    if act == "remove":
+        m = (match or entry or "").strip().lower()
+        if not m:
+            return {"ok": False, "error": "match kosong"}
+        kept = [it for it in items if m not in it.lower()]
+        fp.write_text("\n§\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+        return {"ok": True, "removed": len(items) - len(kept), "count": len(kept)}
+    return {"ok": False, "error": f"action tidak dikenal: {act}"}
+
+
+def _load_todos() -> list[dict[str, Any]]:
+    if not _TODOS_FILE.is_file():
+        return []
+    try:
+        d = json.loads(_TODOS_FILE.read_text(encoding="utf-8"))
+        return d if isinstance(d, list) else []
+    except Exception:
+        return []
+
+
+def _save_todos(items: list[dict[str, Any]]) -> None:
+    _TODOS_FILE.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _run_todo(action: str = "list", items: list | None = None, text: str = "", index: int = 0) -> dict[str, Any]:
+    act = (action or "list").strip().lower()
+    todos = _load_todos()
+    if act == "list":
+        return {"ok": True, "items": todos}
+    if act == "clear":
+        _save_todos([])
+        return {"ok": True, "items": []}
+    if act == "set":
+        new_list = []
+        for it in (items or []):
+            if isinstance(it, dict):
+                t = str(it.get("text") or it.get("content") or "").strip()
+                if t:
+                    new_list.append({"text": t, "done": bool(it.get("done", False))})
+            elif isinstance(it, str) and it.strip():
+                new_list.append({"text": it.strip(), "done": False})
+        _save_todos(new_list)
+        return {"ok": True, "items": new_list}
+    if act == "add":
+        t = (text or "").strip()
+        if not t:
+            return {"ok": False, "error": "text kosong"}
+        todos.append({"text": t, "done": False})
+        _save_todos(todos)
+        return {"ok": True, "items": todos}
+    if act == "toggle":
+        idx = int(index or 0) - 1
+        if idx < 0 or idx >= len(todos):
+            return {"ok": False, "error": f"index di luar batas (1..{len(todos)})"}
+        todos[idx]["done"] = not bool(todos[idx].get("done"))
+        _save_todos(todos)
+        return {"ok": True, "items": todos}
+    return {"ok": False, "error": f"action tidak dikenal: {act}"}
+
+
+def _run_python_code(code: str, timeout_s: int = 20) -> dict[str, Any]:
+    src = (code or "").strip()
+    if not src:
+        return {"ok": False, "error": "code kosong"}
+    tmo = max(2, min(60, int(timeout_s or 20)))
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", src],
+            cwd=str(_get_term_cwd()),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=tmo,
+            env=env,
+            creationflags=NO_WINDOW,
+        )
+        return {
+            "ok": proc.returncode == 0,
+            "returncode": proc.returncode,
+            "stdout": (proc.stdout or "")[-12000:],
+            "stderr": (proc.stderr or "")[-4000:],
+        }
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"Python timeout setelah {tmo}s"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:200]}
+
+
 LOCAL_TOOL_SCHEMAS = [
     {
         "type": "function",
@@ -895,6 +1209,167 @@ LOCAL_TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_web_search",
+            "description": "Search the web via DuckDuckGo and return top results (title, url, snippet).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "limit": {"type": "integer", "description": "Max results (1-10, default 6)"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_web_fetch",
+            "description": "Fetch a webpage or JSON URL and extract clean readable text.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "max_chars": {"type": "integer", "description": "Max output chars (default 12000)"},
+                },
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_clipboard",
+            "description": "Read or write text on the Windows clipboard.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["get", "set"]},
+                    "text": {"type": "string", "description": "Text to copy when action is set"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_screenshot",
+            "description": "Capture a screenshot of the Windows desktop to a PNG file (returns path and MEDIA: line).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "filename": {"type": "string", "description": "Optional output filename"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_notify",
+            "description": "Show a Windows desktop notification toast/balloon from Gemini Web Bridge.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "message": {"type": "string"},
+                },
+                "required": ["message"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_open",
+            "description": "Open a URL in the default browser or open a local file/folder on Windows.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "description": "http(s) URL or local file/folder path"},
+                },
+                "required": ["target"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_processes",
+            "description": "List top Windows processes sorted by RAM usage, or safely terminate a specific PID.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "kill"]},
+                    "filter": {"type": "string", "description": "Optional process name filter"},
+                    "pid": {"type": "integer", "description": "PID to terminate when action is kill"},
+                    "limit": {"type": "integer", "description": "Max processes to return (default 25)"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_memory",
+            "description": "Read, add, or remove persistent long-term memory entries shared with Hermes (~/.hermes/memories).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "read", "add", "remove"]},
+                    "target": {"type": "string", "enum": ["memory", "user"]},
+                    "entry": {"type": "string", "description": "Memory text to save"},
+                    "match": {"type": "string", "description": "Substring to remove"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_todo",
+            "description": "Manage a persistent task checklist (list, set, add, toggle 1-based index, clear).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "set", "add", "toggle", "clear"]},
+                    "text": {"type": "string"},
+                    "index": {"type": "integer", "description": "1-based index to toggle"},
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "text": {"type": "string"},
+                                "done": {"type": "boolean"},
+                            },
+                        },
+                    },
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_python",
+            "description": "Run a Python code snippet using the bridge virtual environment and return stdout/stderr.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "code": {"type": "string"},
+                    "timeout_s": {"type": "integer", "description": "Timeout in seconds (2-60, default 20)"},
+                },
+                "required": ["code"],
+            },
+        },
+    },
 ]
 
 LOCAL_TOOL_NAMES = {t["function"]["name"] for t in LOCAL_TOOL_SCHEMAS}
@@ -945,4 +1420,25 @@ def execute(name: str, args: dict[str, Any], device_reader=None) -> dict[str, An
             str(args.get("cwd") or ""),
             int(args.get("timeout_s") or 120),
         )
+    if name == "gwb_web_search":
+        return _run_web_search(str(args.get("query") or ""), int(args.get("limit") or 6))
+    if name == "gwb_web_fetch":
+        return _run_web_fetch(str(args.get("url") or ""), int(args.get("max_chars") or 12000))
+    if name == "gwb_clipboard":
+        return _run_clipboard(str(args.get("action") or "get"), str(args.get("text") or ""))
+    if name == "gwb_screenshot":
+        return _run_screenshot(str(args.get("filename") or ""))
+    if name == "gwb_notify":
+        return _run_notify(str(args.get("title") or "Gemini Web Bridge"), str(args.get("message") or ""))
+    if name == "gwb_open":
+        return _run_open(str(args.get("target") or ""))
+    if name == "gwb_processes":
+        return _run_processes(str(args.get("action") or "list"), str(args.get("filter") or ""), int(args.get("pid") or 0), int(args.get("limit") or 25))
+    if name == "gwb_memory":
+        return _run_memory(str(args.get("action") or "list"), str(args.get("target") or "memory"), str(args.get("entry") or ""), str(args.get("match") or ""))
+    if name == "gwb_todo":
+        its = args.get("items")
+        return _run_todo(str(args.get("action") or "list"), its if isinstance(its, list) else None, str(args.get("text") or ""), int(args.get("index") or 0))
+    if name == "gwb_python":
+        return _run_python_code(str(args.get("code") or ""), int(args.get("timeout_s") or 20))
     return {"error": f"unknown bridge tool: {name}"}

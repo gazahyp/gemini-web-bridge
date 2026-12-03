@@ -138,6 +138,15 @@ html { scrollbar-color: #3a3f52 var(--bg); scrollbar-width: thin; }
 .menu-item.cur .mi-av { box-shadow: 0 0 0 2px var(--violet); }
 .mi-av { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; background: var(--grad); color: #fff; font-size: 11px; font-weight: 700; }
 .menu-item.add .mi-av { background: var(--card2); color: var(--fg); border: 1px dashed var(--muted); }
+.menu-item.danger { color: #ff99a4; }
+.menu-item.danger .mi-av { background: rgba(239,91,107,.14); color: var(--red); }
+.menu-item.danger:hover:not(:disabled) { background: rgba(239,91,107,.14); }
+.menu-sep { height: 1px; background: rgba(255,255,255,.07); margin: 5px 4px; }
+.mi-add-slot {
+  margin-left: auto; flex: none; padding: 2px 7px; border-radius: 99px; font-size: 10px; font-weight: 600;
+  background: rgba(66,133,244,.16); color: #a9b8ff; border: 1px solid rgba(108,140,255,.32);
+}
+.mi-add-slot:hover { background: var(--grad); color: #fff; border-color: transparent; }
 .mi-txt { display: flex; flex-direction: column; min-width: 0; }
 .mi-txt b { font-weight: 600; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mi-txt small { color: var(--muted); font-size: 10.5px; }

@@ -20,6 +20,7 @@ crash_history.json
 crash_history.json.*
 runstate.json
 update_state.json
+todos.json
 .gwb-version.json
 modes-probe*.json
 *.log
