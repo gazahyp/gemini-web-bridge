@@ -201,6 +201,7 @@ class WebViewEngine:
         self.last_worker_use = 0.0
         self._cache_loaded_at = 0.0
         self._last_reg_ok = 0.0
+        self._photo_backfilled = False
         self._load_accounts_cache()
 
     def _load_accounts_cache(self):
@@ -978,16 +979,18 @@ class WebViewEngine:
                 if desc != getattr(self.server.S, "_last_gacc", None):
                     self.server.S._last_gacc = desc
                     self.log("akun Google di WebView2:", desc)
+                prev_photos = {int(x.get("index", -1)): str(x.get("photo") or "") for x in (self.server.S.google_accounts or []) if isinstance(x, dict)}
                 self.server.S.google_accounts = [
                     {
                         "index": int(g.get("index", 0)),
                         "email": str(g.get("email", "")),
-                        "name": "",
-                        "photo": "",
+                        "name": str(g.get("name") or ""),
+                        "photo": str(g.get("photo") or prev_photos.get(int(g.get("index", 0)), "")),
                         "tier": str(g.get("tier") or ""),
                     }
                     for g in raw_list if isinstance(g, dict)
                 ]
+                self._photo_backfilled = True
                 for g in self.server.S.google_accounts:
                     a = self.server.S.accounts.get(g["index"])
                     if a is not None and not a.get("email"):
@@ -1051,6 +1054,9 @@ class WebViewEngine:
                         last_reg = now
                         self.refresh_accounts(fresh=False)
                         suspended_once = False
+                    elif not self._photo_backfilled and self.server.S.google_accounts and any(not g.get("photo") for g in self.server.S.google_accounts) and not self.needs_captcha and not self.needs_login:
+                        self._photo_backfilled = True
+                        self.refresh_accounts(fresh=True)
                     else:
                         self.refresh_expired_quotas()
                     if self.workers and not self.busy_accts and (now - self.last_worker_use > float(self.server.S.settings.get("park_after_s", 600))):

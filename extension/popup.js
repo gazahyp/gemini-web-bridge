@@ -215,6 +215,12 @@ function tierOf(obj) {
   return null;
 }
 
+function avatarContent(photo, fallbackTxt) {
+  const fb = `<span class="av-fb">${fallbackTxt}</span>`;
+  if (!photo) return fb;
+  return `${fb}<img class="av-img" src="${esc(photo)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()" />`;
+}
+
 function openMenu(slot, anchor) {
   document.querySelectorAll(".acct-menu").forEach((m) => m.remove());
   document.querySelectorAll(".card.menu-open").forEach((c) => c.classList.remove("menu-open"));
@@ -237,7 +243,7 @@ function openMenu(slot, anchor) {
         ? `<span class="mi-add-slot" role="button" tabindex="0" data-add-slot="${g.index}" data-tip="Tambahkan sebagai kartu akun baru">+ Slot</span>`
         : "";
       return `<button class="menu-item ${isCur ? "cur" : ""}" data-pick="${g.index}" ${isCur ? "disabled" : ""}>
-        <span class="mi-av${tier ? ` tier-${tier.id}` : ""}">${esc((g.email || "?")[0].toUpperCase())}</span>
+        <span class="mi-av${tier ? ` tier-${tier.id}` : ""}">${avatarContent(g.photo, esc((g.email || "?")[0].toUpperCase()))}</span>
         <span class="mi-txt"><span class="mi-top"><b>${esc(displayEmail(g.email))}</b>${tierTag}</span><small>${esc(sub)}</small></span>
         ${addSlotBtn}${isCur ? icon("check", "mi-check") : ""}
       </button>`;
@@ -1281,12 +1287,13 @@ function render() {
       const tr = testResults[a.index];
       const testSig = tr ? `${tr._shownAt}:${tr.ok}:${tr.secs}:${tr.tools}:${tr.text}:${tr.error}` : "";
       const qExpired = (a.quota?.items || []).some((it) => it?.reset && it.reset * 1000 <= Date.now() - 15000);
-      const coreSig = JSON.stringify([a.index, a.slot, a.email, tier?.id || "", loadingAcct, a.state, a.enabled, locked, s.extension_online, s.needs_captcha, !!testing[a.index], a.stats.ok, a.stats.fail, a.quota, qExpired, testSig]);
+      const coreSig = JSON.stringify([a.index, a.slot, a.email, a.photo || "", tier?.id || "", loadingAcct, a.state, a.enabled, locked, s.extension_online, s.needs_captcha, !!testing[a.index], a.stats.ok, a.stats.fail, a.quota, qExpired, testSig]);
       if (el.dataset.sig !== coreSig && !tr?._leaving) {
         const shownName = displayEmail(a.email);
+        const avInner = loadingAcct ? icon("loader", "spin") : avatarContent(a.photo, esc(a.email ? a.email[0].toUpperCase() : "?"));
         const html = `
       <div class="acct">
-        <div class="avatar">${loadingAcct ? icon("loader", "spin") : esc(a.email ? a.email[0].toUpperCase() : "?")}<i></i></div>
+        <div class="avatar">${avInner}<i></i></div>
         <div class="acct-main">
           <div class="name-row">
             <div class="email ${loadingAcct ? "acct-loading" : ""}"${a.email ? ` data-tip="${esc(a.email)}"` : ""}><span class="mq">${a.email && !loadingAcct ? `<span class="acct-name-fx ${tier ? `t-${tier.id}` : ""}" data-text="${esc(shownName)}">${esc(shownName)}</span>` : esc(loadingAcct ? "Memuat akun…" : "Belum terdeteksi")}</span></div>

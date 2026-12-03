@@ -1,7 +1,7 @@
 // Gemini Web Bridge — content script on gemini.google.com: types a prompt, waits, returns the answer as markdown.
 (() => {
   // re-injection after an extension reload must win over the orphaned old script
-  const GWB_VER = "2.34";
+  const GWB_VER = "2.35";
   const HAS_EXT = typeof chrome !== "undefined" && !!chrome.runtime?.id;
   if (window.__gwbLoaded === GWB_VER) return;
   window.__gwbLoaded = GWB_VER;
@@ -408,9 +408,9 @@
   }
 
   async function waitPreviewIncrease(root, before, ms = 2500) {
-    const steps = Math.ceil(ms / 250);
+    const steps = Math.ceil(ms / 150);
     for (let i = 0; i < steps; i++) {
-      await sleep(250);
+      await sleep(150);
       if (previewCount(root) > before) return true;
     }
     return false;
@@ -452,18 +452,24 @@
           return acc.includes(mt) || acc.includes(mt.split("/")[0] + "/*") || acc.includes(ext);
         });
       };
+      const seenAcc = new Set();
       const ordered = [
         ...fiAll.filter((x) => !x.accept),
         ...fiAll.filter((x) => x.accept && matchesAccept(x)),
         ...fiAll.filter((x) => x.accept && !matchesAccept(x)),
-      ];
+      ].filter((x) => {
+        const key = (x.accept || "*").trim();
+        if (seenAcc.has(key)) return false;
+        seenAcc.add(key);
+        return true;
+      });
       tr(`fiAll=${fiAll.length}: ${fiAll.map((x, i) => `${i}[${(x.accept || "*").slice(0, 35)}]`).join(" | ")}`);
       for (const cand of ordered) {
         try {
           cand.files = dt.files;
           cand.dispatchEvent(new Event("input", { bubbles: true }));
           cand.dispatchEvent(new Event("change", { bubbles: true }));
-          ok = await waitPreviewIncrease(root, before, 2200);
+          ok = await waitPreviewIncrease(root, before, 1600);
           if (ok) {
             tr(`attach fileInput(acc=${(cand.accept || "*").slice(0, 35)}) -> true`);
             break;
@@ -542,6 +548,7 @@
       if (!okImg) return { ok: false, error: "gagal melampirkan gambar ke Gemini" };
     }
     const hasMedia = !!(images && images.length);
+    const hasVideo = !!(images && images.some((x) => String(x?.mime || "").startsWith("video/")));
     if (!(await clickSend())) return { ok: false, error: "tombol kirim tidak aktif (prompt terlalu panjang / limit?)" };
 
     // make sure it was really sent: while an attachment (video/audio/pdf) is still uploading Gemini ignores Send.
@@ -551,10 +558,10 @@
     const isSent = () => document.querySelectorAll(SEL.responses).length > before ||
       !((first(SEL.input)?.innerText || "").trim()) || streaming();
     while (!isSent()) {
-      if (Date.now() - sentT0 > (hasMedia ? 240000 : 20000)) return { ok: false, error: "pesan tidak terkirim (lampiran masih diproses Gemini?)" };
-      await sleep(2000);
+      if (Date.now() - sentT0 > (hasVideo ? 240000 : hasMedia ? 35000 : 20000)) return { ok: false, error: "pesan tidak terkirim (lampiran masih diproses Gemini?)" };
+      await sleep(1400);
       if (isSent()) break;
-      if (acceptConsentDialog(tr)) { await sleep(1200); if (isSent()) break; }
+      if (acceptConsentDialog(tr)) { await sleep(900); if (isSent()) break; }
       const b = first(SEL.send);
       if (b && !b.disabled && b.getAttribute("aria-disabled") !== "true") {
         resend++;
@@ -571,7 +578,7 @@
 
     // wait for a new model-response
     const t0 = Date.now();
-    const respLimit = hasMedia ? 240000 : 90000;
+    const respLimit = hasVideo ? 240000 : 90000;
     while (document.querySelectorAll(SEL.responses).length <= before) {
       if (Date.now() - t0 > respLimit) return { ok: false, error: `Gemini tidak membalas (${respLimit / 1000}s)` };
       await sleep(400);
@@ -977,16 +984,57 @@
     if (/"AI Pro"|"Google AI Pro"|Gemini Advanced/i.test(html)) return "pro";
     return "";
   }
+  function normalizePhotoUrl(raw) {
+    if (!raw) return "";
+    let u = String(raw)
+      .replace(/\\u003d|\\x3d/gi, "=")
+      .replace(/\\u0026|\\x26/gi, "&")
+      .replace(/\\u002f|\\x2f/gi, "/")
+      .replace(/\\\//g, "/")
+      .trim();
+    if (!/^https:\/\/lh\d+\.googleusercontent\.com\/(?:a\/|a-\/|ogw\/|-[A-Za-z0-9_-]+\/)/i.test(u)) return "";
+    if (/=(?:s|w)\d+/i.test(u)) u = u.replace(/=[^/?#]+$/, "=s96-c");
+    else if (!u.includes("=")) u += "=s96-c";
+    return u;
+  }
+  function photoFromDom() {
+    try {
+      const sels = [
+        'a[aria-label*="Google" i] img[src*="googleusercontent.com"]',
+        'button[aria-label*="Google" i] img[src*="googleusercontent.com"]',
+        'img[src*="googleusercontent.com/ogw/"]',
+        'img[src*="googleusercontent.com/a/"]',
+        'img[src*="googleusercontent.com/a-/"]',
+      ];
+      for (const s of sels) {
+        const img = document.querySelector(s);
+        const src = normalizePhotoUrl(img?.currentSrc || img?.src || "");
+        if (src) return src;
+      }
+      return photoFromHtml(document.documentElement?.innerHTML || "");
+    } catch (_) {}
+    return "";
+  }
+  function photoFromHtml(html) {
+    if (!html) return "";
+    const norm = html
+      .replace(/\\u003d|\\x3d/gi, "=")
+      .replace(/\\u002f|\\x2f/gi, "/")
+      .replace(/\\\//g, "/");
+    const m = norm.match(/https:\/\/lh\d+\.googleusercontent\.com\/(?:(?:ogw|a|a-)\/[A-Za-z0-9_=-]{12,}|-[A-Za-z0-9_-]+\/[^\s"'<>\\]{10,})/i);
+    return m ? normalizePhotoUrl(m[0]) : "";
+  }
   async function listAccounts(max = 4) {
     const out = [];
     const seen = new Set();
-    // Seed from the already-loaded Gemini page first to avoid an extra fetch when tier is already known
+    // Seed from the already-loaded Gemini page first to avoid an extra fetch when tier and photo are already known
     const curIdx = account();
     const curEm = email();
     const curTier = curEm ? tierFromDom() : "";
-    if (curEm && !IGNORED_EMAIL_RE.test(curEm) && curTier) {
+    const curPhoto = curEm ? photoFromDom() : "";
+    if (curEm && !IGNORED_EMAIL_RE.test(curEm) && curTier && curPhoto) {
       seen.add(curEm);
-      out.push({ index: curIdx, email: curEm, key: "dom", tier: curTier });
+      out.push({ index: curIdx, email: curEm, key: "dom", tier: curTier, photo: curPhoto });
     }
     for (let n = 0; n < max; n++) {
       if (out.some((x) => x.index === n)) continue;
@@ -1002,7 +1050,7 @@
       const found = emailFromHtml(html);
       if (!found || (n > 0 && landedIdx !== n) || seen.has(found.email)) break; // no more accounts
       seen.add(found.email);
-      out.push({ index: n, email: found.email, key: found.key, tier: tierFromHtml(html) });
+      out.push({ index: n, email: found.email, key: found.key, tier: tierFromHtml(html), photo: photoFromHtml(html) });
     }
     return out.sort((a, b) => a.index - b.index);
   }

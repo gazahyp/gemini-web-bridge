@@ -41,6 +41,11 @@ h1 { margin: 0; font-size: 15px; font-weight: 650; background: var(--grad); -web
 .acct { display: grid; grid-template-columns: 34px 1fr auto; gap: 10px; align-items: center; }
 .acct + .acct-actions { margin-top: 8px; }
 .avatar { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; color: #fff; background: var(--grad); position: relative; transition: transform .22s ease, box-shadow .22s ease; }
+.av-img {
+  position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 50%;
+  object-fit: cover; display: block; z-index: 1;
+}
+.av-fb { position: relative; z-index: 0; line-height: 1; }
 .avatar i { position: absolute; right: -1px; bottom: -1px; z-index: 2; width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--card); background: var(--muted); }
 .st-ready .avatar i { background: var(--green); }
 .st-busy .avatar i { background: var(--blue); animation: pulse 2.2s ease-in-out infinite; }
@@ -157,6 +162,7 @@ html { scrollbar-color: #3a3f52 var(--bg); scrollbar-width: thin; }
 .menu-item.cur { background: rgba(155,114,203,.12); border-color: rgba(155,114,203,.34); }
 .menu-item.cur .mi-av { box-shadow: 0 0 0 2px var(--violet), 0 0 12px rgba(155,114,203,.55); }
 .mi-av {
+  position: relative; overflow: hidden;
   flex: none; width: 25px; height: 25px; border-radius: 50%; display: grid; place-items: center;
   background: var(--grad); color: #fff; font-size: 11px; font-weight: 700;
   transition: transform .18s ease, box-shadow .18s ease;
