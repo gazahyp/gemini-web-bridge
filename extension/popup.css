@@ -161,9 +161,9 @@ html { scrollbar-color: #3a3f52 var(--bg); scrollbar-width: thin; }
   background: var(--grad); color: #fff; font-size: 11px; font-weight: 700;
   transition: transform .18s ease, box-shadow .18s ease;
 }
-.mi-av.tier-ultra { background: linear-gradient(135deg, #f59e0b, #ec4899); box-shadow: 0 0 8px rgba(245,158,11,.45); }
+.mi-av.tier-ultra { background: linear-gradient(135deg, #fde047 0%, #b45309 62%, #14110b 100%); color: #fffbeb; border: 1px solid rgba(250,204,21,.65); box-shadow: 0 0 9px rgba(245,158,11,.5); }
 .mi-av.tier-pro { background: linear-gradient(135deg, #6366f1, #06b6d4); box-shadow: 0 0 8px rgba(99,102,241,.42); }
-.mi-av.tier-free { background: linear-gradient(135deg, #10b981, #0d9488); }
+.mi-av.tier-free { background: var(--card2); color: var(--fg); border: 1px solid var(--line); }
 .menu-item.add .mi-av { background: var(--card2); color: var(--fg); border: 1px dashed var(--muted); }
 .menu-item.danger { color: #ff99a4; }
 .menu-item.danger .mi-av { background: rgba(239,91,107,.14); color: var(--red); }
@@ -198,14 +198,14 @@ html { scrollbar-color: #3a3f52 var(--bg); scrollbar-width: thin; }
   will-change: background-position;
   animation: tierFlow 4s linear infinite;
 }
-/* Rank 3: ULTRA — Gold / Amber / Rose-Crimson (seamless 2x period) */
+/* Rank 3: ULTRA — Luxury Gold & Black (seamless 2x period) */
 .acct-name-fx.t-ultra {
-  text-shadow: 0 0 4px rgba(250,204,21,.75), 0 0 9px rgba(251,113,133,.46);
+  text-shadow: 0 0 4px rgba(250,204,21,.82), 0 0 10px rgba(180,83,9,.55);
 }
 .acct-name-fx.t-ultra::after {
-  background-image: linear-gradient(90deg, #fef08a 0%, #f59e0b 12.5%, #fb7185 25%, #ffffff 37.5%, #fef08a 50%, #f59e0b 62.5%, #fb7185 75%, #ffffff 87.5%, #fef08a 100%);
+  background-image: linear-gradient(90deg, #fffbeb 0%, #fde047 14%, #d97706 28%, #92400e 40%, #fffbeb 50%, #fde047 64%, #d97706 78%, #92400e 90%, #fffbeb 100%);
   background-size: 200% 100%;
-  animation: tierFlow 2.8s linear infinite;
+  animation: tierFlow 3s linear infinite;
 }
 /* Rank 2: PRO — Electric Indigo / Violet / Neon Cyan (seamless 2x period) */
 .acct-name-fx.t-pro {
@@ -216,19 +216,17 @@ html { scrollbar-color: #3a3f52 var(--bg); scrollbar-width: thin; }
   background-size: 200% 100%;
   animation: tierFlow 3.2s linear infinite;
 }
-/* Rank 1: FREE — Emerald Mint / Cool Teal / Silver (seamless 2x period) */
+/* Rank 1: FREE — Plain default (no color effect) */
 .acct-name-fx.t-free {
-  text-shadow: 0 0 3px rgba(52,211,153,.54), 0 0 7px rgba(45,212,191,.3);
+  color: var(--fg);
+  -webkit-text-fill-color: var(--fg);
+  text-shadow: none;
 }
-.acct-name-fx.t-free::after {
-  background-image: linear-gradient(90deg, #6ee7b7 0%, #2dd4bf 16.66%, #e2e8f0 33.33%, #6ee7b7 50%, #2dd4bf 66.66%, #e2e8f0 83.33%, #6ee7b7 100%);
-  background-size: 200% 100%;
-  animation: tierFlow 4.8s linear infinite;
-}
+.acct-name-fx.t-free::after { display: none; }
 .card:hover .acct-name-fx { text-shadow: 0 0 5px rgba(192,132,252,.82), 0 0 11px rgba(96,165,250,.48); }
-.card:hover .acct-name-fx.t-ultra { text-shadow: 0 0 5px rgba(250,204,21,.95), 0 0 12px rgba(251,113,133,.65); }
+.card:hover .acct-name-fx.t-ultra { text-shadow: 0 0 6px rgba(254,240,138,.96), 0 0 14px rgba(217,119,6,.68); }
 .card:hover .acct-name-fx.t-pro { text-shadow: 0 0 5px rgba(34,211,238,.92), 0 0 12px rgba(129,140,248,.62); }
-.card:hover .acct-name-fx.t-free { text-shadow: 0 0 5px rgba(52,211,153,.8), 0 0 10px rgba(45,212,191,.46); }
+.card:hover .acct-name-fx.t-free { text-shadow: none; }
 @keyframes tierFlow { 0% { background-position: 100% 50%; } 100% { background-position: 0% 50%; } }
 @keyframes pillShine { 0%, 55% { transform: translateX(-140%) skewX(-22deg); } 88%, 100% { transform: translateX(220%) skewX(-22deg); } }
 @keyframes haloOrbit { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
@@ -244,23 +242,25 @@ html { scrollbar-color: #3a3f52 var(--bg); scrollbar-width: thin; }
 .card.acct-card:hover { transform: translateY(-1px); }
 
 .card.acct-card.tier-ultra {
-  border-color: rgba(245,158,11,.36);
-  box-shadow: 0 0 18px rgba(245,158,11,.12), inset 0 1px 0 rgba(254,240,138,.18);
+  background: linear-gradient(145deg, #110e09, #19140c);
+  border-color: rgba(250,204,21,.45);
+  box-shadow: 0 0 18px rgba(245,158,11,.14), inset 0 1px 0 rgba(254,240,138,.22);
 }
 .card.acct-card.tier-ultra::before {
-  background: radial-gradient(190px circle at 22px 24px, rgba(245,158,11,.18), rgba(251,113,133,.07) 48%, transparent 78%);
+  background: radial-gradient(190px circle at 22px 24px, rgba(250,204,21,.22), rgba(180,83,9,.08) 48%, transparent 78%);
 }
 .card.acct-card.tier-ultra:hover {
-  border-color: rgba(251,191,36,.65);
-  box-shadow: 0 4px 24px rgba(245,158,11,.24), 0 0 14px rgba(251,113,133,.16);
+  border-color: rgba(253,224,71,.78);
+  box-shadow: 0 4px 26px rgba(245,158,11,.28), 0 0 14px rgba(254,240,138,.18);
 }
 .card.acct-card.tier-ultra .avatar {
-  background: linear-gradient(135deg, #f59e0b, #ec4899);
-  box-shadow: 0 0 14px rgba(245,158,11,.55);
+  background: linear-gradient(135deg, #fde047 0%, #d97706 54%, #14110b 100%);
+  color: #fffbeb;
+  box-shadow: 0 0 14px rgba(250,204,21,.55);
 }
 .card.acct-card.tier-ultra .avatar::before {
   content: ""; position: absolute; inset: -3px; border-radius: 50%; padding: 2px;
-  background: conic-gradient(from 0deg, #fde047, #f59e0b, #fb7185, #fde047);
+  background: conic-gradient(from 0deg, #fef08a, #f59e0b, #1c1711, #fde047, #fef08a);
   -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
   -webkit-mask-composite: xor; mask-composite: exclude;
   animation: haloOrbit 4s linear infinite; pointer-events: none;
@@ -289,20 +289,9 @@ html { scrollbar-color: #3a3f52 var(--bg); scrollbar-width: thin; }
   animation: haloOrbit 6.5s linear infinite; pointer-events: none;
 }
 
-.card.acct-card.tier-free {
-  border-color: rgba(16,185,129,.26);
-  box-shadow: inset 0 1px 0 rgba(110,231,183,.1);
-}
-.card.acct-card.tier-free::before {
-  background: radial-gradient(170px circle at 22px 24px, rgba(16,185,129,.12), transparent 72%);
-}
-.card.acct-card.tier-free:hover {
-  border-color: rgba(52,211,153,.5);
-  box-shadow: 0 4px 16px rgba(16,185,129,.16);
-}
+.card.acct-card.tier-free::before { display: none; }
 .card.acct-card.tier-free .avatar {
-  background: linear-gradient(135deg, #10b981, #0d9488);
-  box-shadow: 0 0 10px rgba(16,185,129,.35);
+  background: var(--card2); color: var(--fg); border: 1px solid var(--line);
 }
 
 .tier-pill {
@@ -317,8 +306,8 @@ html { scrollbar-color: #3a3f52 var(--bg); scrollbar-width: thin; }
   animation: pillShine 3.2s ease-in-out infinite;
 }
 .tier-pill.tier-ultra {
-  background: linear-gradient(135deg, rgba(245,158,11,.28), rgba(236,72,153,.28));
-  color: #fef08a; border: 1px solid rgba(251,191,36,.58);
+  background: linear-gradient(135deg, #16120c, #292010);
+  color: #fde047; border: 1px solid rgba(250,204,21,.68);
   box-shadow: 0 0 11px rgba(245,158,11,.42);
 }
 .tier-pill.tier-pro {
@@ -327,7 +316,7 @@ html { scrollbar-color: #3a3f52 var(--bg); scrollbar-width: thin; }
   box-shadow: 0 0 10px rgba(34,211,238,.34);
 }
 .tier-pill.tier-free {
-  background: rgba(16,185,129,.16); color: #6ee7b7; border: 1px solid rgba(52,211,153,.38);
+  background: rgba(255,255,255,.05); color: var(--muted); border: 1px solid rgba(255,255,255,.12);
 }
 .mi-txt small { color: var(--muted); font-size: 10.5px; }
 @keyframes pop { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
