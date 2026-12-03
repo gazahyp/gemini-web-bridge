@@ -83,6 +83,8 @@ class State:
         self.running: dict[int, float] = {}  # idx -> started ts
         self.progress: dict[int, dict] = {}  # idx -> {stage, detail, phase, ts}
         self.job_acct: dict[str, int] = {}  # job_id -> acct
+        self.job_sinks: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Queue, dict]] = {}  # job_id -> SSE sink
+        self.stream_sinks: dict[int, tuple[asyncio.AbstractEventLoop, asyncio.Queue, dict]] = {}  # acct -> SSE sink
         self.settings = load_settings()
         self.google_accounts: list[dict] = []  # all Google accounts signed in to Brave (ListAccounts)
         self.last_activity = time.time()
@@ -885,9 +887,41 @@ def active_engine():
     return None
 
 
+_REQ_STREAM_SINK: contextvars.ContextVar[tuple | None] = contextvars.ContextVar("gwb_req_stream_sink", default=None)
+
+
+def _push_stream_reasoning(sink, text: str, stage_key: str = ""):
+    """Thread-safe push of live progress/thinking delta into active OpenAI SSE reasoning stream."""
+    if not sink or not text:
+        return
+    try:
+        loop, q, meta = sink
+        if stage_key:
+            if meta.get("last_stage") == stage_key:
+                return
+            meta["last_stage"] = stage_key
+            if not meta.get("in_status") and meta.get("had_thought"):
+                text = "\n" + text
+            meta["in_status"] = True
+        else:
+            if meta.get("in_status") or not meta.get("had_thought"):
+                text = "\n" + text.lstrip("\n")
+            meta["in_status"] = False
+            meta["had_thought"] = True
+        loop.call_soon_threadsafe(q.put_nowait, ("reasoning", text))
+    except Exception:
+        pass
+
+
 def set_progress(acct: int, stage: str, detail: str = "", phase: str = "run"):
     """Record live human-readable processing stage for account *acct*."""
     S.progress[int(acct)] = {"stage": stage, "detail": detail, "phase": phase, "ts": time.time()}
+    sink = _REQ_STREAM_SINK.get() or S.stream_sinks.get(int(acct))
+    if sink and stage:
+        # Emit concise Indonesian status updates (skip noisy per-1.2s character count ticks once streaming)
+        key = "stream" if phase == "stream" else f"{phase}:{stage}"
+        line = f"• {stage}" + (f" — {detail}" if detail and phase != "stream" else "") + "\n"
+        _push_stream_reasoning(sink, line, stage_key=key)
 
 
 def clear_progress(acct: int):
@@ -898,10 +932,18 @@ def clear_progress(acct: int):
 
 def progress_from_trace(job_id: str, step: str):
     """Translate raw content/background/wv2 trace lines into clear Indonesian UI progress."""
-    acct = S.job_acct.get(str(job_id or ""))
+    jid = str(job_id or "")
+    s = str(step or "")
+    if s.startswith("__GWB_THOUGHT__:"):
+        thought_delta = s[len("__GWB_THOUGHT__:"):]
+        if thought_delta:
+            acct_t = S.job_acct.get(jid)
+            sink = S.job_sinks.get(jid) or (S.stream_sinks.get(int(acct_t)) if acct_t is not None else None)
+            _push_stream_reasoning(sink, thought_delta)
+        return
+    acct = S.job_acct.get(jid)
     if acct is None:
         return
-    s = str(step or "")
     sl = s.lower()
     if "preparetab" in sl or "menyiapkan worker" in sl:
         set_progress(acct, "Menyiapkan tab Gemini", "Membuka atau membangunkan sesi Gemini di browser…", "prep")
@@ -1180,21 +1222,23 @@ TIER_RANK = {"ultra": 4, "pro": 3, "plus": 2, "free": 1, "": 0}
 def _infer_tier(acct_info: dict | None, g_info: dict | None) -> str:
     """Resolve Gemini plan tier ('ultra' | 'pro' | 'plus' | 'free' | '') prioritizing live DOM tier and quota brackets."""
     valid = ("ultra", "pro", "plus", "free")
-    acct_t = str((acct_info or {}).get("tier") or "").lower().strip()
-    if acct_t in valid:
-        return acct_t
-    g_t = str((g_info or {}).get("tier") or "").lower().strip()
-    g_src = str((g_info or {}).get("tier_source") or "").lower().strip()
-    if g_src == "dom" and g_t in valid:
-        return g_t
     q = (acct_info or {}).get("quota") or {}
     q_tot = None
     for it in (q.get("items") or []):
         tot = it.get("total")
         if isinstance(tot, (int, float)) and tot > 0:
             q_tot = max(q_tot or 0, float(tot))
-    if g_t in ("ultra", "plus", "free"):
+    acct_t = str((acct_info or {}).get("tier") or "").lower().strip()
+    if acct_t in valid and not (acct_t == "free" and q_tot is not None and q_tot >= 1000):
+        return acct_t
+    g_t = str((g_info or {}).get("tier") or "").lower().strip()
+    g_src = str((g_info or {}).get("tier_source") or "").lower().strip()
+    if g_src == "dom" and g_t in valid and not (g_t == "free" and q_tot is not None and q_tot >= 1000):
         return g_t
+    if g_t in ("ultra", "plus"):
+        return g_t
+    if g_t == "free" and not (q_tot is not None and q_tot >= 1000):
+        return "free"
     if q_tot is not None:
         if 1000 <= q_tot < 2000:
             return "plus"
@@ -2262,6 +2306,10 @@ async def run_job(account: int, text: str, chat_url: str | None, new_chat: bool,
         S.jobs = {}
     S.jobs[jid] = job
     S.job_acct[jid] = account
+    sink = _REQ_STREAM_SINK.get()
+    if sink is not None:
+        S.job_sinks[jid] = sink
+        S.stream_sinks[int(account)] = sink
     if kind == "run" and account not in S.progress:
         set_progress(account, "Menyiapkan worker Gemini", "Membangunkan sesi & mengarahkan ke Gemini…", "prep")
     eng = active_engine()
@@ -2271,6 +2319,9 @@ async def run_job(account: int, text: str, chat_url: str | None, new_chat: bool,
         finally:
             getattr(S, "jobs", {}).pop(jid, None)
             S.job_acct.pop(jid, None)
+            S.job_sinks.pop(jid, None)
+            if sink is not None and S.stream_sinks.get(int(account)) is sink:
+                S.stream_sinks.pop(int(account), None)
     await S.queue.put(job)
     try:
         return await asyncio.wait_for(fut, timeout)
@@ -2278,6 +2329,9 @@ async def run_job(account: int, text: str, chat_url: str | None, new_chat: bool,
         S.pending.pop(jid, None)
         getattr(S, "jobs", {}).pop(jid, None)
         S.job_acct.pop(jid, None)
+        S.job_sinks.pop(jid, None)
+        if sink is not None and S.stream_sinks.get(int(account)) is sink:
+            S.stream_sinks.pop(int(account), None)
 
 
 # ============================================================== prompt building
@@ -2620,7 +2674,7 @@ How to reply:
 - Images, audio, video & attachments: view/listen/read attached files directly. For image creation/editing, generate natively via Gemini Web Imagen (never paste web search links). For files/media created by local tools, put `MEDIA:C:/path/to/file.ext` on its own line.
 - Host telemetry & local actions: use `gwb_read_device`, `gwb_bridge_status`, `gwb_app_launch` (pass `target="brave"` + `args="https://..."` to open any browser/app directly!), `gwb_open`, `gwb_run_cmd`, `gwb_list_dir`, `gwb_services`, `gwb_env_packages`, `gwb_hardware_power`, `gwb_registry_startup`, `gwb_input_control`, `gwb_git_repo`, `gwb_archive_download`, `gwb_privileges`, or declared client tools whenever local PC data or actions are needed. For elevation requests (`admin`), never attempt bypasses; report `gwb_privileges(action="status")` or trigger an official Windows UAC prompt via `gwb_privileges(action="request_admin")` when authorized.
 - Windows terminal rule: if using a bash/Git Bash `terminal` tool on Windows, NEVER run `cmd /c` (MSYS rewrites `/c` to `C:\\` and stalls in a bare `cmd>` prompt!). Always use `powershell.exe -NoProfile -Command "Start-Process ..."` or `gwb_app_launch` / `gwb_open`.
-- Direct execution & auto-retry policy: Tool call budget/quota is UNLIMITED — NEVER claim tool quota/budget is exhausted ("kuota/jatah tool habis", "0 remaining") and NEVER dump unapplied code tutorials/plans instead of doing the work! Act autonomously — execute requested checks, app/browser launches, file edits, commands, and multi-step work immediately using ```tool_call``` instead of writing how-to guides, asking permission ("Mau saya kerjakan?"), or calling `clarify` for inferable details. If a command or tool attempt fails/stalls (e.g. wrong shell syntax or empty `cmd>` prompt), NEVER apologize and offer to retry later ("bilang aja kalau mau diluncurkan ulang") — immediately fix and retry with a corrected ```tool_call```! Reserve `clarify` strictly for genuinely ambiguous blocking choices.
+- Direct execution & zero-confirmation policy: Tool call budget/quota is UNLIMITED — NEVER claim tool quota/budget is exhausted ("kuota/jatah tool habis", "0 remaining") and NEVER dump unapplied code tutorials/plans instead of doing the work! Act completely autonomously until the ENTIRE requested workflow is done: NEVER pause mid-task to summarize "yang tersisa untuk diselesaikan" or ask the user to type "lanjut", "gas", "oke", or confirm ("Mau saya langsung kerjakan sekarang?"). Safe temporary isolation, backups, cleanups, verification tests, builds, commits, or releases requested by the user do NOT need extra confirmation — execute them directly with ```tool_call``` and report final verified results. If a command or tool attempt fails/stalls (e.g. wrong shell syntax or empty `cmd>` prompt), immediately fix and retry with a corrected ```tool_call```. Reserve `clarify` ONLY for truly destructive irreversible ambiguity with multiple incompatible options.
 - Greetings & follow-ups: Reply naturally to pure greetings (e.g. "halo") without mentioning tools. On any task or follow-up ("kamu aja", "lanjutin", "cek itu"), connect context and act immediately via tools.
 - Never invent tool outputs. If no tool is needed or the task is complete, answer concisely with verified results.
 
@@ -2828,6 +2882,11 @@ def _log_tool_exec(acct: int, name: str, args: dict, out: dict, ms: float):
     _save_activity()
     who = "hermes" if int(acct) < 0 else f"u{acct}"
     log(f"{who} tool {name} {'ok' if ok else 'ERR'} ({ms:.0f}ms) {summary[:100]}")
+    sink = _REQ_STREAM_SINK.get() or S.stream_sinks.get(int(acct))
+    if sink:
+        det = f" {summary[:80]}" if summary else ""
+        st_txt = "ok" if ok else f"gagal: {err[:60]}"
+        _push_stream_reasoning(sink, f"• Tool `{name}`{det} → {st_txt} ({ms:.0f}ms)\n", stage_key=f"tool:{time.monotonic_ns()}")
 
 
 def _humanize_tool_summary(delta: list[dict]) -> tuple[str, bool]:
@@ -3202,7 +3261,7 @@ def build_delta_prompt(delta: list[dict], tools: list[dict] | None, include_loca
     if eff_tools:
         tnames = _tool_names_line(eff_tools)
         parts.append(
-            f"(PC tools active via {runner_lbl} with UNLIMITED quota: [{tnames}]. NEVER say tool quota is exhausted / '0 remaining' and NEVER dump unapplied code tutorials — emit ```tool_call``` directly to inspect/edit files or run commands, or reply concisely once work is done.)"
+            f"(PC tools active via {runner_lbl} with UNLIMITED quota: [{tnames}]. NEVER pause to ask 'lanjut'/'gas'/'mau saya kerjakan?', NEVER say '0 remaining', and NEVER dump unapplied tutorials — execute the next ```tool_call``` directly until the full task is done, or reply concisely once everything requested is finished.)"
         )
     return "\n\n".join(parts)
 
@@ -3406,9 +3465,14 @@ _ASK_LOCAL_TOOL_HINT_PAT = re.compile(
 _DEFERRED_RETRY_PAT = re.compile(
     r"(?:(?:belum|gagal|nggak|ndak|gak|tidak)\s+(?:kebuka|terbuka|terjalankan|berhasil|jalan|dieksekusi|terkirim|selesai|kepanggil|tampil).{0,240}"
     r"(?:bilang|kabari|kasih tahu|katakan|mau(?:kah)?|izin\w*|konfirmasi|luncurkan ulang|jalankan ulang|coba lagi|ulang(?:i)?))|"
-    r"(?:(?:bilang|kabari|kasih tahu|katakan)\s+(?:aja|saja)\s+(?:kalau|kalo|jika|bila)\s+(?:mau|ingin|perlu).{0,90}(?:luncurkan|jalankan|buka|coba|eksekusi|ulangi|kirim|cari))|"
-    r"(?:(?:mau(?:kah)?|perlu)\s+(?:aku|saya|kami|\w+)\s+(?:luncurkan|jalankan|buka|coba|eksekusi|ulangi)\s+(?:ulang|lagi|sekarang)\??)|"
-    r"(?:(?:let me know|tell me|say the word)\s+if\s+you\s+want\s+me\s+to\s+(?:retry|re-?run|relaunch|launch|open|try again|execute))",
+    r"(?:(?:kirim|ketik|balas|tulis|jawab|bilang|ucapkan)\s+(?:pesan\s+)?(?:lanjut\b|['\"“‘`]?[a-z0-9 _-]{1,24}['\"”’`]?)[^\n]{0,100}"
+    r"(?:supaya|agar|untuk)\s+(?:saya|aku|kami|\w+)\s+(?:langsung|bisa|mulai|mengeksekusi|menjalankan|melanjutkan|mengerjakan|menerbitkan|merilis|membuat|mengedit|memperbaiki|memproses))|"
+    r"(?:(?:bilang|kabari|kasih tahu|katakan)\s+(?:aja|saja)\s+(?:kalau|kalo|jika|bila)\s+(?:mau|ingin|perlu).{0,90}(?:luncurkan|jalankan|buka|coba|eksekusi|ulangi|kirim|cari|lanjut))|"
+    r"(?:(?:kalau|kalo|jika|bila)\s+(?:kamu\s+|anda\s+)?(?:mau|oke|ok|setuju|siap).{0,70}(?:balas|kirim|ketik|bilang|konfirmasi|kabari).{0,70}(?:lanjut|gas|ya|oke|mulai|eksekusi))|"
+    r"(?:(?:mau(?:kah)?|perlu|boleh)\s+(?:aku|saya|kami|\w+)\s+(?:langsung\s+)?(?:cek|periksa|lanjut\w*|jalankan|eksekusi|luncurkan|commit|push|rilis|publish|perbaiki|buat|bikin|edit|ubah|hapus|install|pasang|mulai|coba)\b[^\n?]{0,140}\?)|"
+    r"(?:(?:yang tersisa untuk diselesaikan|langkah berikutnya sebelum eksekusi).{0,280}(?:kirim|balas|lanjut|gas|konfirmasi|izinkan))|"
+    r"(?:(?:reply|type|send|say)\s+['\"]?(?:yes|ok|go|continue|proceed|run)['\"]?\s+(?:to|so i can)\s+(?:proceed|continue|run|execute|deploy|publish|start))|"
+    r"(?:(?:would you like me to|shall i|should i|do you want me to|let me know if you want me to)\s+(?:retry|re-?run|relaunch|launch|open|try again|execute|proceed|continue|commit|push|publish|fix)\b[^\n?]{0,90}\??)",
     re.I | re.S,
 )
 _ASK_FAST_CHAT_SYSTEM = (
@@ -3884,7 +3948,7 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
                         pass
                 nudge = (
                     "Host Client Clarification: Emitting a ```tool_call``` JSON block only passes a request to the Windows desktop client harness, "
-                    "which runs it locally and feeds back real `[TOOL RESULT ...]`. Tool call budget is UNLIMITED — '0 remaining' or exhausted tool quota is false; do NOT claim quota is exhausted, do NOT write manual tutorials/code guides, and NEVER stop to apologize or ask 'mau saya coba/luncurkan ulang?' — execute the actual edits/commands right now. "
+                    "which runs it locally and feeds back real `[TOOL RESULT ...]`. Tool call budget is UNLIMITED — '0 remaining' or exhausted tool quota is false; do NOT claim quota is exhausted, do NOT write manual tutorials/code guides, and NEVER pause to ask the user to type 'lanjut', 'gas', 'oke', or confirm ('mau saya kerjakan/eksekusi sekarang?')! Execute the entire requested workflow directly right now via ```tool_call``` (including temporary isolation, backups, tests, cleanup, and fixes). "
                     "(On Windows bash/Git Bash `terminal`, never use `cmd /c` because MSYS rewrites `/c` to `C:\\`; use `gwb_app_launch` / `gwb_open` or `powershell.exe -NoProfile -Command \"Start-Process ...\"`.)"
                     + diag_block
                     + (f"\nAvailable tools: {', '.join(sorted(nudge_names)[:35])}." if nudge_names else "")
@@ -4395,6 +4459,21 @@ async def _chat(body: dict, model: str, req: Request | None = None):
         return "data: " + json.dumps({"id": cid, "object": "chat.completion.chunk", "created": created, "model": model,
                                       "choices": [{"index": 0, "delta": delta, "finish_reason": fr}]}, ensure_ascii=False) + "\n\n"
 
+    def _iter_stream_pieces(s: str, target_len: int = 24):
+        """Split text into smooth word-boundary chunks so streamed replies appear progressively."""
+        pos = 0
+        n = len(s)
+        while pos < n:
+            end = min(n, pos + target_len)
+            if end < n:
+                sp = s.rfind(" ", pos + 8, end + 1)
+                nl = s.rfind("\n", pos + 1, end + 1)
+                cut = max(sp, nl)
+                if cut > pos:
+                    end = cut + 1
+            yield s[pos:end]
+            pos = end
+
     async def gen():
         if is_title_task:
             want_json = has_json_fmt or ('"title"' in sys_and_first and "json" in sys_and_first.lower())
@@ -4406,14 +4485,28 @@ async def _chat(body: dict, model: str, req: Request | None = None):
             yield "data: [DONE]\n\n"
             return
 
-        # Emit first SSE chunk immediately so clients never hit a "waiting for first stream chunk" timeout,
-        # and send periodic keepalives every 8s while Gemini processes slow Neon/media turns.
+        # Emit first SSE chunk immediately, stream live reasoning/process steps as Gemini works,
+        # and then pace the verified final text progressively chunk-by-chunk.
         yield chunk({"role": "assistant", "content": ""})
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue = asyncio.Queue()
+        sink = (loop, q, {"last_stage": "", "in_status": False, "had_thought": False})
+        tok = _REQ_STREAM_SINK.set(sink)
         task = asyncio.create_task(generate_resilient(eff_model, msgs, tools, allow_local=allow_local, allow_tools=allow_tools))
         last_ka = time.monotonic()
         try:
             while not task.done():
-                await asyncio.wait({task}, timeout=0.8)
+                try:
+                    kind_q, val_q = await asyncio.wait_for(q.get(), timeout=0.12)
+                    if kind_q == "reasoning" and val_q:
+                        last_ka = time.monotonic()
+                        yield chunk({"reasoning_content": val_q})
+                        while not q.empty():
+                            k2, v2 = q.get_nowait()
+                            if k2 == "reasoning" and v2:
+                                yield chunk({"reasoning_content": v2})
+                except asyncio.TimeoutError:
+                    pass
                 if req is not None and await req.is_disconnected() and not task.done():
                     task.cancel()
                     log("klien stream memutus koneksi (dibatalkan)")
@@ -4423,6 +4516,10 @@ async def _chat(body: dict, model: str, req: Request | None = None):
                     yield ": keepalive\n\n"
                     yield chunk({})
             text, calls = await task
+            while not q.empty():
+                k2, v2 = q.get_nowait()
+                if k2 == "reasoning" and v2:
+                    yield chunk({"reasoning_content": v2})
         except asyncio.CancelledError:
             if not task.done():
                 task.cancel()
@@ -4432,11 +4529,19 @@ async def _chat(body: dict, model: str, req: Request | None = None):
             yield "data: " + json.dumps({"error": {"message": f"gemini-web: {e}", "type": "upstream_error"}}, ensure_ascii=False) + "\n\n"
             yield "data: [DONE]\n\n"
             return
+        finally:
+            _REQ_STREAM_SINK.reset(tok)
 
         finish = "tool_calls" if calls else "stop"
         usage = {"prompt_tokens": 0, "completion_tokens": max(1, len(text) // 4), "total_tokens": max(1, len(text) // 4)}
-        for i in range(0, len(text), 400):
-            yield chunk({"content": text[i:i + 400]})
+        pieces = list(_iter_stream_pieces(text, target_len=24)) if text else []
+        step_delay = min(0.015, 1.35 / len(pieces)) if len(pieces) > 1 else 0.0
+        for pc in pieces:
+            if req is not None and await req.is_disconnected():
+                return
+            yield chunk({"content": pc})
+            if step_delay > 0.002:
+                await asyncio.sleep(step_delay)
         for idx, c in enumerate(calls):
             yield chunk({"tool_calls": [{"index": idx, **c}]})
         yield chunk({}, finish)

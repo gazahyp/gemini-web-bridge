@@ -667,6 +667,30 @@
     const thoughtsBefore = document.querySelectorAll("model-thoughts, .thoughts-container, [data-test-id='thoughts']").length;
     let lastThinkingSig = "";
     let lastThinkingAt = t0;
+    let sentThoughtText = "";
+    let lastThoughtEmit = 0;
+    const emitLiveThoughts = (force = false) => {
+      try {
+        const allTh = document.querySelectorAll("model-thoughts, .thoughts-container, [data-test-id='thoughts']");
+        const thEl = allTh.length > thoughtsBefore ? allTh[allTh.length - 1] : null;
+        if (!thEl) return "";
+        const raw = (thEl.innerText || "").replace(/^(?:Show|Hide|Tampilkan|Sembunyikan)\s+(?:thinking|proses berpikir|penalaran)\s*/i, "").trim();
+        if (!raw) return "";
+        if (raw.length > sentThoughtText.length && raw.startsWith(sentThoughtText)) {
+          const delta = raw.slice(sentThoughtText.length);
+          if (force || delta.length >= 18 || (delta.length > 0 && Date.now() - lastThoughtEmit > 400)) {
+            sentThoughtText = raw;
+            lastThoughtEmit = Date.now();
+            tr("__GWB_THOUGHT__:" + delta);
+          }
+        } else if (!sentThoughtText && raw.length > 0 && (force || raw.length >= 12 || Date.now() - lastThoughtEmit > 450)) {
+          sentThoughtText = raw;
+          lastThoughtEmit = Date.now();
+          tr("__GWB_THOUGHT__:" + raw);
+        }
+        return raw;
+      } catch (_) { return ""; }
+    };
     while (document.querySelectorAll(SEL.responses).length <= before) {
       const elapsed = Date.now() - t0;
       if (elapsed > 2500) {
@@ -678,9 +702,8 @@
       }
       if (streaming()) lastThinkingAt = Date.now();
       // Detect silent abort: only watch thoughts newly spawned for THIS turn (never prior-turn thoughts on continuation)
-      const allTh = document.querySelectorAll("model-thoughts, .thoughts-container, [data-test-id='thoughts']");
-      const thEl = allTh.length > thoughtsBefore ? allTh[allTh.length - 1] : null;
-      const thSig = thEl ? String((thEl.innerText || "").length) : "";
+      const thRaw = emitLiveThoughts(false);
+      const thSig = thRaw ? String(thRaw.length) : "";
       if (thSig && thSig !== lastThinkingSig) {
         lastThinkingSig = thSig;
         lastThinkingAt = Date.now();
@@ -702,6 +725,7 @@
     let emptySince = Date.now();
     while (true) {
       await sleep(220);
+      emitLiveThoughts(false);
       const lrNow = lastResponse();
       const cur = responseText(lrNow);
       const strm = streaming();
@@ -752,6 +776,7 @@
       if (Date.now() - t0 > 13 * 60 * 1000) return { ok: false, error: "timeout menunggu jawaban (13 menit)" };
     }
     await sleep(80);
+    emitLiveThoughts(true);
     const lr = lastResponse();
     const final = responseText(lr) || last;
     const media = await extractResponseMedia(lr, tr);
@@ -1215,11 +1240,32 @@
   }
   const _UPGRADE_CTA_RE = /\b(?:upgrade|tingkatkan|coba|try|get|dapatkan|subscribe|berlangganan|kelola|manage)\b/i;
   function _matchExplicitPlan(txt) {
-    const u = String(txt || "").toUpperCase();
-    if (!u) return "";
-    if (/\b(?:GOOGLE\s+)?AI\s+ULTRA\b|\bGEMINI\s+ULTRA\b|^\s*ULTRA\s*$/.test(u)) return "ultra";
-    if (/\b(?:GOOGLE\s+)?AI\s+PRO\b|\bGEMINI\s+ADVANCED\b|^\s*PRO\s*$/.test(u)) return "pro";
-    if (/\b(?:GOOGLE\s+)?AI\s+PLUS\b|\bGEMINI\s+PLUS\b|^\s*PLUS\s*$/.test(u)) return "plus";
+    const u = String(txt || "").replace(/\s+/g, " ").trim().toUpperCase();
+    if (!u || u.length > 48) return "";
+    if (/^(?:GOOGLE\s+)?(?:AI\s+|GEMINI\s+)?ULTRA$/.test(u) || /\bGOOGLE\s+AI\s+ULTRA\b|\bGEMINI\s+ULTRA\b/.test(u)) return "ultra";
+    if (/^(?:GOOGLE\s+)?(?:AI\s+|GEMINI\s+)?PRO$/.test(u) || /\bGOOGLE\s+AI\s+PRO\b|\bGEMINI\s+ADVANCED\b/.test(u)) return "pro";
+    if (/^(?:GOOGLE\s+)?(?:AI\s+|GEMINI\s+)?PLUS$/.test(u) || /\bGOOGLE\s+AI\s+PLUS\b|\bGEMINI\s+PLUS\b/.test(u)) return "plus";
+    return "";
+  }
+  function _extractBracedBlock(src, markerRe) {
+    const m = markerRe.exec(src || "");
+    if (!m) return "";
+    const start = src.indexOf("{", m.index + m[0].length - 1);
+    if (start < 0) return "";
+    let depth = 0, inStr = false, esc = false;
+    const limit = Math.min(src.length, start + 180000);
+    for (let i = start; i < limit; i++) {
+      const ch = src[i];
+      if (esc) { esc = false; continue; }
+      if (ch === "\\") { esc = true; continue; }
+      if (ch === '"') { inStr = !inStr; continue; }
+      if (inStr) continue;
+      if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (depth === 0) return src.slice(start, i + 1);
+      }
+    }
     return "";
   }
   function _wizTierText() {
@@ -1235,12 +1281,29 @@
   }
   function tierFromDom() {
     try {
-      // 1) Explicit active plan pill / attribution badge (excluding upgrade buttons/links)
-      const badgeSels = '[class*="attribution"], [class*="pill-ui-logo"], bard-logo, [data-test-id*="attribution"], [class*="plan-badge"], [class*="tier-badge"]';
+      // 1) Explicit active plan pill / attribution / sidebar footer tier badge (excluding upgrade buttons & chat titles)
+      const badgeSels = [
+        '[class*="attribution"]',
+        '[class*="pill-ui-logo"]',
+        'bard-logo',
+        '[data-test-id*="attribution"]',
+        '[class*="plan-badge"]',
+        '[class*="tier-badge"]',
+        '[class*="account-tier"]',
+        '[class*="subscription-label"]',
+      ].join(", ");
       for (const el of deepAll(document, badgeSels)) {
-        if (el.closest?.('a[href*="one.google.com"], [class*="upsell" i], [data-test-id*="upsell" i], [data-test-id*="upgrade" i]')) continue;
+        if (el.closest?.('.conversations-container, a[href*="one.google.com"], [class*="upsell" i], [data-test-id*="upsell" i], [data-test-id*="upgrade" i]')) continue;
         const txt = (el.innerText || el.textContent || "").trim();
-        if (!txt || txt.length > 60 || _UPGRADE_CTA_RE.test(txt)) continue;
+        if (!txt || txt.length > 48 || _UPGRADE_CTA_RE.test(txt)) continue;
+        const p = _matchExplicitPlan(txt);
+        if (p) return p;
+      }
+      // Also inspect compact standalone tier labels in header / sidenav footer (never conversation links)
+      for (const el of deepAll(document, 'header span, header div, bard-sidenav span, bard-sidenav div')) {
+        if (el.children?.length || el.closest?.('.conversations-container, a[href*="/app/"], a[href*="one.google.com"], [class*="upsell" i]')) continue;
+        const txt = (el.innerText || el.textContent || "").trim();
+        if (!txt || txt.length > 24 || _UPGRADE_CTA_RE.test(txt)) continue;
         const p = _matchExplicitPlan(txt);
         if (p) return p;
       }
@@ -1251,29 +1314,28 @@
         if (/"?(?:Google\s+)?AI\s+Plus"?|Gemini\s+Plus|AI_PLUS|PLUS_PLAN/i.test(wiz) && !/upsell.*plus/i.test(wiz)) return "plus";
         if (/"?(?:Google\s+)?AI\s+Pro"?|Gemini\s+Advanced/i.test(wiz) && !/upsell.*pro/i.test(wiz)) return "pro";
       }
-      // 3) Inspect upgrade CTAs & upsell mode IDs to infer current rank below the offered upgrade
-      let offersPlus = !!deepAll(document, '[data-mode-id*="upsell_MODE_CATEGORY_PLUS"]').length;
-      let offersPro = !!deepAll(document, '[data-mode-id*="upsell_MODE_CATEGORY_PRO"], [data-mode-id*="upsell_MODE_CATEGORY_THINKING"], [data-mode-id*="upsell_MODE_CATEGORY_ADVANCED"]').length;
-      let offersUltra = !!deepAll(document, '[data-mode-id="upsell_MODE_CATEGORY_ULTRA"]').length;
-      for (const el of deepAll(document, 'a[href*="one.google.com"], [data-test-id*="upsell"], [data-test-id*="upgrade"], [class*="upsell" i], header button, header a, bard-sidenav button, bard-sidenav a')) {
-        const txt = `${el.innerText || ""} ${el.getAttribute?.("aria-label") || ""}`.trim();
-        if (!txt || txt.length > 140) continue;
-        if (!_UPGRADE_CTA_RE.test(txt) && !/one\.google\.com/i.test(el.getAttribute?.("href") || "")) continue;
-        if (/\b(?:AI\s+)?Plus\b/i.test(txt)) offersPlus = true;
-        if (/\b(?:AI\s+)?Pro\b|\bAdvanced\b/i.test(txt)) offersPro = true;
-        if (/\b(?:AI\s+)?Ultra\b/i.test(txt)) offersUltra = true;
+      // 3) Inspect dedicated upsell buttons & mode switcher items only (NEVER scan sidebar chat links)
+      const hasPlusModeUpsell = !!deepAll(document, '[data-mode-id*="upsell_MODE_CATEGORY_PLUS"]').length;
+      const hasProModeUpsell = !!deepAll(document, '[data-mode-id*="upsell_MODE_CATEGORY_PRO"], [data-mode-id*="upsell_MODE_CATEGORY_THINKING"], [data-mode-id*="upsell_MODE_CATEGORY_ADVANCED"]').length;
+      const hasUltraModeUpsell = !!deepAll(document, '[data-mode-id="upsell_MODE_CATEGORY_ULTRA"]').length;
+      if (hasUltraModeUpsell && !hasProModeUpsell && !hasPlusModeUpsell) return "pro";
+      let ctaText = "";
+      for (const el of deepAll(document, 'upsell-button, [data-test-id*="upsell"], [data-test-id*="upgrade"], [class*="upsell-button" i], [class*="upgrade-button" i]')) {
+        if (el.closest?.('bard-sidenav [role="listitem"], .conversations-container')) continue;
+        ctaText += " " + (el.innerText || el.getAttribute?.("aria-label") || "");
       }
-      if (offersPlus) return "free";
-      if (offersPro) return "plus";
-      if (offersUltra) return "pro";
+      if (/\b(?:Google\s+)?AI\s+Plus\b|\bGemini\s+Plus\b/i.test(ctaText)) return "free";
+      if (!hasPlusModeUpsell && /\b(?:Google\s+)?AI\s+Ultra\b/i.test(ctaText) && !/\b(?:Google\s+)?AI\s+Pro\b/i.test(ctaText)) return "pro";
+      if (!hasPlusModeUpsell && /\b(?:Google\s+)?AI\s+Pro\b|\bGoogle\s+One\s+AI\s+Premium\b/i.test(ctaText)) return "plus";
+      if (hasPlusModeUpsell || hasProModeUpsell || deepAll(document, '[data-mode-id*="upsell_"]').length) return "free";
       return tierFromHtml(document.documentElement?.innerHTML || "");
     } catch (_) {}
     return "";
   }
   function tierFromHtml(html) {
     if (!html) return "";
-    // Prefer attribution / pill snippets & WIZ_global_data block over static marketing JS templates
-    const attrM = html.match(/class="[^"]*(?:attribution|pill-ui-logo|plan-badge|tier-badge)[^"]*"[^>]*>([\s\S]{1,160}?)<\//gi) || [];
+    // Only trust explicit SSR plan badges; never infer tier from shared WIZ_global_data bundle config
+    const attrM = html.match(/class="[^"]*(?:attribution|pill-ui-logo|plan-badge|tier-badge|account-tier)[^"]*"[^>]*>([\s\S]{1,160}?)<\//gi) || [];
     for (const seg of attrM) {
       const clean = seg.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
       if (clean && !_UPGRADE_CTA_RE.test(clean)) {
@@ -1281,24 +1343,6 @@
         if (p) return p;
       }
     }
-    const wizM = html.match(/window\.WIZ_global_data\s*=\s*(\{[\s\S]*?\});\s*<\/script>/i);
-    const scope = wizM ? wizM[1] : "";
-    const check = scope || html;
-    if (/upsell_MODE_CATEGORY_PLUS/i.test(check) || /(?:upgrade|tingkatkan|coba|try|get|dapatkan)[^"'<]{0,40}(?:Google\s+)?(?:AI\s+)?Plus\b/i.test(html)) {
-      return "free";
-    }
-    const hasUltraUpsell = /upsell_MODE_CATEGORY_ULTRA/i.test(check);
-    const hasProUpsell = /upsell_MODE_CATEGORY_(PRO|THINKING|ADVANCED)/i.test(check);
-    const mentionsPlus = /"(?:Google\s+)?AI\s+Plus"|Gemini\s+Plus|Google\s+One\s+AI\s+Plus|\bAI_PLUS\b/i.test(html);
-    if (mentionsPlus && (hasProUpsell || /(?:upgrade|tingkatkan|coba|dapatkan)[^"'<]{0,40}(?:Google\s+)?(?:AI\s+)?Pro\b/i.test(html))) {
-      return "plus";
-    }
-    if (mentionsPlus && !hasUltraUpsell && !/upsell_MODE_CATEGORY_PLUS/i.test(html)) return "plus";
-    if (hasProUpsell) return "free";
-    if (hasUltraUpsell) return "pro";
-    if (/"AI Ultra"|"Google AI Ultra"|Gemini Ultra/i.test(check)) return "ultra";
-    if (/"AI Pro"|"Google AI Pro"|Gemini Advanced/i.test(check)) return "pro";
-    if (mentionsPlus) return "plus";
     return "";
   }
   function normalizePhotoUrl(raw) {
@@ -1367,7 +1411,7 @@
       const found = emailFromHtml(html);
       if (!found || (n > 0 && landedIdx !== n) || seen.has(found.email)) break; // no more accounts
       seen.add(found.email);
-      out.push({ index: n, email: found.email, key: found.key, tier: tierFromHtml(html), tier_source: "html", photo: photoFromHtml(html) });
+      out.push({ index: n, email: found.email, key: found.key, tier: tierFromHtml(html), tier_source: tierFromHtml(html) ? "html" : "", photo: photoFromHtml(html) });
     }
     return out.sort((a, b) => a.index - b.index);
   }
@@ -1397,7 +1441,10 @@
   window.__gwbWvHandle = (msg) => {
     const id = msg?.id || "";
     const tr = (step) => {
-      try { window.pywebview?.api?.gwb_trace?.(id, `tab: ${step} (hidden=${document.hidden})`); } catch (_) {}
+      try {
+        const msgStr = String(step || "").startsWith("__GWB_") ? String(step) : `tab: ${step} (hidden=${document.hidden})`;
+        window.pywebview?.api?.gwb_trace?.(id, msgStr);
+      } catch (_) {}
     };
     const send = (res) => {
       try { window.pywebview?.api?.gwb_finish?.(id, JSON.stringify(res)); } catch (_) {}
@@ -1495,7 +1542,7 @@
     "[GWB_PC_BRIDGE — DESKTOP CLIENT RUNTIME]",
     "Context: You are running inside the user's Windows desktop client (`Gemini Web Bridge`). Emitting a ```tool_call``` JSON block asks the desktop client to execute the tool on this PC and return `[TOOL RESULT ...]`.",
     "Available tools: gwb_read_device(), gwb_bridge_status(), gwb_list_dir(path*), gwb_read_file(path*), gwb_write_file(path*,content*), gwb_edit_file(path*,old_text*,new_text*), gwb_manage_file(action*,path*,dest), gwb_search_files(pattern*,root), gwb_run_cmd(command*,shell), gwb_python(code*), gwb_processes(action*,filter), gwb_services(action*,name), gwb_env_packages(action*,name,pkg_id), gwb_hardware_power(action*,level), gwb_registry_startup(action*,path,name), gwb_input_control(action*,x,y,keys,text), gwb_git_repo(action*,repo_path), gwb_archive_download(action*,source,url), gwb_privileges(action*,command), gwb_network_info(action*,target), gwb_screenshot(), gwb_clipboard(action*,text), gwb_open(target*), gwb_app_launch(app*), gwb_window_control(action*,title), gwb_volume(action*), gwb_weather(location*), gwb_ocr(image_path*), gwb_qrcode(data*), gwb_media_tools(action*,path*), gwb_voice_note(text*), gwb_notify(title*,message*), gwb_web_search(query*), gwb_web_fetch(url*), gwb_memory(action*,entry), gwb_todo(action*,text), gwb_obsidian_search/read/write, gwb_mcp_list/call, gwb_ask_hermes(question*).",
-    'How to handle: Reply warmly and concisely to pure greetings/casual chat (e.g. "halo") WITHOUT mentioning internal bridge protocols or tools. For any request or follow-up needing PC data, files, projects, apps, or commands (including short follow-ups like "kamu aja" or "cek itu"), immediately emit ```tool_call\n{"name":"TOOL_NAME","arguments":{...}}\n``` without asking permission; if `[HASIL TOOL BRIDGE]` is already attached above, answer concisely using that live host output.]',
+    'How to handle: Reply warmly and concisely to pure greetings/casual chat (e.g. "halo") WITHOUT mentioning internal bridge protocols or tools. For any request or follow-up needing PC data, files, projects, apps, tests, releases, or commands (including short follow-ups like "kamu aja", "lanjut", or "cek itu"), immediately emit ```tool_call\n{"name":"TOOL_NAME","arguments":{...}}\n``` and keep executing autonomously until complete — NEVER pause to ask "lanjut", "gas", or permission! If `[HASIL TOOL BRIDGE]` is already attached above, answer concisely using that live host output.]',
   ].join("\n");
 
   const INTERACTIVE_REFUSAL_RE = /(?:(?:tetap|masih|memang|sebenarnya|saat ini)\s+(?:tidak|nggak|ndak|gak|tak)\s+(?:terhubung|terkoneksi|terintegrasi|tersambung|bisa|dapat)|(?:tidak|nggak|ndak|gak|tak|belum|tiada)\s+(?:terhubung|terkoneksi|terintegrasi|tersambung|menghubungkan)(?:\s+\w+){0,4}|(?:tidak|nggak|ndak|gak|tak|belum|tanpa)\s+(?:bisa|dapat|mampu|memiliki|punya|diberi|mendapat)\s+(?:\w+\s+){0,6}(?:terhubung|terkoneksi|tersambung|menghubungkan|akses|mengakses|melihat|mengecek|memeriksa|membaca|menulis|menjalankan|mengontrol|mengendalikan|melakukan|membuka|memindai)[\s\S]{0,100}(?:alat|jembatan(?:\s+lokal|\s+pc)?|laptop\w*|leptop\w*|komputer\w*|pc\w*|perangkat\w*|device\w*|spek\w*|spesifikasi|lokal|file|folder|perintah|tool_call|tool\b|sistem|gwb_|lingkungan|hardware|baterai|ram|cpu|gpu|disk|ssd|obsidian|vault)|(?:saya|aku)\s+(?:adalah|hanya|cuma|hanyalah)\s+(?:sebuah\s+)?(?:model bahasa|asisten ai)|jembatan (?:tool|lokal|pc)|runner perintah|GWB_PC_BRIDGE|CLIENT TOOLS PROTOCOL|CLIENT TOOL DISPATCH PROTOCOL|tidak tersedia di lingkungan ini|tidak dapat dilakukan dari (?:sini|chat|browser|web)|tidak menghubungkan saya|tidak secara langsung|di luar (?:kemampuan|kapasitas)|tidak (?:dirancang|diprogram) untuk|(?:hanya|cuma) (?:bisa|dapat) (?:memberikan|menyusun|menuliskan|menyarankan) (?:panduan|langkah|perintah|skrip|kode)|silakan (?:jalankan|lakukan|salin|ketik|buka|cek|periksa)(?:[\s\w]{0,40})\bsendiri\b|(?:bisa|dapat) (?:mengecek|melihat|memeriksa|menjalankan|membuka)(?:nya)?\s+[\w\s]{0,30}\bsendiri\b|(?:as (?:an? )?(?:ai )?language model|i'?m (?:just |only )?(?:a )?language model|beyond my capabilities|not (?:designed|programmed) (?:for|to))|(?:can't|cannot|unable to|don't have|do not have) (?:the ability to |direct |local )?(?:access|run|execute|connect|read|check|inspect|open|control).{0,70}(?:pc|computer|laptop|device|specs?|specifications|local|files?|folders?|commands?|tools?|system|hardware|battery))/i;

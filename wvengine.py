@@ -221,9 +221,11 @@ class _WorkerApi:
 
     def gwb_trace(self, job_id: str, step: str) -> bool:
         if job_id:
-            self._eng.log(f"  trace {str(job_id)[:6]} [wv2] {step}")
+            s = str(step or "")
+            if not s.startswith("__GWB_THOUGHT__:"):
+                self._eng.log(f"  trace {str(job_id)[:6]} [wv2] {s}")
             try:
-                self._eng.server.progress_from_trace(str(job_id), str(step))
+                self._eng.server.progress_from_trace(str(job_id), s)
             except Exception:
                 pass
         return True
@@ -383,8 +385,8 @@ class WebViewEngine:
             glist = data.get("google_accounts") or []
             accts = data.get("accounts") or {}
             if isinstance(glist, list) and glist:
-                if tier_ver < 2:
-                    glist = [{**g, "tier": ""} if isinstance(g, dict) else g for g in glist]
+                if tier_ver < 4:
+                    glist = [{**g, "tier": "", "tier_source": ""} if isinstance(g, dict) else g for g in glist]
                 self.server.S.google_accounts = glist
                 self.needs_login = False
             if isinstance(accts, dict):
@@ -392,13 +394,16 @@ class WebViewEngine:
                     try:
                         idx = int(k)
                         if isinstance(v, dict):
-                            self.server.S.accounts[idx] = {**v, "last_seen": time.time()}
+                            item = {**v, "last_seen": time.time()}
+                            if tier_ver < 4:
+                                item["tier"] = ""
+                            self.server.S.accounts[idx] = item
                             if isinstance(v.get("quota"), dict):
                                 self._quota_cache[idx] = (ts or time.time(), v["quota"])
                     except Exception:
                         pass
             self._cache_loaded_at = ts
-            if self.server.S.google_accounts and tier_ver >= 2:
+            if self.server.S.google_accounts and tier_ver >= 4:
                 self._last_reg_ok = ts
         except Exception:
             pass
@@ -407,7 +412,7 @@ class WebViewEngine:
         try:
             payload = {
                 "saved_at": time.time(),
-                "tier_ver": 2,
+                "tier_ver": 4,
                 "google_accounts": self.server.S.google_accounts,
                 "accounts": {str(k): v for k, v in self.server.S.accounts.items()},
             }
@@ -567,6 +572,15 @@ class WebViewEngine:
                             self.needs_login = False
                             self.needs_captcha = False
                             self._sorry_until = 0.0
+                            dom_tier = str(info.get("tier") or "").lower().strip()
+                            if dom_tier in ("ultra", "pro", "plus", "free"):
+                                a_rec = self.server.S.accounts.get(acct)
+                                if isinstance(a_rec, dict):
+                                    a_rec["tier"] = dom_tier
+                                for g_rec in self.server.S.google_accounts or []:
+                                    if isinstance(g_rec, dict) and int(g_rec.get("index", -1)) == int(acct):
+                                        g_rec["tier"] = dom_tier
+                                        g_rec["tier_source"] = "dom"
                             return info
                 except RuntimeError:
                     raise
@@ -1240,17 +1254,29 @@ class WebViewEngine:
                     self.server.S._last_gacc = desc
                     self.log("akun Google di WebView2:", desc)
                 prev_photos = {int(x.get("index", -1)): str(x.get("photo") or "") for x in (self.server.S.google_accounts or []) if isinstance(x, dict)}
-                self.server.S.google_accounts = [
-                    {
-                        "index": int(g.get("index", 0)),
+                prev_tiers = {int(x.get("index", -1)): (str(x.get("tier") or ""), str(x.get("tier_source") or "")) for x in (self.server.S.google_accounts or []) if isinstance(x, dict)}
+                live_ping_acct = int(ping.get("account", -1)) if isinstance(ping, dict) and ping.get("email") else -1
+                live_ping_tier = str(ping.get("tier") or "").lower().strip() if live_ping_acct >= 0 else ""
+                new_glist = []
+                for g in raw_list:
+                    if not isinstance(g, dict):
+                        continue
+                    idx = int(g.get("index", 0))
+                    gt = str(g.get("tier") or "")
+                    gsrc = str(g.get("tier_source") or "html")
+                    if idx == live_ping_acct and live_ping_tier in ("ultra", "pro", "plus", "free"):
+                        gt, gsrc = live_ping_tier, "dom"
+                    elif gsrc != "dom" and prev_tiers.get(idx, ("", ""))[1] == "dom" and prev_tiers[idx][0]:
+                        gt, gsrc = prev_tiers[idx]
+                    new_glist.append({
+                        "index": idx,
                         "email": str(g.get("email", "")),
                         "name": str(g.get("name") or ""),
-                        "photo": str(g.get("photo") or prev_photos.get(int(g.get("index", 0)), "")),
-                        "tier": str(g.get("tier") or ""),
-                        "tier_source": str(g.get("tier_source") or "html"),
-                    }
-                    for g in raw_list if isinstance(g, dict)
-                ]
+                        "photo": str(g.get("photo") or prev_photos.get(idx, "")),
+                        "tier": gt,
+                        "tier_source": gsrc,
+                    })
+                self.server.S.google_accounts = new_glist
                 self._photo_backfilled = True
                 for g in self.server.S.google_accounts:
                     a = self.server.S.accounts.get(g["index"])
@@ -1263,6 +1289,29 @@ class WebViewEngine:
                             "last_seen": time.time(),
                             "quota": (self._quota_cache.get(g["index"]) or (0, None))[1],
                         }
+                # Resolve real rendered Angular DOM tiers for any slot missing live 'dom' detection
+                if fresh or any(g.get("email") and g.get("tier_source") != "dom" for g in self.server.S.google_accounts):
+                    for g in self.server.S.google_accounts:
+                        idx = int(g.get("index", 0))
+                        if not g.get("email") or g.get("tier_source") == "dom" or idx in self.busy_accts:
+                            continue
+                        try:
+                            with self._lock_for(idx):
+                                wi = self._ensure_worker(idx, show=not self.server.S.settings.get("hidden_browser", True))
+                                pinfo = self._wait_ready_tab(wi, idx, timeout=14.0)
+                            dtier = str((pinfo or {}).get("tier") or "").lower().strip()
+                            if dtier in ("ultra", "pro", "plus", "free"):
+                                g["tier"] = dtier
+                                g["tier_source"] = "dom"
+                                if idx in self.server.S.accounts:
+                                    self.server.S.accounts[idx]["tier"] = dtier
+                            if self.server.S.settings.get("low_ram", True) and len(self.workers) > 1 and idx != primary and idx not in self.busy_accts:
+                                wk_rm = self.workers.pop(idx, None)
+                                self.worker_loaded.pop(idx, None)
+                                if wk_rm is not None:
+                                    self._destroy_win(wk_rm)
+                        except Exception:
+                            pass
                 self._refresh_slot_quotas(w, slots, fresh=fresh)
                 self._save_accounts_cache()
                 try:

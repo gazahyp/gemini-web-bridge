@@ -47,8 +47,12 @@ $LogFile  = Join-Path $AppDir 'setup.log'
 $Port     = if ($env:GEMINI_BRIDGE_PORT) { [int]$env:GEMINI_BRIDGE_PORT } else { 38480 }
 $Base     = "http://127.0.0.1:$Port"
 $Startup  = [Environment]::GetFolderPath('Startup')
+if (-not $Startup -and $env:APPDATA) { $Startup = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup' }
 $Programs = [Environment]::GetFolderPath('Programs')
+if (-not $Programs -and $env:APPDATA) { $Programs = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs' }
 $Desktop  = [Environment]::GetFolderPath('Desktop')
+if (-not $Desktop -and $env:USERPROFILE) { $Desktop = Join-Path $env:USERPROFILE 'Desktop' }
+foreach ($sf in @($Startup, $Programs, $Desktop)) { if ($sf) { try { New-Item -ItemType Directory -Path $sf -Force | Out-Null } catch {} } }
 $Csc      = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $WV2Guid  = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
 $FwRule   = 'Gemini Web Bridge (LAN)'
