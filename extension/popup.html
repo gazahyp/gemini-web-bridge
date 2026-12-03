@@ -166,7 +166,6 @@
       <textarea id="hermesQ" rows="2" placeholder="Tanya Gemini (bisa ke Hermes)…"></textarea>
       <input type="file" id="hermesFileInput" multiple accept="image/*,video/*,audio/*,.pdf,.txt,.md,.csv,.tsv,.doc,.docx,.xls,.xlsx,.pptx,.json,.yaml,.yml,.xml,.html,.py,.js,.ts,.zip" hidden />
       <input type="file" id="hermesFolderInput" webkitdirectory directory multiple hidden />
-      <button type="button" class="mini-btn ask-folder" id="hermesFolderBtn" hidden data-tip="Pilih folder (dikemas otomatis jadi .zip)"></button>
       <button type="button" class="mini-btn ask-mic" id="hermesMic" data-tip="Rekam voice note suara"></button>
       <button class="mini-btn primary ask-send" id="hermesSend" data-tip="Kirim (Ctrl+Enter)"></button>
     </div>
@@ -356,6 +355,7 @@
     <button id="resetSessions"></button>
   </footer>
   <div class="conn-menu" id="connMenu" role="menu" hidden></div>
+  <div class="conn-menu attach-pick-menu" id="attachPickMenu" role="menu" hidden></div>
   <div class="toast" id="toast"></div>
   <script src="icons.js"></script>
   <script src="popup.js"></script>

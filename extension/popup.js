@@ -1359,8 +1359,6 @@ function paintStatic() {
   if (swMic) swMic.innerHTML = icon("mic") + "Mic";
   const swFile = $('#askInputSwitch button[data-imode="file"]');
   if (swFile) swFile.innerHTML = icon("paperclip") + "File";
-  const hf = $("#hermesFolderBtn");
-  if (hf) hf.innerHTML = icon("folder");
   syncAskInputMode(false);
   const hc = $("#hermesCopy");
   if (hc) hc.innerHTML = icon("copy");
@@ -1439,9 +1437,10 @@ function initSelects() {
 
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") {
-    const hadOverlay = document.querySelector(".csel.open") || menuSlot !== null || connMenuOpen;
+    const hadOverlay = document.querySelector(".csel.open") || menuSlot !== null || connMenuOpen || attachMenuOpen;
     closeSelects();
     closeConnMenu();
+    closeAttachMenu();
     if (menuSlot !== null) closeMenu();
     if (!hadOverlay && !IS_EXT && window.pywebview?.api?.hide) closeWithAnim(true);
   }
@@ -1555,6 +1554,7 @@ _syncScroll();
 document.addEventListener("click", async (ev) => {
   if (!ev.target.closest(".csel")) closeSelects();
   if (connMenuOpen && !ev.target.closest("#connMenu") && !ev.target.closest("#conn")) closeConnMenu();
+  if (attachMenuOpen && !ev.target.closest("#attachPickMenu") && !ev.target.closest("#hermesMic") && !ev.target.closest("#hermesAttachMore")) closeAttachMenu();
   const b = ev.target.closest("button");
   if (menuSlot !== null && !ev.target.closest(".acct-menu") && b?.dataset.act !== "menu") { closeMenu(); if (!b) return; }
   if (!b) return;
@@ -1862,8 +1862,14 @@ document.addEventListener("click", async (ev) => {
     setAskInputMode(b.dataset.imode, true);
     return;
   }
-  if (b.id === "hermesAttachMore") { $("#hermesFileInput")?.click(); return; }
-  if (b.id === "hermesAttachFolder" || b.id === "hermesFolderBtn") { $("#hermesFolderInput")?.click(); return; }
+  if (b.dataset.pickAttach) {
+    const kind = b.dataset.pickAttach;
+    closeAttachMenu();
+    if (kind === "folder") $("#hermesFolderInput")?.click();
+    else $("#hermesFileInput")?.click();
+    return;
+  }
+  if (b.id === "hermesAttachMore") { toggleAttachMenu(b); return; }
   if (b.dataset.rmAtt) {
     pendingAttachments = pendingAttachments.filter((a) => a.id !== b.dataset.rmAtt);
     renderPendingAttachments();
@@ -1872,7 +1878,7 @@ document.addEventListener("click", async (ev) => {
   }
   if (b.id === "hermesMic") {
     if (recState) return toggleVoiceRecord();
-    if (askInputMode === "file") { $("#hermesFileInput")?.click(); return; }
+    if (askInputMode === "file") { toggleAttachMenu(b); return; }
     return toggleVoiceRecord();
   }
   if (b.id === "hermesRecSend") return toggleVoiceRecord();
@@ -3009,23 +3015,61 @@ async function maybeResumeAskSession(s) {
   }
 }
 
+let attachMenuOpen = false;
+let attachMenuAnchor = null;
+
+function closeAttachMenu() {
+  if (!attachMenuOpen) return;
+  attachMenuOpen = false;
+  attachMenuAnchor = null;
+  const m = $("#attachPickMenu");
+  if (!m) return;
+  m.classList.remove("open");
+  setTimeout(() => { if (!attachMenuOpen) m.hidden = true; }, 170);
+}
+
+function toggleAttachMenu(anchor) {
+  const m = $("#attachPickMenu");
+  if (!m || !anchor) return;
+  if (attachMenuOpen && attachMenuAnchor === anchor) { closeAttachMenu(); return; }
+  closeSelects();
+  closeConnMenu();
+  if (menuSlot !== null) closeMenu();
+  attachMenuOpen = true;
+  attachMenuAnchor = anchor;
+  m.innerHTML = `
+    <button type="button" class="conn-opt" data-pick-attach="file" role="menuitem">
+      <span class="conn-ic">${icon("file")}</span>
+      <span class="conn-txt"><b>Pilih File / Gambar</b><small>Foto, video, audio, PDF, kode…</small></span>
+    </button>
+    <button type="button" class="conn-opt" data-pick-attach="folder" role="menuitem">
+      <span class="conn-ic">${icon("folder")}</span>
+      <span class="conn-txt"><b>Pilih Folder</b><small>Dikemas otomatis jadi .zip</small></span>
+    </button>`;
+  m.hidden = false;
+  m.style.right = "auto";
+  m.style.left = "0px";
+  m.style.top = "0px";
+  const r = anchor.getBoundingClientRect();
+  const mw = m.offsetWidth || 204;
+  const mh = m.offsetHeight || 104;
+  const left = Math.max(8, Math.min(window.innerWidth - mw - 8, Math.round(r.right - mw)));
+  const openUp = r.bottom + mh + 10 > window.innerHeight && r.top - mh - 8 > 8;
+  m.style.transformOrigin = openUp ? "bottom right" : "top right";
+  m.style.left = `${left}px`;
+  m.style.top = `${Math.round(openUp ? (r.top - mh - 6) : (r.bottom + 6))}px`;
+  requestAnimationFrame(() => m.classList.add("open"));
+}
+
 function syncAskInputMode(animate = false) {
   const sw = $("#askInputSwitch");
   const hm = $("#hermesMic");
-  const hf = $("#hermesFolderBtn");
   const qEl = $("#hermesQ");
   const isFile = askInputMode === "file";
+  if (!isFile) closeAttachMenu();
   if (sw) {
     sw.classList.toggle("is-file", isFile);
     sw.querySelectorAll("button[data-imode]").forEach((btn) => btn.classList.toggle("on", btn.dataset.imode === askInputMode));
-  }
-  if (hf) {
-    hf.hidden = !isFile || !!recState;
-    if (animate && isFile) {
-      hf.classList.remove("mode-pop");
-      void hf.offsetWidth;
-      hf.classList.add("mode-pop");
-    }
   }
   if (hm && !recState) {
     hm.classList.toggle("is-file-mode", isFile);
@@ -3033,7 +3077,7 @@ function syncAskInputMode(animate = false) {
     const badge = n > 0 ? `<span class="ask-mic-badge">${n}</span>` : "";
     hm.innerHTML = icon(isFile ? "paperclip" : "mic") + badge;
     hm.dataset.tip = isFile
-      ? "Tambah gambar, video, audio, atau file (klik kanan = ganti ke Mic)"
+      ? "Tambah file atau folder (klik kanan = ganti ke Mic)"
       : "Rekam voice note suara (klik kanan = ganti ke File & Folder)";
     if (animate) {
       hm.classList.remove("mode-pop");
@@ -3082,8 +3126,7 @@ function renderPendingAttachments() {
     return `<div class="attach-chip${att.isFolder ? " is-folder" : ""}">${thumb}<div class="attach-meta"><span class="attach-name">${esc(att.name)}</span><span class="attach-sz">${esc(sub)}</span></div><button type="button" class="attach-x" data-rm-att="${esc(att.id)}" aria-label="Hapus lampiran">${icon("x")}</button></div>`;
   }).join("");
   const addMore = pendingAttachments.length < 6
-    ? `<button type="button" class="attach-add-btn" id="hermesAttachMore">${icon("plus")}File</button>`
-      + `<button type="button" class="attach-add-btn" id="hermesAttachFolder">${icon("folder")}Folder</button>`
+    ? `<button type="button" class="attach-add-btn" id="hermesAttachMore">${icon("plus")}Tambah</button>`
     : "";
   bar.innerHTML = chips + addMore;
 }
