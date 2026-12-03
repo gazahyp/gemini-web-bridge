@@ -105,19 +105,18 @@ footer { display: flex; gap: 6px; }
 .offline-box code { color: var(--fg); font-size: 11px; }
 
 /* scrollbar senada tema gelap */
-html { overflow-y: scroll; overflow-x: hidden; }
-::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-button { display: none; height: 0; width: 0; }
+html { scrollbar-color: #3a3f52 var(--bg); scrollbar-width: thin; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: var(--bg); }
-::-webkit-scrollbar-thumb { background: linear-gradient(180deg, rgba(66,133,244,.55), rgba(155,114,203,.55)); border-radius: 99px; border: 1.5px solid var(--bg); }
+::-webkit-scrollbar-thumb { background: linear-gradient(180deg, rgba(66,133,244,.55), rgba(155,114,203,.55)); border-radius: 99px; border: 2px solid var(--bg); }
 ::-webkit-scrollbar-thumb:hover { background: var(--grad); }
 ::-webkit-scrollbar-corner { background: var(--bg); }
 #log::-webkit-scrollbar-track { background: var(--card); }
 #log::-webkit-scrollbar-thumb { border-color: var(--card); }
 
 /* tombol switch akun di samping nama */
-.name-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.name-row .email { flex: 0 1 auto; min-width: 0; max-width: 172px; overflow: visible; }
+.name-row { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.name-row .email { max-width: 156px; overflow: visible; }
 .swap {
   flex: none; width: 24px; height: 24px; border-radius: 7px; border: 1px solid var(--line);
   background: var(--card2); color: var(--muted); font-size: 13px; line-height: 1; cursor: pointer;
@@ -430,7 +429,7 @@ body.acct-reordering .acct-lock-ring { opacity: 0 !important; transition: opacit
 .spin { animation: spin 2.6s linear infinite; transform-origin: center; will-change: transform; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .acct-main { min-width: 0; }
-.meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; margin-top: 3px; }
+.meta { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
 .meta .badge { margin-left: 0; }
 
 /* ---- ring kuota kecil dengan angka di tengah */
@@ -456,23 +455,21 @@ body {
     var(--bg);
   background-repeat: no-repeat;
   background-attachment: fixed;
-  padding: 12px 10px 16px 14px;
+  padding: 14px 14px 16px;
 }
 header {
-  position: sticky; top: 6px; z-index: 90;
+  position: sticky; top: 8px; z-index: 90;
   gap: 8px; margin: 0 0 10px; padding: 8px 10px;
-  border-radius: 18px;
+  border-radius: 20px;
   background: transparent;
-  border: 1px solid transparent;
   box-shadow: none;
-  transition: opacity .28s ease, background .28s ease, border-color .28s ease, box-shadow .28s ease, backdrop-filter .28s ease;
+  transition: opacity .28s ease, background .28s ease, box-shadow .28s ease, backdrop-filter .28s ease;
 }
 header.stuck {
-  opacity: 1;
-  background: rgba(15, 17, 23, .94);
-  border-color: rgba(255, 255, 255, .07);
+  opacity: .92;
+  background: rgba(16, 19, 28, .72);
   backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, .55), inset 0 1px 0 rgba(255, 255, 255, .07);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .48), inset 0 1px 0 rgba(255, 255, 255, .08);
 }
 header.stuck:hover { opacity: 1; }
 .card.menu-open { z-index: 110; }
