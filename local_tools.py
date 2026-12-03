@@ -1132,6 +1132,447 @@ def _run_voice_note(text: str, voice: str = "", rate: str = "+0%", filename: str
     return {"ok": False, "error": edge_err or "Gagal membuat audio voice note"}
 
 
+def _run_window_control(action: str = "list", title: str = "", pid: int = 0) -> dict[str, Any]:
+    """List, focus, minimize, maximize, restore, or close visible Windows application windows."""
+    import ctypes
+    from ctypes import wintypes
+
+    if os.name != "nt":
+        return {"ok": False, "error": "Hanya didukung di Windows"}
+    act = (action or "list").strip().lower()
+    if act not in ("list", "focus", "minimize", "maximize", "restore", "close"):
+        return {"ok": False, "error": "action tidak valid"}
+    u32 = ctypes.windll.user32
+    wins: list[dict[str, Any]] = []
+    EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def _cb(hwnd, _lp):
+        try:
+            if not u32.IsWindowVisible(hwnd):
+                return True
+            ln = u32.GetWindowTextLengthW(hwnd)
+            if ln <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(ln + 1)
+            u32.GetWindowTextW(hwnd, buf, ln + 1)
+            txt = (buf.value or "").strip()
+            if not txt:
+                return True
+            p = wintypes.DWORD(0)
+            u32.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
+            wins.append({"hwnd": int(hwnd), "pid": int(p.value), "title": txt[:140]})
+        except Exception:
+            pass
+        return True
+
+    u32.EnumWindows(EnumProc(_cb), 0)
+    q = (title or "").strip().lower()
+    matched = [
+        w for w in wins
+        if (not q or q in w["title"].lower()) and (not pid or w["pid"] == pid)
+    ]
+    if act == "list":
+        return {"ok": True, "count": len(matched), "windows": matched[:35]}
+    if not matched:
+        return {"ok": False, "error": "jendela tidak ditemukan"}
+    tgt = matched[0]
+    hwnd = tgt["hwnd"]
+    if act == "minimize":
+        u32.ShowWindow(hwnd, 6)
+    elif act == "maximize":
+        u32.ShowWindow(hwnd, 3)
+    elif act == "restore":
+        u32.ShowWindow(hwnd, 9)
+    elif act == "focus":
+        u32.ShowWindow(hwnd, 9)
+        u32.SetForegroundWindow(hwnd)
+    elif act == "close":
+        u32.PostMessageW(hwnd, 0x0010, 0, 0)
+    return {"ok": True, "action": act, "window": tgt}
+
+
+def _run_volume(action: str = "mute", steps: int = 5) -> dict[str, Any]:
+    """Adjust Windows master audio volume or send media playback keys (play/pause/next/prev)."""
+    import ctypes
+
+    if os.name != "nt":
+        return {"ok": False, "error": "Hanya didukung di Windows"}
+    vk_map = {
+        "mute": 0xAD,
+        "down": 0xAE,
+        "up": 0xAF,
+        "next": 0xB0,
+        "prev": 0xB1,
+        "stop": 0xB2,
+        "play_pause": 0xB3,
+    }
+    act = (action or "mute").strip().lower()
+    if act not in vk_map:
+        return {"ok": False, "error": f"action tidak dikenal: {act}"}
+    vk = vk_map[act]
+    n = max(1, min(50, int(steps or 5))) if act in ("up", "down") else 1
+    u32 = ctypes.windll.user32
+    for _ in range(n):
+        u32.keybd_event(vk, 0, 0, 0)
+        u32.keybd_event(vk, 0, 2, 0)
+    return {"ok": True, "action": act, "steps": n}
+
+
+_APP_ALIASES: dict[str, str] = {
+    "notepad": "notepad.exe",
+    "calc": "calc.exe",
+    "calculator": "calc.exe",
+    "kalkulator": "calc.exe",
+    "explorer": "explorer.exe",
+    "cmd": "cmd.exe",
+    "powershell": "powershell.exe",
+    "pwsh": "pwsh.exe",
+    "paint": "mspaint.exe",
+    "mspaint": "mspaint.exe",
+    "snip": "SnippingTool.exe",
+    "snipping": "SnippingTool.exe",
+    "taskmgr": "taskmgr.exe",
+    "settings": "ms-settings:",
+    "pengaturan": "ms-settings:",
+    "control": "control.exe",
+    "terminal": "wt.exe",
+    "wt": "wt.exe",
+    "vscode": "code",
+    "code": "code",
+    "chrome": "chrome.exe",
+    "edge": "msedge.exe",
+    "msedge": "msedge.exe",
+    "brave": "brave.exe",
+    "spotify": "spotify:",
+    "whatsapp": "whatsapp:",
+    "discord": "discord:",
+    "obsidian": "obsidian://",
+}
+
+
+def _find_start_menu_shortcut(query: str) -> Path | None:
+    q = query.strip().lower()
+    if not q:
+        return None
+    dirs = [
+        Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+        Path(os.environ.get("PROGRAMDATA", "C:\\ProgramData")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+    ]
+    for base in dirs:
+        if not base.is_dir():
+            continue
+        try:
+            for lnk in base.rglob("*.lnk"):
+                if q in lnk.stem.lower():
+                    return lnk
+        except Exception:
+            continue
+    return None
+
+
+def _run_app_launch(target: str = "", args: str = "") -> dict[str, Any]:
+    """Launch a Windows application by friendly name, alias, Start Menu shortcut, or executable path."""
+    raw = (target or "").strip()
+    if not raw:
+        return {"ok": False, "error": "target aplikasi kosong"}
+    mapped = _APP_ALIASES.get(raw.lower(), raw)
+    extra = (args or "").strip()
+    try:
+        if mapped.startswith(("http://", "https://", "ms-settings:", "spotify:", "whatsapp:", "discord:", "obsidian://")):
+            os.startfile(mapped)
+            return {"ok": True, "launched": mapped, "kind": "uri"}
+        p = _norm_path(mapped)
+        if p.exists():
+            cmd = [str(p)] + ([extra] if extra else [])
+            if p.suffix.lower() in (".exe", ".cmd", ".bat"):
+                subprocess.Popen(cmd, creationflags=NO_WINDOW)
+            else:
+                os.startfile(str(p))
+            return {"ok": True, "launched": str(p), "kind": "path"}
+        found = shutil.which(mapped) or shutil.which(raw)
+        if found:
+            subprocess.Popen([found] + ([extra] if extra else []), creationflags=NO_WINDOW)
+            return {"ok": True, "launched": found, "kind": "which"}
+        lnk = _find_start_menu_shortcut(raw)
+        if lnk is not None:
+            os.startfile(str(lnk))
+            return {"ok": True, "launched": str(lnk), "kind": "shortcut"}
+        if os.name == "nt":
+            subprocess.Popen(["cmd.exe", "/c", "start", "", mapped] + ([extra] if extra else []), creationflags=NO_WINDOW)
+            return {"ok": True, "launched": mapped, "kind": "shell_start"}
+        return {"ok": False, "error": f"aplikasi tidak ditemukan: {raw}"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:200]}
+
+
+def _run_weather(location: str = "") -> dict[str, Any]:
+    """Fetch live weather and 3-day forecast via wttr.in without needing an API key."""
+    loc = (location or "").strip()
+    url = f"https://wttr.in/{urllib.parse.quote(loc)}?format=j1"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "curl/8.0"})
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        cur = (data.get("current_condition") or [{}])[0]
+        area = (data.get("nearest_area") or [{}])[0]
+        area_name = ((area.get("areaName") or [{}])[0]).get("value") or loc or "Lokasi saat ini"
+        country = ((area.get("country") or [{}])[0]).get("value") or ""
+        desc = ((cur.get("weatherDesc") or [{}])[0]).get("value") or ""
+        forecast = []
+        for day in (data.get("weather") or [])[:3]:
+            forecast.append({
+                "date": day.get("date"),
+                "min_c": day.get("mintempC"),
+                "max_c": day.get("maxtempC"),
+                "avg_c": day.get("avgtempC"),
+            })
+        return {
+            "ok": True,
+            "location": f"{area_name}, {country}".strip(", "),
+            "temp_c": cur.get("temp_C"),
+            "feels_like_c": cur.get("FeelsLikeC"),
+            "humidity_pct": cur.get("humidity"),
+            "wind_kmph": cur.get("windspeedKmph"),
+            "condition": desc,
+            "forecast": forecast,
+        }
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:200]}
+
+
+def _run_qrcode(data: str = "", filename: str = "") -> dict[str, Any]:
+    """Generate a high-contrast PNG QR code in media/ and return its MEDIA: path."""
+    txt = (data or "").strip()
+    if not txt:
+        return {"ok": False, "error": "isi QR kosong"}
+    try:
+        import qrcode
+    except Exception as e:
+        return {"ok": False, "error": f"qrcode belum terpasang: {e}"}
+    media_dir = HERE / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(filename).stem) if (filename or "").strip() else f"qr_{int(time.time())}"
+    out_path = media_dir / f"{stem}.png"
+    try:
+        qr = qrcode.QRCode(border=2, box_size=10)
+        qr.add_data(txt)
+        qr.make(fit=True)
+        img = qr.make_image(fill_color="#0f172a", back_color="white")
+        img.save(out_path)
+        p_posix = str(out_path).replace("\\", "/")
+        return {"ok": True, "path": str(out_path), "media_line": f"MEDIA:{p_posix}", "bytes": out_path.stat().st_size}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:200]}
+
+
+def _run_ocr(path: str = "") -> dict[str, Any]:
+    """Extract readable text from an image file offline using Windows WinRT OcrEngine."""
+    import base64 as _b64
+
+    if os.name != "nt":
+        return {"ok": False, "error": "WinRT OCR hanya tersedia di Windows"}
+    p = _norm_path(path)
+    if not p.is_file():
+        return {"ok": False, "error": f"file gambar tidak ditemukan: {p}"}
+    tmp_png: Path | None = None
+    scan_path = p
+    try:
+        if p.suffix.lower() not in (".png", ".jpg", ".jpeg", ".bmp"):
+            from PIL import Image
+            tmp_png = Path(tempfile.gettempdir()) / f"gwb_ocr_{int(time.time() * 1000)}.png"
+            with Image.open(p) as im:
+                im.convert("RGB").save(tmp_png, format="PNG")
+            scan_path = tmp_png
+        safe_path = str(scan_path.resolve()).replace("'", "''")
+        ps = (
+            "Add-Type -AssemblyName System.Runtime.WindowsRuntime\n"
+            "$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]\n"
+            "$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]\n"
+            "$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]\n"
+            "function Await($op, $t) {\n"
+            "  $m = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.IsGenericMethod } | Select-Object -First 1\n"
+            "  $task = $m.MakeGenericMethod($t).Invoke($null, @($op))\n"
+            "  $task.Wait() | Out-Null\n"
+            "  return $task.Result\n"
+            "}\n"
+            f"$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{safe_path}')) ([Windows.Storage.StorageFile])\n"
+            "$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])\n"
+            "$dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])\n"
+            "$bmp = Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])\n"
+            "$eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()\n"
+            "if (-not $eng) { $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new('en-US')) }\n"
+            "$res = Await ($eng.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])\n"
+            "$lines = @($res.Lines | ForEach-Object { $_.Text })\n"
+            "Write-Output ([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes(($lines -join \"`n\"))))\n"
+        )
+        enc = _b64.b64encode(ps.encode("utf-16le")).decode("ascii")
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-EncodedCommand", enc],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=25, creationflags=NO_WINDOW,
+        )
+        if proc.returncode != 0:
+            return {"ok": False, "error": (proc.stderr or "OCR gagal")[:240]}
+        b64_line = (proc.stdout or "").strip().splitlines()[-1] if (proc.stdout or "").strip() else ""
+        text = _b64.b64decode(b64_line).decode("utf-8", errors="replace") if b64_line else ""
+        return {"ok": True, "path": str(p), "text": text[:12000], "line_count": len(text.splitlines()) if text else 0}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:200]}
+    finally:
+        if tmp_png is not None:
+            tmp_png.unlink(missing_ok=True)
+
+
+def _run_media_tools(
+    action: str = "probe",
+    path: str = "",
+    start: str = "",
+    duration: str = "",
+    width: int = 0,
+    height: int = 0,
+    fmt: str = "",
+    out_name: str = "",
+) -> dict[str, Any]:
+    """Inspect, resize, convert, trim, extract MP3, make GIF, or compress local image/audio/video files."""
+    p = _norm_path(path)
+    if not p.is_file():
+        return {"ok": False, "error": f"file tidak ditemukan: {p}"}
+    act = (action or "probe").strip().lower()
+    ext = p.suffix.lower()
+    media_dir = HERE / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(out_name).stem) if (out_name or "").strip() else f"{p.stem}_{int(time.time())}"
+
+    if act == "probe":
+        if ext in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico"):
+            try:
+                from PIL import Image
+                with Image.open(p) as im:
+                    return {"ok": True, "kind": "image", "width": im.width, "height": im.height, "format": im.format, "mode": im.mode, "size_kb": round(p.stat().st_size / 1024, 1)}
+            except Exception as e:
+                return {"ok": False, "error": str(e)[:180]}
+        ffp = shutil.which("ffprobe")
+        if not ffp:
+            return {"ok": True, "kind": "file", "size_kb": round(p.stat().st_size / 1024, 1), "note": "ffprobe tidak ditemukan"}
+        pr = subprocess.run(
+            [ffp, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(p)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, creationflags=NO_WINDOW,
+        )
+        if pr.returncode != 0:
+            return {"ok": False, "error": (pr.stderr or "ffprobe gagal")[:200]}
+        info = json.loads(pr.stdout or "{}")
+        fmt_d = info.get("format") or {}
+        streams = [
+            {"type": s.get("codec_type"), "codec": s.get("codec_name"), "width": s.get("width"), "height": s.get("height")}
+            for s in (info.get("streams") or [])
+        ]
+        return {"ok": True, "kind": "av", "duration_s": fmt_d.get("duration"), "size_kb": round(p.stat().st_size / 1024, 1), "streams": streams}
+
+    if act in ("resize_image", "convert_image"):
+        try:
+            from PIL import Image
+            tgt_fmt = (fmt or ("png" if act == "resize_image" else "jpg")).lower().lstrip(".")
+            if tgt_fmt == "jpeg":
+                tgt_fmt = "jpg"
+            out_p = media_dir / f"{stem}.{tgt_fmt}"
+            with Image.open(p) as im:
+                if width > 0 or height > 0:
+                    w = width if width > 0 else max(1, round(im.width * (height / max(1, im.height))))
+                    h = height if height > 0 else max(1, round(im.height * (width / max(1, im.width))))
+                    im = im.resize((w, h), Image.Resampling.LANCZOS)
+                save_im = im.convert("RGB") if tgt_fmt == "jpg" else im
+                pil_fmt = "JPEG" if tgt_fmt == "jpg" else tgt_fmt.upper()
+                save_im.save(out_p, format=pil_fmt)
+            p_posix = str(out_p).replace("\\", "/")
+            return {"ok": True, "path": str(out_p), "media_line": f"MEDIA:{p_posix}", "size_kb": round(out_p.stat().st_size / 1024, 1)}
+        except Exception as e:
+            return {"ok": False, "error": str(e)[:200]}
+
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        return {"ok": False, "error": "ffmpeg tidak ditemukan"}
+    cmd = [ff, "-y"]
+    if (start or "").strip():
+        cmd += ["-ss", start.strip()]
+    cmd += ["-i", str(p)]
+    if (duration or "").strip():
+        cmd += ["-t", duration.strip()]
+    if act == "to_mp3":
+        out_p = media_dir / f"{stem}.mp3"
+        cmd += ["-vn", "-codec:a", "libmp3lame", "-qscale:a", "3", str(out_p)]
+    elif act == "to_gif":
+        out_p = media_dir / f"{stem}.gif"
+        scale_w = width if width > 0 else 480
+        cmd += ["-vf", f"fps=12,scale={scale_w}:-1:flags=lanczos", str(out_p)]
+    elif act == "compress":
+        out_p = media_dir / f"{stem}.mp4"
+        cmd += ["-vcodec", "libx264", "-crf", "28", "-preset", "veryfast", "-acodec", "aac", str(out_p)]
+    elif act == "trim":
+        out_p = media_dir / f"{stem}{ext or '.mp4'}"
+        cmd += ["-c", "copy", str(out_p)]
+    else:
+        return {"ok": False, "error": f"action media tidak valid: {act}"}
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90, creationflags=NO_WINDOW)
+    if proc.returncode != 0 or not out_p.is_file():
+        return {"ok": False, "error": (proc.stderr or "ffmpeg gagal")[-300:]}
+    p_posix = str(out_p).replace("\\", "/")
+    return {"ok": True, "path": str(out_p), "media_line": f"MEDIA:{p_posix}", "size_kb": round(out_p.stat().st_size / 1024, 1)}
+
+
+def _run_network_info(action: str = "summary", host: str = "", port: int = 0) -> dict[str, Any]:
+    """Inspect local network/Wi-Fi details, check public IP, ping a host, or test a TCP port."""
+    import socket
+
+    act = (action or "summary").strip().lower()
+    if act == "summary":
+        hostname = socket.gethostname()
+        ips = []
+        try:
+            for res in socket.getaddrinfo(hostname, None, socket.AF_INET):
+                ip = res[4][0]
+                if ip not in ips and not ip.startswith("127."):
+                    ips.append(ip)
+        except Exception:
+            pass
+        wifi = {}
+        if os.name == "nt":
+            try:
+                pr = subprocess.run(["netsh", "wlan", "show", "interfaces"], capture_output=True, text=True, timeout=5, creationflags=NO_WINDOW)
+                for line in (pr.stdout or "").splitlines():
+                    if ":" in line:
+                        k, v = line.split(":", 1)
+                        ks = k.strip().lower()
+                        if ks in ("ssid", "state", "signal", "radio type", "receive rate (mbps)", "transmit rate (mbps)"):
+                            wifi[ks] = v.strip()
+            except Exception:
+                pass
+        return {"ok": True, "hostname": hostname, "local_ips": ips, "wifi": wifi}
+    if act == "public_ip":
+        try:
+            with urllib.request.urlopen("https://api.ipify.org?format=json", timeout=6) as r:
+                d = json.loads(r.read().decode("utf-8", errors="replace"))
+            return {"ok": True, "public_ip": d.get("ip")}
+        except Exception as e:
+            return {"ok": False, "error": str(e)[:180]}
+    h = (host or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9.:-]+", h):
+        return {"ok": False, "error": "host tidak valid"}
+    if act == "ping":
+        args = ["ping", "-n" if os.name == "nt" else "-c", "3", h]
+        pr = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, creationflags=NO_WINDOW)
+        return {"ok": pr.returncode == 0, "host": h, "output": (pr.stdout or pr.stderr or "")[-2000:]}
+    if act == "port_check":
+        if not (1 <= int(port or 0) <= 65535):
+            return {"ok": False, "error": "port harus 1-65535"}
+        t0 = time.perf_counter()
+        try:
+            with socket.create_connection((h, int(port)), timeout=3):
+                return {"ok": True, "host": h, "port": int(port), "open": True, "latency_ms": round((time.perf_counter() - t0) * 1000, 1)}
+        except Exception as e:
+            return {"ok": True, "host": h, "port": int(port), "open": False, "reason": str(e)[:120]}
+    return {"ok": False, "error": f"action jaringan tidak valid: {act}"}
+
+
 LOCAL_TOOL_SCHEMAS = [
     {
         "type": "function",
@@ -1523,6 +1964,131 @@ LOCAL_TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_window_control",
+            "description": "List, focus, minimize, maximize, restore, or close open desktop windows by title or PID.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "focus", "minimize", "maximize", "restore", "close"]},
+                    "title": {"type": "string", "description": "Substring of window title"},
+                    "pid": {"type": "integer", "description": "Optional process PID"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_volume",
+            "description": "Control Windows master audio volume or media playback (mute, up, down, play_pause, next, prev, stop).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["mute", "up", "down", "play_pause", "next", "prev", "stop"]},
+                    "steps": {"type": "integer", "description": "Volume steps (each step = 2%, default 5) for up/down"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_app_launch",
+            "description": "Open any Windows app by friendly name/alias (calc, notepad, vscode, spotify, settings, terminal, chrome, etc.) or Start Menu shortcut.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "description": "App name, alias, URI (e.g. ms-settings:), or path"},
+                    "args": {"type": "string", "description": "Optional CLI argument"},
+                },
+                "required": ["target"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_weather",
+            "description": "Get current weather and 3-day forecast for a city/location without requiring an API key.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "location": {"type": "string", "description": "City name (e.g. Jakarta) or empty for auto location"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_qrcode",
+            "description": "Generate a QR code PNG image for any text or URL and return its MEDIA: path for inline preview.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "data": {"type": "string", "description": "Text or URL to encode in the QR code"},
+                    "filename": {"type": "string", "description": "Optional output filename"},
+                },
+                "required": ["data"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_ocr",
+            "description": "Extract text offline from a local image or screenshot using Windows OCR.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Path to image file (.png, .jpg, .webp, etc.)"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_media_tools",
+            "description": "Inspect media metadata (probe), resize/convert images, or trim/to_mp3/to_gif/compress audio & video files (returns MEDIA: line).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["probe", "resize_image", "convert_image", "trim", "to_mp3", "to_gif", "compress"]},
+                    "path": {"type": "string"},
+                    "start": {"type": "string", "description": "Optional start timestamp (e.g. 00:00:05)"},
+                    "duration": {"type": "string", "description": "Optional duration seconds (e.g. 10)"},
+                    "width": {"type": "integer"},
+                    "height": {"type": "integer"},
+                    "format": {"type": "string", "description": "Output image format (png, jpg, webp)"},
+                    "out_name": {"type": "string"},
+                },
+                "required": ["action", "path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_network_info",
+            "description": "Inspect Wi-Fi SSID/signal/local IP (summary), get public IP (public_ip), ping a host, or check TCP port.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["summary", "public_ip", "ping", "port_check"]},
+                    "host": {"type": "string"},
+                    "port": {"type": "integer"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
 ]
 
 LOCAL_TOOL_NAMES = {t["function"]["name"] for t in LOCAL_TOOL_SCHEMAS}
@@ -1601,4 +2167,29 @@ def execute(name: str, args: dict[str, Any], device_reader=None) -> dict[str, An
             str(args.get("rate") or "+0%"),
             str(args.get("filename") or ""),
         )
+    if name == "gwb_window_control":
+        return _run_window_control(str(args.get("action") or "list"), str(args.get("title") or ""), int(args.get("pid") or 0))
+    if name == "gwb_volume":
+        return _run_volume(str(args.get("action") or "mute"), int(args.get("steps") or 5))
+    if name == "gwb_app_launch":
+        return _run_app_launch(str(args.get("target") or ""), str(args.get("args") or ""))
+    if name == "gwb_weather":
+        return _run_weather(str(args.get("location") or ""))
+    if name == "gwb_qrcode":
+        return _run_qrcode(str(args.get("data") or ""), str(args.get("filename") or ""))
+    if name == "gwb_ocr":
+        return _run_ocr(str(args.get("path") or ""))
+    if name == "gwb_media_tools":
+        return _run_media_tools(
+            str(args.get("action") or "probe"),
+            str(args.get("path") or ""),
+            str(args.get("start") or ""),
+            str(args.get("duration") or ""),
+            int(args.get("width") or 0),
+            int(args.get("height") or 0),
+            str(args.get("format") or ""),
+            str(args.get("out_name") or ""),
+        )
+    if name == "gwb_network_info":
+        return _run_network_info(str(args.get("action") or "summary"), str(args.get("host") or ""), int(args.get("port") or 0))
     return {"error": f"unknown bridge tool: {name}"}

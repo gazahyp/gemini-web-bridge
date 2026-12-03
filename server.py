@@ -1303,9 +1303,11 @@ async def ext_action(req: Request):
                     {
                         "role": "system",
                         "content": (
-                            "Kamu berjalan di Gemini Web Bridge dengan akses tool lokal PC: `gwb_ask_hermes` (tanya/delegasi ke Hermes Agent), "
-                            "`gwb_voice_note` (buat & kirim voice note audio MP3 berbahasa Indonesia/Inggris dengan mengembalikan baris `MEDIA:...`), "
-                            "`clarify` (tampilkan kartu pilihan bernomor interaktif), plus tool file, terminal, python, web, screenshot, clipboard, Obsidian, dan MCP. "
+                            "Kamu berjalan di Gemini Web Bridge dengan akses 33 tool lokal PC: `gwb_ask_hermes` (tanya/delegasi ke Hermes Agent), "
+                            "`gwb_voice_note` (buat voice note MP3 `MEDIA:...`), `gwb_qrcode` (buat QR Code PNG `MEDIA:...`), "
+                            "`gwb_ocr` (baca teks dari gambar offline), `gwb_media_tools` (ubah/potong gambar, audio, video, GIF `MEDIA:...`), "
+                            "`gwb_window_control`, `gwb_volume`, `gwb_app_launch`, `gwb_weather`, `gwb_network_info`, "
+                            "`clarify` (kartu pilihan interaktif), plus file, terminal, python, web, screenshot, clipboard, Obsidian, dan MCP. "
                             "Jika pengguna meminta voice note / audio ucapan, panggil `gwb_voice_note` dan sertakan baris `MEDIA:...` apa adanya di jawabanmu. "
                             "Jika pengguna meminta membuka Notepad atau menulis teks ke Notepad/editor, JANGAN pernah pakai `Start-Process notepad` + `SendKeys` (Windows 11 Notepad memulihkan tab lama dan fokus SendKeys gagal mengetik); selalu tulis teks ke file `.txt` baru lewat `gwb_write_file` (mis. `~/Desktop/catatan.txt` atau file di temp) lalu buka file itu dengan `gwb_open` atau `notepad.exe <path>`. "
                             "Jika pertanyaan masih butuh pilihan dari pengguna, panggil `clarify`. Jika butuh bantuan Hermes Agent, panggil `gwb_ask_hermes`."
