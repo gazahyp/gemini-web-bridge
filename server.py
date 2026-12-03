@@ -1008,6 +1008,40 @@ async def ext_action(req: Request):
     if act == "sync_hermes":
         res = await sync_hermes(force=True)
         return {"ok": True, "hermes": res}
+    if act == "ask_hermes":
+        q = str(data.get("question") or "").strip()
+        if not q:
+            return {"ok": False, "error": "Pertanyaan kosong"}
+        via_gemini = bool(data.get("via_gemini"))
+        sid = str(data.get("session_id") or "").strip()
+        if via_gemini:
+            msgs = [
+                {
+                    "role": "system",
+                    "content": (
+                        "Kamu terhubung dengan Hermes Agent melalui tool `gwb_ask_hermes`. "
+                        "Gunakan tool `gwb_ask_hermes` untuk mengirim pertanyaan berikut ke Hermes "
+                        "(jangan jawab sendiri sebelum bertanya ke Hermes lewat `gwb_ask_hermes`), "
+                        "lalu sampaikan jawaban Hermes dengan jelas kepada pengguna."
+                    ),
+                },
+                {"role": "user", "content": q},
+            ]
+            t0 = time.perf_counter()
+            try:
+                model = str(data.get("model") or DEFAULT_ALIAS)
+                text, _calls = await generate(model, msgs, None, allow_local=True)
+                return {
+                    "ok": True,
+                    "via_gemini": True,
+                    "answer": text,
+                    "ms": round((time.perf_counter() - t0) * 1000, 1),
+                }
+            except Exception as e:
+                return {"ok": False, "via_gemini": True, "error": str(e)}
+        res = await asyncio.to_thread(local_tools.ask_hermes, q, sid)
+        _log_tool_exec(acct, "gwb_ask_hermes", {"question": q}, res, float(res.get("ms") or 0))
+        return res
     if act == "sync_skills":
         res = await asyncio.to_thread(skills_bridge.reload, True)
         return {"ok": True, "skills": res}
@@ -1661,6 +1695,7 @@ def _log_tool_exec(acct: int, name: str, args: dict, out: dict, ms: float):
         or (f"{args.get('action', '')} {args.get('path', '')}".strip() if name == "gwb_manage_file" else None)
         or args.get("path")
         or args.get("note")
+        or args.get("question")
         or args.get("query")
         or (f"{args.get('server', '')}.{args.get('tool', '')}".strip(".") if name == "gwb_mcp_call" else None)
         or args.get("server")
@@ -1719,7 +1754,10 @@ async def _run_internal_tool_loop(
             except Exception:
                 sargs = {}
             ts0 = time.perf_counter()
-            set_progress(acct, f"Menjalankan tool ({sname})", "Bridge mengeksekusi permintaan tool lokal / MCP…", "tool")
+            if sname == "gwb_ask_hermes":
+                set_progress(acct, "Menanya Hermes Agent", "Gemini sedang meneruskan pertanyaan ke Hermes…", "tool")
+            else:
+                set_progress(acct, f"Menjalankan tool ({sname})", "Bridge mengeksekusi permintaan tool lokal / MCP…", "tool")
             sout = await asyncio.to_thread(_run_bridge_skill_tool, sname, sargs)
             _log_tool_exec(acct, sname, sargs, sout if isinstance(sout, dict) else {"result": sout}, (time.perf_counter() - ts0) * 1000)
             ran_count += 1

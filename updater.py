@@ -18,7 +18,7 @@ from typing import Any, Callable
 DEFAULT_REPO = os.environ.get("GWB_UPDATE_REPO", "gazahyp/gemini-web-bridge").strip() or "gazahyp/gemini-web-bridge"
 DEFAULT_BRANCH = os.environ.get("GWB_UPDATE_BRANCH", "main").strip() or "main"
 
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
 _APP_DIR: Path = Path(__file__).resolve().parent
 _LOG: Callable[..., Any] = print
 _NOTIFY_CB: Callable[[str, str], Any] | None = None

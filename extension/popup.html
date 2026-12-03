@@ -111,6 +111,30 @@
 
   <section class="card stats" id="stats"></section>
 
+  <section class="card ask-hermes" id="askHermesCard">
+    <div class="row head">
+      <div class="label">Tanya Hermes</div>
+      <div class="hermes-mode" id="hermesModeSeg" role="group" aria-label="Jalur tanya Hermes">
+        <button type="button" class="on" data-hmode="gemini" data-tip="Gemini meneruskan pertanyaan ke Hermes lewat gwb_ask_hermes">Gemini → Hermes</button>
+        <button type="button" data-hmode="direct" data-tip="Kirim langsung ke Hermes CLI (mendukung sesi lanjutan)">Langsung</button>
+      </div>
+    </div>
+    <div class="ask-row">
+      <textarea id="hermesQ" rows="2" placeholder="Kirim pertanyaan atau tugas ke Hermes…"></textarea>
+      <button class="mini-btn primary ask-send" id="hermesSend" data-tip="Kirim (Ctrl+Enter)"></button>
+    </div>
+    <div class="ask-ans" id="hermesAnsBox" hidden>
+      <div class="ask-ans-head">
+        <span class="ask-ans-meta" id="hermesAnsMeta"></span>
+        <div class="ask-ans-acts">
+          <button class="mini-pill" id="hermesCopy" data-tip="Salin jawaban"></button>
+          <button class="mini-pill" id="hermesClear" data-tip="Reset / sesi baru"></button>
+        </div>
+      </div>
+      <div class="ask-ans-body" id="hermesAnsText"></div>
+    </div>
+  </section>
+
   <section class="card">
     <div class="row head">
       <div class="label">Aktivitas</div>
@@ -209,11 +233,15 @@
         <span>Pembaruan (GitHub)</span>
         <small class="set-sub" id="updateRowTxt">memuat…</small>
       </div>
-      <div class="set-right">
-        <button class="mini-pill" id="applyUpdateBtn" hidden data-tip="Unduh &amp; pasang update"></button>
-        <button class="mini-pill" id="checkUpdateBtn" data-tip="Cek pembaruan sekarang"></button>
+      <div class="set-right update-right">
+        <div class="update-top-acts">
+          <button class="mini-pill" id="applyUpdateBtn" hidden data-tip="Unduh &amp; pasang update"></button>
+          <button class="mini-pill" id="checkUpdateBtn" data-tip="Cek pembaruan sekarang"></button>
+        </div>
+        <button class="mini-pill" id="updateNotesBtn" data-tip="Lihat keterangan &amp; detail pembaruan"></button>
       </div>
     </div>
+    <div class="tools-drawer update-drawer" id="updateNotesDrawer" hidden></div>
 
     <div class="set-group">Batas Waktu</div>
     <div class="row set">

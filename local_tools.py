@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -42,6 +44,8 @@ SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "brave-prof
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 _TERM_LOCK = threading.Lock()
 _TERM_CWD: Path = Path.home()
+_HERMES_LOCK = threading.Lock()
+_HERMES_INFLIGHT = 0
 
 
 def _get_term_cwd() -> Path:
@@ -100,6 +104,7 @@ def get_status() -> dict[str, Any]:
         "tool_count": len(LOCAL_TOOL_SCHEMAS),
         "tool_names": sorted(LOCAL_TOOL_NAMES),
         "cwd": str(_get_term_cwd()),
+        "hermes_cli": bool(_find_hermes_exe()),
     }
 
 
@@ -565,6 +570,118 @@ def _run_mcp_call(server: str, tool: str, arguments: dict[str, Any] | None = Non
     return _mcp_stdio_rpc(cfg, "tools/call", {"name": tool, "arguments": arguments or {}}, timeout=20.0)
 
 
+def _find_hermes_exe() -> str | None:
+    env_bin = os.environ.get("HERMES_BIN", "").strip()
+    if env_bin and Path(env_bin).is_file():
+        return env_bin
+    for name in ("hermes.exe", "hermes"):
+        w = shutil.which(name)
+        if w:
+            if w.lower().endswith(".cmd"):
+                cand = Path(w).with_suffix(".exe")
+                if cand.is_file():
+                    return str(cand)
+            return w
+    cands = [
+        Path.home() / "AppData" / "Local" / "hermes" / "bin" / "hermes.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "hermes" / "bin" / "hermes.exe",
+        Path.home() / ".local" / "bin" / "hermes.exe",
+    ]
+    for c in cands:
+        if c.is_file():
+            return str(c)
+    return None
+
+
+def ask_hermes(question: str, session_id: str = "", cwd: str = "", timeout_s: int = 120) -> dict[str, Any]:
+    """Send a question or task to local Hermes Agent CLI in oneshot quiet mode."""
+    global _HERMES_INFLIGHT
+    q = (question or "").strip()
+    if not q:
+        return {"ok": False, "error": "Pertanyaan kosong"}
+    exe = _find_hermes_exe()
+    if not exe:
+        return {"ok": False, "error": "Hermes CLI (hermes.exe) tidak ditemukan di PC ini"}
+
+    with _HERMES_LOCK:
+        if _HERMES_INFLIGHT >= 1:
+            return {"ok": False, "error": "Panggilan bertingkat ke Hermes diblokir untuk mencegah loop"}
+        _HERMES_INFLIGHT += 1
+
+    t0 = time.perf_counter()
+    qfile = None
+    try:
+        timeout = max(15, min(240, int(timeout_s or 120)))
+        work_dir = _norm_path(cwd) if cwd else _get_term_cwd()
+        if not work_dir.is_dir():
+            work_dir = Path.home()
+
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", prefix="gwb-hq-", delete=False) as tf:
+            tf.write(q)
+            qfile = tf.name
+
+        cmd = [
+            exe, "chat",
+            "--query-file", qfile,
+            "--oneshot", "-Q",
+            "--format", "text",
+            "--max-turns", "6",
+            "--run-budget", str(max(10, timeout - 8)),
+        ]
+        sid = (session_id or "").strip()
+        if sid:
+            cmd.extend(["--resume", sid])
+
+        env = os.environ.copy()
+        env["GWB_FROM_BRIDGE"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+
+        proc = subprocess.run(
+            cmd,
+            cwd=str(work_dir),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            env=env,
+            creationflags=NO_WINDOW,
+        )
+        ms = round((time.perf_counter() - t0) * 1000, 1)
+        out = (proc.stdout or "").strip()
+        err = (proc.stderr or "").strip()
+        m_sid = re.search(r"session_id:\s*([^\s]+)", err)
+        new_sid = m_sid.group(1) if m_sid else sid
+        if proc.returncode != 0 and not out:
+            return {
+                "ok": False,
+                "error": (err.splitlines()[-1] if err else f"hermes keluar rc={proc.returncode}")[:240],
+                "returncode": proc.returncode,
+                "session_id": new_sid,
+                "ms": ms,
+            }
+        return {
+            "ok": True,
+            "answer": out or "(Hermes mengembalikan jawaban kosong)",
+            "session_id": new_sid,
+            "returncode": proc.returncode,
+            "ms": ms,
+        }
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"Hermes timeout setelah {timeout_s} detik", "ms": round((time.perf_counter() - t0) * 1000, 1)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:240], "ms": round((time.perf_counter() - t0) * 1000, 1)}
+    finally:
+        with _HERMES_LOCK:
+            _HERMES_INFLIGHT = max(0, _HERMES_INFLIGHT - 1)
+        if qfile:
+            try:
+                Path(qfile).unlink(missing_ok=True)
+            except Exception:
+                pass
+
+
 LOCAL_TOOL_SCHEMAS = [
     {
         "type": "function",
@@ -761,6 +878,23 @@ LOCAL_TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_ask_hermes",
+            "description": "Ask a question or delegate a local task to the user's Hermes Agent and receive its text answer (plus session_id for follow-ups).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string", "description": "Clear question or task to send to Hermes Agent"},
+                    "session_id": {"type": "string", "description": "Optional Hermes session_id from a previous call to continue the same conversation"},
+                    "cwd": {"type": "string", "description": "Optional workspace folder"},
+                    "timeout_s": {"type": "integer", "description": "Timeout in seconds (15-240, default 120)"},
+                },
+                "required": ["question"],
+            },
+        },
+    },
 ]
 
 LOCAL_TOOL_NAMES = {t["function"]["name"] for t in LOCAL_TOOL_SCHEMAS}
@@ -804,4 +938,11 @@ def execute(name: str, args: dict[str, Any], device_reader=None) -> dict[str, An
     if name == "gwb_mcp_call":
         a = args.get("arguments")
         return _run_mcp_call(str(args.get("server") or ""), str(args.get("tool") or ""), a if isinstance(a, dict) else {})
+    if name == "gwb_ask_hermes":
+        return ask_hermes(
+            str(args.get("question") or ""),
+            str(args.get("session_id") or ""),
+            str(args.get("cwd") or ""),
+            int(args.get("timeout_s") or 120),
+        )
     return {"error": f"unknown bridge tool: {name}"}

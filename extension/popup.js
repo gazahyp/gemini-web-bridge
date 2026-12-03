@@ -471,6 +471,7 @@ function renderUpdate(upd) {
   const applyRowBtn = $("#applyUpdateBtn"), checkBtn = $("#checkUpdateBtn");
   if (!upd) {
     if (ban) ban.hidden = true;
+    if (applyRowBtn) applyRowBtn.hidden = true;
     if (rowTxt) rowTxt.textContent = "tidak aktif";
     return;
   }
@@ -495,10 +496,10 @@ function renderUpdate(upd) {
       rowTxt.textContent = `${curVer} (${curSha}) · belum dicek`;
     }
   }
-  if (applyRowBtn) applyRowBtn.hidden = !(upd.available && !updatingNow && !upd.applying);
+  if (applyRowBtn) applyRowBtn.hidden = !(upd.available && !upd.checking && !updatingNow && !upd.applying);
   if (checkBtn) checkBtn.disabled = !!(upd.checking || upd.applying || updatingNow);
 
-  const showBan = !!(upd.available && !updatingNow && !upd.applying && updateDismissedKey !== key);
+  const showBan = !!(upd.available && !upd.checking && !updatingNow && !upd.applying && updateDismissedKey !== key);
   if (ban) {
     ban.hidden = !showBan;
     if (showBan) {
@@ -509,6 +510,40 @@ function renderUpdate(upd) {
       const textEl = $("#updateText");
       const note = (upd.commit_message || "").split("\n")[0];
       if (textEl) textEl.textContent = note || `Pembaruan dari ${upd.repo || "GitHub"} siap dipasang.`;
+    }
+  }
+  const dr = $("#updateNotesDrawer"), nBtn = $("#updateNotesBtn");
+  if (nBtn) nBtn.classList.toggle("on", !!(dr && !dr.hidden));
+  if (dr && !dr.hidden) {
+    const statusTxt = (upd.applying || updatingNow)
+      ? (upd.stage || "Memasang update…")
+      : upd.checking
+        ? "Memeriksa pembaruan…"
+        : upd.available
+          ? `Tersedia pembaruan (${upd.remote_version ? "v" + upd.remote_version : remSha || "baru"})`
+          : upd.error
+            ? "Gagal cek pembaruan"
+            : upd.last_check
+              ? "Sudah versi terbaru"
+              : "Belum dicek";
+    const cDate = upd.commit_date ? new Date(upd.commit_date).toLocaleString("id-ID", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+    const lastChk = upd.last_check ? hhmm(upd.last_check) : "-";
+    const noteBody = upd.error
+      ? `<div class="upd-msg err">${esc(upd.error)}</div>`
+      : upd.commit_message
+        ? `<div class="upd-msg">${esc(upd.commit_message)}</div>`
+        : `<div class="upd-msg">${upd.available ? "Pembaruan siap dipasang." : "Tidak ada perubahan terbaru yang menunggu di GitHub."}</div>`;
+    const drHtml =
+      `<div class="upd-kv">` +
+      `<span><b>Status:</b> ${esc(statusTxt)}</span>` +
+      `<span><b>Terpasang:</b> ${esc(curVer || "-")} (${esc(curSha)})</span>` +
+      (remSha ? `<span><b>GitHub:</b> ${esc(upd.remote_version ? "v" + upd.remote_version + " · " : "")}${esc(remSha)}</span>` : "") +
+      `</div>` +
+      noteBody +
+      `<div class="upd-meta">${esc(upd.repo || "github")} (${esc(upd.branch || "main")})${cDate ? " · Commit " + esc(cDate) : ""} · Dicek ${esc(lastChk)}</div>`;
+    if (dr.dataset.sig !== drHtml) {
+      dr.dataset.sig = drHtml;
+      dr.innerHTML = drHtml;
     }
   }
 }
@@ -1068,6 +1103,8 @@ function paintStatic() {
   if (aub) aub.innerHTML = icon("download") + "Pasang";
   const cub = $("#checkUpdateBtn");
   if (cub) cub.innerHTML = icon("refresh") + "Cek";
+  const unb = $("#updateNotesBtn");
+  if (unb) unb.innerHTML = icon("info") + "Keterangan";
   $("#checkConn").innerHTML = icon("activity") + "Cek";
   $("#reconnectBtn").innerHTML = icon("plug") + "Sambung";
   $("#copyLocalUrl").innerHTML = icon("copy") + "Salin";
@@ -1076,6 +1113,12 @@ function paintStatic() {
   $("#regenLanKey").innerHTML = icon("refresh") + "Baru";
   $("#toggleQr").innerHTML = icon("qr") + "QR";
   $("#loginBtn").innerHTML = icon("user") + "Login Akun";
+  const hs = $("#hermesSend");
+  if (hs) hs.innerHTML = icon("send") + "Kirim";
+  const hc = $("#hermesCopy");
+  if (hc) hc.innerHTML = icon("copy");
+  const hcl = $("#hermesClear");
+  if (hcl) hcl.innerHTML = icon("x");
 }
 
 function closeSelects(except = null) {
@@ -1520,12 +1563,98 @@ document.addEventListener("click", async (ev) => {
     return refresh();
   }
   if (b.id === "updateApplyBtn" || b.id === "applyUpdateBtn") return doApplyUpdate();
+  if (b.id === "updateNotesBtn") {
+    const dr = $("#updateNotesDrawer");
+    if (dr) {
+      dr.hidden = !dr.hidden;
+      b.classList.toggle("on", !dr.hidden);
+      renderUpdate(state?.update);
+    }
+    return;
+  }
   if (b.id === "updateDismiss") {
     updateDismissedKey = state?.update?.remote_sha || state?.update?.remote_version || "1";
     $("#updateBanner").hidden = true;
     return;
   }
+  if (b.dataset.hmode) {
+    hermesMode = b.dataset.hmode;
+    document.querySelectorAll("#hermesModeSeg button").forEach((x) => x.classList.toggle("on", x === b));
+    return;
+  }
+  if (b.id === "hermesSend") return sendAskHermes();
+  if (b.id === "hermesCopy") {
+    const txt = $("#hermesAnsText")?.textContent || "";
+    if (txt) {
+      navigator.clipboard?.writeText(txt).catch(() => {});
+      toast("Jawaban disalin");
+    }
+    return;
+  }
+  if (b.id === "hermesClear") {
+    hermesSessionId = "";
+    const box = $("#hermesAnsBox");
+    if (box) box.hidden = true;
+    if ($("#hermesAnsText")) $("#hermesAnsText").textContent = "";
+    toast("Sesi Hermes direset");
+    return;
+  }
   if (b.id === "clearLog") { await api("/ext/action", { action: "clear_log" }); refresh(); }
+});
+
+let hermesMode = "gemini";
+let hermesSessionId = "";
+let hermesBusy = false;
+
+async function sendAskHermes() {
+  if (hermesBusy) return;
+  const qEl = $("#hermesQ");
+  const q = (qEl?.value || "").trim();
+  if (!q) { toast("Tulis pertanyaan dulu"); qEl?.focus(); return; }
+  const btn = $("#hermesSend"), box = $("#hermesAnsBox"), meta = $("#hermesAnsMeta"), body = $("#hermesAnsText");
+  hermesBusy = true;
+  if (btn) { btn.disabled = true; btn.innerHTML = icon("loader", "spin") + "Kirim"; }
+  if (qEl) qEl.disabled = true;
+  if (box) { box.hidden = false; box.classList.remove("is-err"); }
+  const viaGem = hermesMode === "gemini";
+  if (meta) meta.textContent = viaGem ? "Gemini → Hermes memproses…" : "Hermes memproses…";
+  if (body) body.textContent = "Menunggu balasan…";
+  try {
+    const r = await api("/ext/action", {
+      action: "ask_hermes",
+      question: q,
+      via_gemini: viaGem,
+      session_id: viaGem ? "" : hermesSessionId,
+    });
+    if (!r || !r.ok) {
+      if (box) box.classList.add("is-err");
+      if (meta) meta.textContent = viaGem ? "Gagal lewat Gemini → Hermes" : "Hermes gagal menjawab";
+      if (body) body.textContent = r?.error || "Tidak ada respons";
+    } else {
+      if (!viaGem && r.session_id) hermesSessionId = r.session_id;
+      const secs = r.ms ? ` (${(r.ms / 1000).toFixed(1).replace(".", ",")}d)` : "";
+      const sess = (!viaGem && hermesSessionId) ? " · sesi aktif" : "";
+      if (meta) meta.textContent = (viaGem ? "Gemini → Hermes" : "Hermes") + secs + sess;
+      if (body) body.textContent = r.answer || "(kosong)";
+      if (qEl) qEl.value = "";
+      refresh();
+    }
+  } catch (e) {
+    if (box) box.classList.add("is-err");
+    if (meta) meta.textContent = "Gagal menghubungi server";
+    if (body) body.textContent = String(e || "error");
+  } finally {
+    hermesBusy = false;
+    if (btn) { btn.disabled = false; btn.innerHTML = icon("send") + "Kirim"; }
+    if (qEl) qEl.disabled = false;
+  }
+}
+
+document.addEventListener("keydown", (ev) => {
+  if (ev.target?.id === "hermesQ" && ev.key === "Enter" && (ev.ctrlKey || !ev.shiftKey)) {
+    ev.preventDefault();
+    sendAskHermes();
+  }
 });
 
 document.addEventListener("change", (ev) => {
