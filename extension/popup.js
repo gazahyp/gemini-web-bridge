@@ -1282,9 +1282,10 @@ function render() {
             return `<div class="tools-log-row ${st}" title="${esc(l.err || desc)}"><i></i><span class="tools-log-name">${esc((l.tool || "").replace(/^gwb_/, ""))}</span><span class="tools-log-sum">${esc(desc)}</span><span class="tools-log-ms">${esc(ms)}</span></div>`;
           }).join("")}</div>`
         : `<div class="tools-log-empty">Belum ada eksekusi tool lokal di sesi ini</div>`;
-      const tdHtml = `<div><b>Bridge Tool (${s.settings.local_tools === false ? "nonaktif" : `${tl.tool_count || 24} aktif`})</b> · Obsidian: ${tl.obsidian_exists ? "terhubung" : "tidak ada"}</div>` +
+      const privTxt = tl.is_admin ? "Hak: Admin" : `Hak: User · <button type="button" class="link" id="reqAdminBtn" data-tip="Buka ulang Gemini Web Bridge sebagai Administrator via dialog UAC resmi Windows">Jalankan Admin (UAC)</button>`;
+      const tdHtml = `<div><b>Bridge Tool (${s.settings.local_tools === false ? "nonaktif" : `${tl.tool_count || 34} aktif`})</b> · ${privTxt} · Obsidian: ${tl.obsidian_exists ? "terhubung" : "tidak ada"}</div>` +
         (tl.cwd ? `<div class="tools-cwd" title="${esc(tl.cwd)}">CWD: <span>${esc(tl.cwd)}</span></div>` : "") +
-        `<div class="tools-tags"><span>File &amp; Folder</span><span>Terminal &amp; Python</span><span>Web &amp; Fetch</span><span>Screenshot &amp; Clipboard</span><span>Hermes &amp; Memory</span><span>Todo &amp; Notify</span><span>Obsidian</span>${mcps || '<span>0 MCP</span>'}</div>` +
+        `<div class="tools-tags"><span>File &amp; Folder</span><span>Terminal &amp; Python</span><span>Services &amp; Tasks</span><span>Registry &amp; Startup</span><span>Hardware &amp; Power</span><span>Winget &amp; Env</span><span>Mouse &amp; Keyboard</span><span>Git &amp; Archive</span><span>Web &amp; Fetch</span><span>Screenshot &amp; OCR</span><span>Obsidian &amp; Hermes</span>${mcps || '<span>0 MCP</span>'}</div>` +
         logsHtml;
       if (td.dataset.sig !== tdHtml) {
         td.dataset.sig = tdHtml;
@@ -1911,6 +1912,14 @@ document.addEventListener("click", async (ev) => {
       }
       return;
     }
+  }
+  if (b.id === "reqAdminBtn") {
+    toast("Memunculkan dialog UAC Windows resmi…");
+    try {
+      const r = await api("/ext/action", { action: "request_admin" });
+      toast(r?.ok ? "Dialog UAC ditampilkan — ikuti konfirmasi Windows" : (r?.error || r?.note || "UAC dibatalkan"));
+    } catch (_) { toast("Gagal memicu dialog UAC"); }
+    return;
   }
   if (b.id === "lanToggleBtn") {
     const next = !(state?.connectivity?.lan_access);

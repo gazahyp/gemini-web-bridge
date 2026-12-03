@@ -1,7 +1,7 @@
 // Gemini Web Bridge — content script on gemini.google.com: types a prompt, waits, returns the answer as markdown.
 (() => {
   // re-injection after an extension reload must win over the orphaned old script
-  const GWB_VER = "2.45";
+  const GWB_VER = "2.47";
   const HAS_EXT = typeof chrome !== "undefined" && !!chrome.runtime?.id;
   if (window.__gwbLoaded === GWB_VER) return;
   window.__gwbLoaded = GWB_VER;
@@ -934,14 +934,21 @@
     return res;
   }
 
-  // ---- Gemini model/mode picker (Fast / Thinking / Pro)
+  // ---- Gemini model/mode picker (Fast / Thinking / Pro / Otomatis / Hydrogen / Neon)
   const MODE_BTN = [
+    '[data-test-id="bard-mode-menu-button"] button',
     '[data-test-id="bard-mode-menu-button"]',
     "bard-mode-switcher button",
+    '[data-test-id*="mode-switcher"] button',
+    '[data-test-id*="model-picker"] button',
+    '[data-test-id*="bard-mode"] button',
     'button[aria-label*="mode picker" i]',
     'button[aria-label*="model" i]',
     'button[aria-label*="Pilih model" i]',
+    'button[aria-label*="Select model" i]',
     "button.input-area-switch",
+    'bard-mode-switcher [role="button"]',
+    'button[aria-haspopup="menu"].mat-mdc-menu-trigger',
   ];
   const MODE_KEYS = {
     pro: [/^\s*pro\b/i, /\bpro\b/i],
@@ -950,25 +957,58 @@
   };
   function modeButton() {
     let b = first(MODE_BTN);
-    // mobile layout (small/minimized window): data-test-id sits on a <gem-button> wrapper -> use the real <button>
-    if (b && b.tagName !== "BUTTON") b = b.querySelector("button") || b;
+    if (!b) {
+      // Check hidden/inside shadow DOM wrappers (Angular Material wraps interactive <button> inside custom tags)
+      for (const s of MODE_BTN) {
+        for (const el of deepAll(document, s)) {
+          if (el.isConnected && getComputedStyle(el).display !== "none" && getComputedStyle(el).visibility !== "hidden") {
+            b = el;
+            break;
+          }
+        }
+        if (b) break;
+      }
+    }
+    // mobile/compact layout: data-test-id may sit on <gem-button> wrapper -> drill down to inner <button>
+    if (b && b.tagName !== "BUTTON") b = b.querySelector("button, [role='button']") || b;
     if (b) return b;
-    // fallback: a visible button near the input whose text looks like a mode name
-    const re = /^(otomatis|auto|fast|flash|thinking|pro|cepat|berpikir|hydrogen|neon|gemini)/i;
-    return [...document.querySelectorAll("button")].find((x) => visible(x) && re.test((x.innerText || "").trim())) || null;
+    // fallback: a button anywhere near composer/header whose text looks like a model tier name
+    const re = /^(otomatis|auto|fast|flash|thinking|pro|cepat|berpikir|hydrogen|neon|gemini)\b/i;
+    return [...document.querySelectorAll("button, [role='button']")].find((x) => visible(x) && re.test(txt(x)))
+      || [...document.querySelectorAll("button, [role='button']")].find((x) => x.isConnected && getComputedStyle(x).display !== "none" && re.test(txt(x)))
+      || null;
+  }
+  async function waitForModeButton(ms = 2200) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      const b = modeButton();
+      if (b && txt(b)) return b;
+      await sleep(120);
+    }
+    return modeButton();
   }
   function realClick(el) {
-    el.scrollIntoView({ block: "center" });
+    try { el.scrollIntoView({ block: "center" }); } catch (_) {}
     const r = el.getBoundingClientRect();
-    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-    if (hit && el.contains(hit)) el = hit; // deepest element gets the events, like a real click
-    const o = { bubbles: true, cancelable: true, composed: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0, pointerId: 1, pointerType: "mouse", isPrimary: true };
-    el.dispatchEvent(new PointerEvent("pointerdown", o));
-    el.dispatchEvent(new MouseEvent("mousedown", o));
-    el.focus?.();
-    el.dispatchEvent(new PointerEvent("pointerup", o));
-    el.dispatchEvent(new MouseEvent("mouseup", o));
-    el.dispatchEvent(new MouseEvent("click", o));
+    let target = el;
+    if (r.width > 0 && r.height > 0) {
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (hit && el.contains(hit)) target = hit;
+    }
+    const cx = r.width > 0 ? r.left + r.width / 2 : 1;
+    const cy = r.height > 0 ? r.top + r.height / 2 : 1;
+    const o = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, button: 0, pointerId: 1, pointerType: "mouse", isPrimary: true };
+    for (const node of (target !== el ? [target, el] : [el])) {
+      try {
+        node.dispatchEvent(new PointerEvent("pointerdown", o));
+        node.dispatchEvent(new MouseEvent("mousedown", o));
+        node.focus?.();
+        node.dispatchEvent(new PointerEvent("pointerup", o));
+        node.dispatchEvent(new MouseEvent("mouseup", o));
+        node.dispatchEvent(new MouseEvent("click", o));
+      } catch (_) {}
+    }
+    try { el.click(); } catch (_) {}
   }
   function keyPress(el, key) {
     el.focus?.();
@@ -977,44 +1017,76 @@
     el.dispatchEvent(new KeyboardEvent("keydown", o));
     el.dispatchEvent(new KeyboardEvent("keyup", o));
   }
+  const MENU_OPT_SEL = '[data-mode-id], [role="menuitem"], [role="menuitemradio"], [role="option"], .mat-mdc-menu-item, bard-mode-list-button button, gem-menu-item, [gemmenuitem]';
   function menuRoot(btn) {
     const id = btn?.getAttribute("aria-controls") || btn?.closest("[aria-controls]")?.getAttribute("aria-controls");
-    return (id && document.getElementById(id)) || document.querySelector('gem-menu[data-test-id="gem-mode-menu"]')
+    return (id && document.getElementById(id))
+      || document.querySelector(".cdk-overlay-container .cdk-overlay-pane")
+      || document.querySelector('mat-bottom-sheet-container, .mat-bottom-sheet-container, gem-bottom-sheet')
       || [...document.querySelectorAll("gem-menu")].find((m) => m.querySelector("[data-mode-id]"))
-      || document.querySelector(".cdk-overlay-container") || document.body;
+      || document.querySelector('gem-menu[data-test-id="gem-mode-menu"]')
+      || document.querySelector(".cdk-overlay-container")
+      || document.body;
   }
   function menuOptions(btn) {
-    const root = menuRoot(btn || modeButton());
-    const els = [...root.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"], .mat-mdc-menu-item, bard-mode-list-button button, gem-menu-item, [gemmenuitem]')];
-    // background tabs may report zero-size rects; accept attached, non-hidden nodes
-    return els.filter((e) => e.isConnected && getComputedStyle(e).display !== "none" && txt(e));
+    const b = btn || modeButton();
+    const roots = [
+      menuRoot(b),
+      document.querySelector(".cdk-overlay-container"),
+      document.querySelector("mat-bottom-sheet-container, .mat-bottom-sheet-container, gem-bottom-sheet"),
+    ].filter(Boolean);
+    const seen = new Set();
+    const out = [];
+    const addFrom = (root, sel) => {
+      for (const e of deepAll(root, sel)) {
+        if (seen.has(e)) continue;
+        seen.add(e);
+        if (!e.isConnected || getComputedStyle(e).display === "none" || !txt(e)) continue;
+        if (b && (e === b || b.contains(e) || e.contains(b))) continue;
+        out.push(e);
+      }
+    };
+    for (const r of roots) addFrom(r, MENU_OPT_SEL);
+    // Ultimate global fallback: Angular renders [data-mode-id] only inside the model switcher popup/sheet
+    if (!out.length) addFrom(document, "[data-mode-id], bard-mode-list-button button, gem-bottom-sheet [role='menuitem'], gem-menu [role='menuitem'], gem-menu [role='menuitemradio']");
+    return out;
   }
   const txt = (el) => (el?.innerText || el?.textContent || "").replace(/\s+/g, " ").trim();
+  function isMenuOpen(btn) {
+    return btn?.getAttribute("aria-expanded") === "true"
+      || !!document.querySelector('.cdk-overlay-pane, mat-bottom-sheet-container, .mat-bottom-sheet-container, gem-bottom-sheet');
+  }
   async function openModeMenu() {
-    const btn = modeButton();
+    acceptConsentDialog();
+    const btn = await waitForModeButton(1800);
     if (!btn) return null;
+    const inner = btn.querySelector("span, [class*='label'], [class*='title']") || btn;
     const tries = [
       ["click", () => realClick(btn)],
+      ["innerClick", () => { if (inner !== btn) realClick(inner); else btn.click(); }],
       ["Enter", () => keyPress(btn, "Enter")],
       [" ", () => keyPress(btn, " ")],
       ["ArrowDown", () => keyPress(btn, "ArrowDown")],
     ];
     for (const [how, fn] of tries) {
       fn();
-      for (let i = 0; i < 10; i++) {
-        await sleep(80);
+      for (let i = 0; i < 12; i++) {
+        await sleep(90);
         const opts = menuOptions(btn);
-        if (opts.length || btn.getAttribute("aria-expanded") === "true") {
+        if (opts.length) {
           await sleep(120);
           return { btn, opts: menuOptions(btn), how };
         }
+        if (btn.getAttribute("aria-expanded") === "true" && i === 5) await sleep(150);
       }
     }
     return { btn, opts: [], how: null };
   }
   function closeMenu() {
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    document.querySelector(".cdk-overlay-backdrop")?.click();
+    const b = modeButton();
+    if (!isMenuOpen(b)) return;
+    try { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (_) {}
+    try { document.querySelector(".cdk-overlay-backdrop")?.click(); } catch (_) {}
   }
   async function probeModes() {
     const r = await openModeMenu();
@@ -1072,19 +1144,30 @@
     if (modelShown && (!want.effort || lastMode === key)) return { ok: true, already: true, label: curTxt };
 
     let r = null;
-    for (let k = 0; k < 6; k++) { // tab may still be hydrating right after load
-      if (k) { closeMenu(); await sleep(550); }
+    for (let k = 0; k < 10; k++) { // tab may still be hydrating or resizing right after load
+      const curNow = modeButton();
+      const curNowTxt = txt(curNow);
+      if (curNowTxt && MODEL_RE[want.model].some((re) => re.test(curNowTxt)) && (!want.effort || lastMode === key)) {
+        return { ok: true, already: true, label: curNowTxt };
+      }
+      if (k) {
+        closeMenu();
+        await sleep(Math.min(1100, 220 + k * 140));
+      }
       r = await openModeMenu();
-      if (r && r.opts.some((o) => o.getAttribute("data-mode-id"))) break;
+      if (r && r.opts.length) break;
     }
     if (!r || !r.opts.length) {
       closeMenu();
-      if (want.model === "auto" || curTxt) return { ok: true, skipped: true, label: curTxt };
-      return { ok: false, error: "menu model Gemini tidak terbuka" };
+      if (signedOut()) return { ok: false, error: "belum login Gemini" };
+      // Never block or abort the user prompt solely because the optional model dropdown overlay couldn't open;
+      // Gemini's active default model is ready in the composer.
+      return { ok: true, skipped: true, reason: "menu_unavailable_used_default", label: txt(modeButton()) || curTxt };
     }
     const modelItems = r.opts.filter((o) => o.getAttribute("data-mode-id"));
-    const unlocked = modelItems.filter((o) => !/upsell/i.test(o.getAttribute("data-mode-id") || ""));
-    const pool = unlocked.length ? unlocked : modelItems;
+    const items = modelItems.length ? modelItems : r.opts;
+    const unlocked = items.filter((o) => !/upsell/i.test(o.getAttribute("data-mode-id") || ""));
+    const pool = unlocked.length ? unlocked : items;
     const fallbacks = want.model === "neon" ? ["neon", "auto", "hydrogen"] : want.model === "hydrogen" ? ["hydrogen", "auto", "neon"] : ["auto", "hydrogen", "neon"];
     let pick = null;
     for (const mName of fallbacks) {
@@ -1094,7 +1177,7 @@
     if (!pick && unlocked.length) pick = unlocked[0];
     if (!pick || /upsell/i.test(pick.getAttribute("data-mode-id") || "")) {
       closeMenu();
-      return { ok: false, error: `model '${want.model}' tidak tersedia di akun ini (${modelItems.map(txt).join(" | ").slice(0, 200)})` };
+      return { ok: true, skipped: true, reason: "no_matching_unlocked_mode", label: txt(modeButton()) || curTxt };
     }
     if (!isChecked(pick)) {
       realClick(pick);
@@ -1337,13 +1420,13 @@
     lastStableKey = "";
   }
 
-  const PC_HINT_RE = /(?:[a-z]:\\|~\/|\bgwb_\w+|\b(?:leptop\w*|laptop\w*|komputer\w*|pcku|pc\s+(?:ini|saya|ku|gw|gue)|my\s+(?:pc|computer|laptop)|device\s+(?:ini|info|status)|perangkat\w*|spek\w*|specs?|terhubung\s+(?:ke|dgn|dengan)\s*(?:pc|laptop|bridge|komputer)?|terkoneksi|bridge\s*(?:pc|status)|cmd|powershell|terminal|screenshot|tangkap layar|clipboard|voice ?note|obsidian|hermes\s*(?:memori|vault|skill)|mcp|todo|disk|ssd|hdd|baterai\w*|battery)\b|(?:baca|tulis|edit|hapus|simpan|buat(?:kan)?|bikin(?:kan)?|cek(?:in)?|liat(?:in)?|lihat(?:in)?|periksa|buka|tutup|jalankan|run)\s+(?:\w+\s+){0,2}\b(?:file\w*|folder\w*|direktori|desktop|downloads|documents|dokumen|aplikasi|app|jendela|window|volume|wifi|jaringan|proses|process|notepad|python|script|skrip|memori|catatan)\b)/i;
-  const DEVICE_PREFLIGHT_RE = /\b(?:leptop\w*|laptop\w*|komputer\w*|pcku|perangkat\w*|spek\w*|specs?|baterai\w*|battery|uptime|bridge\s*status|(?:ram|cpu|gpu)\s+(?:pc|laptop|komputer|saya|ku|nya)|(?:cek|liat|lihat|periksa|status)\s+(?:\w+\s+){0,2}(?:pc|laptop|komputer|device|perangkat|ram|cpu|gpu|disk|wifi|jaringan|ip|bridge))\b/i;
+  const PC_HINT_RE = /(?:[a-z]:\\|~\/|\bgwb_\w+|\b(?:leptop\w*|laptop\w*|komputer\w*|pcku|pc\s+(?:ini|saya|ku|gw|gue)|my\s+(?:pc|computer|laptop)|device\s+(?:ini|info|status)|perangkat\w*|spek\w*|specs?|terhubung\s+(?:ke|dgn|dengan)\s*(?:pc|laptop|bridge|komputer)?|terkoneksi|bridge\s*(?:pc|status)|cmd|powershell|terminal|screenshot|tangkap layar|clipboard|voice ?note|obsidian|hermes\s*(?:memori|vault|skill)|mcp|todo|disk|ssd|hdd|baterai\w*|battery|service\w*|servis|layanan|startup|registri|registry|winget|brightness|kecerahan|power ?plan|hotkey|event ?log|admin|uac)\b|(?:baca|tulis|edit|ubah|perbaiki|fix|pasang|install|hapus|simpan|buat(?:kan)?|bikin(?:kan)?|cek(?:in)?|liat(?:in)?|lihat(?:in)?|periksa|buka|tutup|jalankan|run|ekstrak|zip|unzip|download|unduh|klik|click|ketik|type|scroll)\s+(?:\w+\s+){0,2}\b(?:file\w*|folder\w*|direktori|desktop|downloads|documents|dokumen|aplikasi|app|jendela|window|volume|wifi|jaringan|proses|process|notepad|python|script|skrip|memori|catatan|git|repo|service\w*|startup|registri|registry|winget|env|mouse|keyboard|layar|brightness|daya|audio)\b)/i;
+  const DEVICE_PREFLIGHT_RE = /\b(?:leptop\w*|laptop\w*|komputer\w*|pcku|perangkat\w*|spek\w*|specs?|baterai\w*|battery|uptime|bridge\s*status|(?:ram|cpu|gpu)\s+(?:pc|laptop|komputer|saya|ku|nya)|(?:cek|liat|lihat|periksa|status)\s+(?:\w+\s+){0,2}(?:pc|laptop|komputer|device|perangkat|ram|cpu|gpu|disk|wifi|jaringan|ip|bridge|admin|hak akses))\b/i;
 
   const BRIDGE_FOOTER = [
     "[GWB_PC_BRIDGE — DESKTOP CLIENT RUNTIME]",
     "Context: You are running inside the user's Windows desktop client (`Gemini Web Bridge`). Emitting a ```tool_call``` JSON block asks the desktop client to execute the tool on this PC and return `[TOOL RESULT ...]`.",
-    "Available tools: gwb_read_device(), gwb_bridge_status(), gwb_list_dir(path*), gwb_read_file(path*), gwb_write_file(path*,content*), gwb_edit_file(path*,old_text*,new_text*), gwb_manage_file(action*,path*,dest), gwb_search_files(pattern*,root), gwb_run_cmd(command*,shell), gwb_python(code*), gwb_processes(action*,filter), gwb_network_info(action*,target), gwb_screenshot(), gwb_clipboard(action*,text), gwb_open(target*), gwb_app_launch(app*), gwb_window_control(action*,title), gwb_volume(action*), gwb_weather(location*), gwb_ocr(image_path*), gwb_qrcode(data*), gwb_media_tools(action*,path*), gwb_voice_note(text*), gwb_notify(title*,message*), gwb_web_search(query*), gwb_web_fetch(url*), gwb_memory(action*,entry), gwb_todo(action*,text), gwb_obsidian_search/read/write, gwb_mcp_list/call, gwb_ask_hermes(question*).",
+    "Available tools: gwb_read_device(), gwb_bridge_status(), gwb_list_dir(path*), gwb_read_file(path*), gwb_write_file(path*,content*), gwb_edit_file(path*,old_text*,new_text*), gwb_manage_file(action*,path*,dest), gwb_search_files(pattern*,root), gwb_run_cmd(command*,shell), gwb_python(code*), gwb_processes(action*,filter), gwb_services(action*,name), gwb_env_packages(action*,name,pkg_id), gwb_hardware_power(action*,level), gwb_registry_startup(action*,path,name), gwb_input_control(action*,x,y,keys,text), gwb_git_repo(action*,repo_path), gwb_archive_download(action*,source,url), gwb_privileges(action*,command), gwb_network_info(action*,target), gwb_screenshot(), gwb_clipboard(action*,text), gwb_open(target*), gwb_app_launch(app*), gwb_window_control(action*,title), gwb_volume(action*), gwb_weather(location*), gwb_ocr(image_path*), gwb_qrcode(data*), gwb_media_tools(action*,path*), gwb_voice_note(text*), gwb_notify(title*,message*), gwb_web_search(query*), gwb_web_fetch(url*), gwb_memory(action*,entry), gwb_todo(action*,text), gwb_obsidian_search/read/write, gwb_mcp_list/call, gwb_ask_hermes(question*).",
     'How to handle: Execute requested PC checks, file reads/edits, and commands directly via ```tool_call\n{"name":"TOOL_NAME","arguments":{...}}\n``` without asking unnecessary permission or confirmation; if `[HASIL TOOL BRIDGE]` is already attached above, answer concisely using that live host output.]',
   ].join("\n");
 
@@ -1375,7 +1458,7 @@
     }
     pill.style.opacity = bridgePaused ? "0.55" : "1";
     pill.style.borderColor = bridgePaused ? "rgba(148,163,184,.3)" : "rgba(129,140,248,.5)";
-    pill.textContent = text || (bridgePaused ? "Bridge PC: Nonaktif" : "Bridge PC: Aktif (33 Tool)");
+    pill.textContent = text || (bridgePaused ? "Bridge PC: Nonaktif" : "Bridge PC: Aktif (41 Tool)");
   }
 
   function collapseBridgeUserBubbles() {
@@ -1388,7 +1471,7 @@
         const t = (el.innerText || el.textContent || "").trim();
         if (!hideRest && (t.startsWith("[GWB_PC_BRIDGE") || t.startsWith("[HASIL TOOL BRIDGE"))) {
           hideRest = true;
-          el.textContent = t.startsWith("[HASIL TOOL BRIDGE") ? "⚡ Hasil tool PC lokal dikirim ke Gemini" : "⚡ Terhubung ke Bridge PC Lokal (33 tool)";
+          el.textContent = t.startsWith("[HASIL TOOL BRIDGE") ? "⚡ Hasil tool PC lokal dikirim ke Gemini" : "⚡ Terhubung ke Bridge PC Lokal (41 tool)";
           el.style.cssText = "display:inline-block;margin-top:6px;padding:2px 8px;border-radius:999px;font-size:11px;color:#a5b4fc;background:rgba(99,102,241,.16);border:1px solid rgba(129,140,248,.32);";
           continue;
         }

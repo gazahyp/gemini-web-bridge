@@ -1583,6 +1583,8 @@ async def ext_action(req: Request):
     if act == "sync_hermes":
         res = await sync_hermes(force=True)
         return {"ok": True, "hermes": res}
+    if act == "request_admin":
+        return await asyncio.to_thread(local_tools.execute, "gwb_privileges", {"action": "request_admin"})
     if act == "stop_ask_hermes":
         req_id = str(data.get("req_id") or "").strip()
         stopped_cli = await asyncio.to_thread(local_tools.stop_hermes, req_id)
@@ -2483,7 +2485,7 @@ How to reply:
 ```
 - Notepad/editors: write content via file tool first, then open the saved file (avoid GUI SendKeys).
 - Images, audio, video & attachments: view/listen/read attached files directly. For image creation/editing, generate natively via Gemini Web Imagen (never paste web search links). For files/media created by local tools, put `MEDIA:C:/path/to/file.ext` on its own line.
-- Host telemetry & local actions: use `gwb_read_device`, `gwb_bridge_status`, `gwb_run_cmd`, `gwb_list_dir`, or declared client tools whenever local PC data or actions are needed.
+- Host telemetry & local actions: use `gwb_read_device`, `gwb_bridge_status`, `gwb_run_cmd`, `gwb_list_dir`, `gwb_services`, `gwb_env_packages`, `gwb_hardware_power`, `gwb_registry_startup`, `gwb_input_control`, `gwb_git_repo`, `gwb_archive_download`, `gwb_privileges`, or declared client tools whenever local PC data or actions are needed. For elevation requests (`admin`), never attempt bypasses; report `gwb_privileges(action="status")` or trigger an official Windows UAC prompt via `gwb_privileges(action="request_admin")` when authorized.
 - Direct execution policy: Act autonomously — execute requested checks, file edits, commands, and multi-step work immediately using tools instead of asking permission/confirmation ("Mau saya kerjakan?"), proposing manual steps, or calling `clarify` for inferable details. Reserve `clarify` strictly for genuinely ambiguous blocking choices.
 - Never invent tool outputs. If no tool is needed or the task is complete, answer concisely with verified results.
 
@@ -3248,8 +3250,9 @@ _ASK_LOCAL_TOOL_HINT_PAT = re.compile(
     r"(?:[a-z]:\\|~/|\./)|\bgwb_\w+|"
     r"\b(?:cmd|powershell|terminal|desktop|downloads|documents|dokumen|screenshot|tangkap layar|clipboard|"
     r"voice ?note|kirim suara|tts|hermes|obsidian|vault|mcp|todo|baterai\w*|battery|terhubung|terkoneksi|bridge|"
-    r"leptop\w*|laptop\w*|pcku|perangkat\w*|spek\w*|nvme|ssd|hdd|wifi|ping|notepad|clarify)\b|"
-    r"\b(?:cek(?:in)?|liat(?:in)?|lihat(?:in)?|periksa|baca|tulis|edit|ubah|perbaiki|fix|pasang|install|hubungkan|sambungkan|buat(?:kan)?|bikin(?:kan)?|hapus|pindah|copy|salin|buka|launch|jalankan|eksekusi|mute|kill|cari|resize|compress|kompres|konversi|convert|potong|trim|crop|extract)\s+(?:\w+\s+){0,2}\b(?:file\w*|folder\w*|direktori|directory|path|pc|laptop|komputer|device|aplikasi|app|config|jendela|window|volume|musik|lagu|proses|process|cuaca|weather|suhu|qr ?code|ocr|jaringan|network|port|ip|ram|cpu|gpu|disk|python|script|skrip|web|google|internet)\b|"
+    r"leptop\w*|laptop\w*|pcku|perangkat\w*|spek\w*|nvme|ssd|hdd|wifi|ping|notepad|clarify|"
+    r"service\w*|servis|layanan|startup|registri|registry|winget|brightness|kecerahan|power ?plan|hotkey|event ?log|admin|uac)\b|"
+    r"\b(?:cek(?:in)?|liat(?:in)?|lihat(?:in)?|periksa|baca|tulis|edit|ubah|perbaiki|fix|pasang|install|hubungkan|sambungkan|buat(?:kan)?|bikin(?:kan)?|hapus|pindah|copy|salin|buka|launch|jalankan|eksekusi|mute|kill|cari|resize|compress|kompres|konversi|convert|potong|trim|crop|extract|ekstrak|zip|unzip|download|unduh|klik|click|ketik|type|scroll)\s+(?:\w+\s+){0,2}\b(?:file\w*|folder\w*|direktori|directory|path|pc|laptop|komputer|device|aplikasi|app|config|jendela|window|volume|musik|lagu|proses|process|cuaca|weather|suhu|qr ?code|ocr|jaringan|network|port|ip|ram|cpu|gpu|disk|python|script|skrip|web|google|internet|git|repo|service\w*|startup|registry|registri|winget|env|mouse|keyboard|layar|brightness|daya|audio)\b|"
     r"https?://",
     re.I,
 )

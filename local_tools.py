@@ -1,6 +1,7 @@
 """Built-in local filesystem, terminal, Obsidian vault, and MCP tools for direct Bridge chat."""
 from __future__ import annotations
 
+import base64
 import ctypes
 import json
 import os
@@ -12,6 +13,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import zipfile
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -20,6 +22,10 @@ from typing import Any
 import urllib.parse
 import urllib.request
 import webbrowser
+if os.name == "nt":
+    import winreg
+else:  # pragma: no cover
+    winreg = None
 
 HERE = Path(__file__).resolve().parent
 
@@ -164,8 +170,19 @@ def default_device_reader() -> dict[str, Any]:
         "disk_free_gb": round(disk.free / (1024 ** 3), 1),
         "battery": battery,
         "uptime_min": uptime_min,
+        "is_admin": _is_admin(),
         "time": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
+
+
+def _is_admin() -> bool:
+    """Return True if the current process runs with Windows Administrator privileges."""
+    if os.name != "nt":
+        return bool(hasattr(os, "geteuid") and os.geteuid() == 0)
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
 
 
 def get_status() -> dict[str, Any]:
@@ -179,6 +196,7 @@ def get_status() -> dict[str, Any]:
         "tool_names": sorted(LOCAL_TOOL_NAMES),
         "cwd": str(_get_term_cwd()),
         "hermes_cli": bool(_find_hermes_exe()),
+        "is_admin": _is_admin(),
     }
 
 
@@ -1678,6 +1696,496 @@ def _run_network_info(action: str = "summary", host: str = "", port: int = 0) ->
     return {"ok": False, "error": f"action jaringan tidak valid: {act}"}
 
 
+def _ps_run(script: str, timeout_s: int = 18) -> subprocess.CompletedProcess:
+    full = "$OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8;\n" + script
+    enc = base64.b64encode(full.encode("utf-16le")).decode("ascii")
+    return subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=max(3, min(120, int(timeout_s or 18))),
+        creationflags=NO_WINDOW,
+    )
+
+
+def _ps_json(script: str, timeout_s: int = 18) -> dict[str, Any]:
+    pr = _ps_run(script, timeout_s=timeout_s)
+    out = (pr.stdout or "").strip()
+    if pr.returncode != 0 and not out:
+        return {"ok": False, "error": (pr.stderr or f"powershell rc={pr.returncode}").strip()[:400]}
+    if not out:
+        return {"ok": pr.returncode == 0, "data": None}
+    try:
+        return {"ok": pr.returncode == 0, "data": json.loads(out)}
+    except Exception:
+        return {"ok": pr.returncode == 0, "output": out[-3000:], "stderr": (pr.stderr or "")[-600:]}
+
+
+def _run_services(action: str = "list", name: str = "", filt: str = "", limit: int = 40) -> dict[str, Any]:
+    if os.name != "nt":
+        return {"ok": False, "error": "khusus Windows"}
+    act = (action or "list").strip().lower()
+    lim = max(1, min(120, int(limit or 40)))
+    nm = (name or "").strip()
+    flt = (filt or "").strip()
+    if act == "list":
+        f_esc = flt.replace("'", "''")
+        where = f"| Where-Object {{ $_.Name -like '*{f_esc}*' -or $_.DisplayName -like '*{f_esc}*' }}" if flt else ""
+        r = _ps_json(f"Get-Service {where} | Sort-Object Status,Name | Select-Object -First {lim} Name,DisplayName,@{{n='Status';e={{$_.Status.ToString()}}}},@{{n='StartType';e={{$_.StartType.ToString()}}}} | ConvertTo-Json -Compress")
+        items = r.get("data") or []
+        if isinstance(items, dict):
+            items = [items]
+        return {"ok": bool(r.get("ok")), "count": len(items), "services": items, "error": r.get("error")}
+    if act in ("status", "start", "stop", "restart"):
+        if not nm or not re.fullmatch(r"[A-Za-z0-9._\-$ ]{1,120}", nm):
+            return {"ok": False, "error": "nama service tidak valid"}
+        n_esc = nm.replace("'", "''")
+        if act == "status":
+            r = _ps_json(f"$s=Get-Service -Name '{n_esc}' -ErrorAction Stop; [pscustomobject]@{{Name=$s.Name;DisplayName=$s.DisplayName;Status=$s.Status.ToString();StartType=$s.StartType.ToString();CanStop=$s.CanStop}} | ConvertTo-Json -Compress")
+            return {"ok": bool(r.get("ok")), "service": r.get("data"), "error": r.get("error")}
+        cmd_map = {"start": "Start-Service", "stop": "Stop-Service", "restart": "Restart-Service"}
+        r = _ps_json(f"{cmd_map[act]} -Name '{n_esc}' -ErrorAction Stop; $s=Get-Service -Name '{n_esc}'; [pscustomobject]@{{Name=$s.Name;Status=$s.Status.ToString()}} | ConvertTo-Json -Compress", timeout_s=25)
+        if not r.get("ok") and not _is_admin() and "access" in str(r.get("error") or "").lower():
+            r["hint"] = "Operasi service sistem ini memerlukan hak Admin (UAC); panggil gwb_privileges(action='request_admin') bila user menyetujui."
+        return r
+    if act == "tasks_list":
+        f_esc = flt.replace("'", "''")
+        where = f"| Where-Object {{ $_.TaskName -like '*{f_esc}*' -or $_.TaskPath -like '*{f_esc}*' }}" if flt else ""
+        r = _ps_json(f"Get-ScheduledTask {where} | Select-Object -First {lim} TaskName,TaskPath,@{{n='State';e={{$_.State.ToString()}}}} | ConvertTo-Json -Compress")
+        items = r.get("data") or []
+        if isinstance(items, dict):
+            items = [items]
+        return {"ok": bool(r.get("ok")), "count": len(items), "tasks": items, "error": r.get("error")}
+    if act == "task_run":
+        if not nm:
+            return {"ok": False, "error": "nama task wajib diisi"}
+        pr = subprocess.run(["schtasks", "/Run", "/TN", nm], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, creationflags=NO_WINDOW)
+        return {"ok": pr.returncode == 0, "task": nm, "output": (pr.stdout or pr.stderr or "").strip()[:400]}
+    return {"ok": False, "error": f"action service tidak valid: {act}"}
+
+
+def _run_env_packages(action: str = "toolchains", name: str = "", value: str = "", query: str = "", pkg_id: str = "") -> dict[str, Any]:
+    act = (action or "toolchains").strip().lower()
+    if act == "env_list":
+        flt = (query or name or "").strip().lower()
+        items = {k: v for k, v in sorted(os.environ.items()) if not flt or flt in k.lower()}
+        return {"ok": True, "count": len(items), "env": dict(list(items.items())[:80])}
+    if act == "env_get":
+        k = (name or "").strip()
+        if not k:
+            return {"ok": False, "error": "nama variabel wajib diisi"}
+        return {"ok": True, "name": k, "value": os.environ.get(k), "exists": k in os.environ}
+    if act == "env_set_user":
+        if os.name != "nt" or not name.strip():
+            return {"ok": False, "error": "nama variabel Windows wajib diisi"}
+        k = name.strip()
+        n_esc = k.replace("'", "''")
+        v_esc = str(value or "").replace("'", "''")
+        r = _ps_json(f"[Environment]::SetEnvironmentVariable('{n_esc}', '{v_esc}', 'User'); [pscustomobject]@{{name='{n_esc}';scope='User'}} | ConvertTo-Json -Compress")
+        os.environ[k] = str(value or "")
+        return r
+    if act == "toolchains":
+        tools_bin = ["python", "node", "npm", "git", "uv", "php", "composer", "docker", "winget", "ffmpeg", "ollama"]
+        found = {}
+        for t in tools_bin:
+            p = shutil.which(t)
+            if p:
+                found[t] = p
+        return {"ok": True, "toolchains": found, "python_venv": sys.executable}
+    if act in ("winget_list", "winget_search", "winget_install", "winget_upgrade"):
+        if not shutil.which("winget"):
+            return {"ok": False, "error": "winget tidak tersedia"}
+        args = ["winget"]
+        q = (query or name or pkg_id or "").strip()
+        pid = (pkg_id or name or "").strip()
+        if act == "winget_list":
+            args += ["list"] + ([q] if q else [])
+        elif act == "winget_search":
+            if not q:
+                return {"ok": False, "error": "query pencarian winget wajib diisi"}
+            args += ["search", q, "--accept-source-agreements"]
+        elif act == "winget_install":
+            if not pid:
+                return {"ok": False, "error": "pkg_id winget wajib diisi"}
+            args += ["install", "--id", pid, "--exact", "--accept-package-agreements", "--accept-source-agreements"]
+        else:
+            args += (["upgrade", "--id", pid, "--exact"] if pid else ["upgrade"]) + ["--accept-package-agreements", "--accept-source-agreements"]
+        pr = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90, creationflags=NO_WINDOW)
+        lines = [ln for ln in (pr.stdout or pr.stderr or "").splitlines() if ln.strip() and not set(ln.strip()) <= set("-\\|/ ")]
+        return {"ok": pr.returncode == 0, "returncode": pr.returncode, "output": "\n".join(lines[-50:])[:4000]}
+    return {"ok": False, "error": f"action env/packages tidak valid: {act}"}
+
+
+def _run_hardware_power(action: str = "summary", level: int = -1, plan: str = "") -> dict[str, Any]:
+    if os.name != "nt":
+        return {"ok": False, "error": "khusus Windows"}
+    act = (action or "summary").strip().lower()
+    if act == "summary":
+        r = _ps_json(
+            "$cs=Get-CimInstance Win32_ComputerSystem; "
+            "$gpu=@(Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion,@{n='VRAM_GB';e={[math]::Round($_.AdapterRAM/1GB,2)}}); "
+            "$bat=Get-CimInstance Win32_Battery | Select-Object -First 1 EstimatedChargeRemaining,BatteryStatus; "
+            "$d=@(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Select-Object DeviceID,VolumeName,@{n='TotalGB';e={[math]::Round($_.Size/1GB,1)}},@{n='FreeGB';e={[math]::Round($_.FreeSpace/1GB,1)}}); "
+            "[pscustomobject]@{manufacturer=$cs.Manufacturer;model=$cs.Model;gpus=$gpu;battery=$bat;disks=$d} | ConvertTo-Json -Compress -Depth 4"
+        )
+        return r
+    if act == "disks":
+        r = _ps_json("Get-PhysicalDisk | Select-Object FriendlyName,MediaType,HealthStatus,@{n='SizeGB';e={[math]::Round($_.Size/1GB,1)}} | ConvertTo-Json -Compress")
+        return r
+    if act == "battery":
+        r = _ps_json("Get-CimInstance Win32_Battery | Select-Object Name,EstimatedChargeRemaining,EstimatedRunTime,BatteryStatus | ConvertTo-Json -Compress")
+        return r
+    if act == "brightness_get":
+        return _ps_json("Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness | Select-Object CurrentBrightness,Levels | ConvertTo-Json -Compress")
+    if act == "brightness_set":
+        lvl = max(0, min(100, int(level if level >= 0 else 60)))
+        return _ps_json(f"(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods).WmiSetBrightness(1,{lvl}); [pscustomobject]@{{brightness={lvl}}} | ConvertTo-Json -Compress")
+    if act == "power_plans":
+        pr = subprocess.run(["powercfg", "/list"], stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8, creationflags=NO_WINDOW)
+        return {"ok": pr.returncode == 0, "plans": (pr.stdout or "").strip()[:1500]}
+    if act == "power_plan_set":
+        p = (plan or "").strip()
+        if not re.fullmatch(r"[0-9a-fA-F-]{8,40}", p):
+            return {"ok": False, "error": "GUID power plan tidak valid (ambil GUID via action='power_plans')"}
+        pr = subprocess.run(["powercfg", "/setactive", p], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=8, creationflags=NO_WINDOW)
+        return {"ok": pr.returncode == 0, "guid": p, "stderr": (pr.stderr or "").strip()[:200]}
+    if act == "audio_devices":
+        return _ps_json("Get-PnpDevice -Class AudioEndpoint -Status OK | Select-Object FriendlyName,InstanceId | ConvertTo-Json -Compress")
+    if act == "lock_screen":
+        ok = bool(ctypes.windll.user32.LockWorkStation())
+        return {"ok": ok, "action": "lock_screen"}
+    if act == "display_off":
+        ctypes.windll.user32.SendMessageW(0xFFFF, 0x0112, 0xF170, 2)
+        return {"ok": True, "action": "display_off"}
+    return {"ok": False, "error": f"action hardware/power tidak valid: {act}"}
+
+
+def _split_reg_path(raw: str) -> tuple[Any, str, str]:
+    s = (raw or "").strip().replace("/", "\\")
+    roots = {
+        "HKCU": ("HKCU", winreg.HKEY_CURRENT_USER if winreg else None),
+        "HKEY_CURRENT_USER": ("HKCU", winreg.HKEY_CURRENT_USER if winreg else None),
+        "HKLM": ("HKLM", winreg.HKEY_LOCAL_MACHINE if winreg else None),
+        "HKEY_LOCAL_MACHINE": ("HKLM", winreg.HKEY_LOCAL_MACHINE if winreg else None),
+        "HKCR": ("HKCR", winreg.HKEY_CLASSES_ROOT if winreg else None),
+        "HKEY_CLASSES_ROOT": ("HKCR", winreg.HKEY_CLASSES_ROOT if winreg else None),
+        "HKU": ("HKU", winreg.HKEY_USERS if winreg else None),
+    }
+    head, _, sub = s.partition("\\")
+    canon, hive = roots.get(head.upper(), ("", None))
+    return hive, canon, sub
+
+
+def _run_registry_startup(action: str = "startup_list", path: str = "", name: str = "", value: str = "", kind: str = "REG_SZ", log_name: str = "System", limit: int = 15) -> dict[str, Any]:
+    if os.name != "nt" or not winreg:
+        return {"ok": False, "error": "khusus Windows"}
+    act = (action or "startup_list").strip().lower()
+    if act in ("reg_list", "reg_get", "reg_set_user"):
+        hive, canon, sub = _split_reg_path(path)
+        if hive is None or not sub:
+            return {"ok": False, "error": "path registry harus diawali HKCU\\... atau HKLM\\..."}
+        if act == "reg_list":
+            try:
+                with winreg.OpenKey(hive, sub, 0, winreg.KEY_READ) as k:
+                    nsub, nval, _ = winreg.QueryInfoKey(k)
+                    subkeys = [winreg.EnumKey(k, i) for i in range(min(nsub, 60))]
+                    vals = []
+                    for i in range(min(nval, 60)):
+                        vn, vv, vt = winreg.EnumValue(k, i)
+                        vals.append({"name": vn or "(Default)", "type": vt, "value": str(vv)[:300]})
+                    return {"ok": True, "path": f"{canon}\\{sub}", "subkeys": subkeys, "values": vals}
+            except Exception as e:
+                return {"ok": False, "error": str(e)}
+        if act == "reg_get":
+            try:
+                with winreg.OpenKey(hive, sub, 0, winreg.KEY_READ) as k:
+                    vv, vt = winreg.QueryValueEx(k, name or "")
+                    return {"ok": True, "path": f"{canon}\\{sub}", "name": name or "(Default)", "type": vt, "value": vv}
+            except Exception as e:
+                return {"ok": False, "error": str(e)}
+        if canon != "HKCU":
+            return {"ok": False, "error": "penulisan registry langsung dibatasi aman ke HKCU\\... (lingkup user)"}
+        try:
+            k_type = {"REG_DWORD": winreg.REG_DWORD, "REG_EXPAND_SZ": winreg.REG_EXPAND_SZ}.get((kind or "").upper(), winreg.REG_SZ)
+            val_obj: Any = int(value) if k_type == winreg.REG_DWORD else str(value or "")
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, sub, 0, winreg.KEY_SET_VALUE) as k:
+                winreg.SetValueEx(k, name or "", 0, k_type, val_obj)
+            return {"ok": True, "path": f"HKCU\\{sub}", "name": name, "value": val_obj}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+    run_sub = r"Software\Microsoft\Windows\CurrentVersion\Run"
+    if act == "startup_list":
+        entries = []
+        for lbl, h in (("HKCU", winreg.HKEY_CURRENT_USER), ("HKLM", winreg.HKEY_LOCAL_MACHINE)):
+            try:
+                with winreg.OpenKey(h, run_sub, 0, winreg.KEY_READ) as k:
+                    _, nval, _ = winreg.QueryInfoKey(k)
+                    for i in range(nval):
+                        vn, vv, _ = winreg.EnumValue(k, i)
+                        entries.append({"scope": lbl, "name": vn, "command": str(vv)})
+            except Exception:
+                pass
+        st_dir = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+        if st_dir.is_dir():
+            for it in st_dir.iterdir():
+                entries.append({"scope": "StartupFolder", "name": it.name, "command": str(it)})
+        return {"ok": True, "count": len(entries), "startup": entries}
+    if act == "startup_add":
+        if not name.strip() or not value.strip():
+            return {"ok": False, "error": "name dan value perintah startup wajib diisi"}
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, run_sub, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, name.strip(), 0, winreg.REG_SZ, value.strip())
+        return {"ok": True, "added": name.strip(), "command": value.strip()}
+    if act == "startup_remove":
+        if not name.strip():
+            return {"ok": False, "error": "name startup yang dihapus wajib diisi"}
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, run_sub, 0, winreg.KEY_SET_VALUE) as k:
+                winreg.DeleteValue(k, name.strip())
+            return {"ok": True, "removed": name.strip()}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+    if act == "event_logs":
+        ln = "Application" if str(log_name).lower().startswith("app") else "System"
+        lim = max(1, min(50, int(limit or 15)))
+        r = _ps_json(f"Get-WinEvent -FilterHashtable @{{LogName='{ln}';Level=1,2,3}} -MaxEvents {lim} -ErrorAction SilentlyContinue | Select-Object @{{n='Time';e={{$_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')}}}},LevelDisplayName,ProviderName,Id,@{{n='Msg';e={{($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(180,($_.Message -replace '\\s+',' ').Length))}}}} | ConvertTo-Json -Compress")
+        items = r.get("data") or []
+        if isinstance(items, dict):
+            items = [items]
+        return {"ok": True, "log_name": ln, "count": len(items), "events": items}
+    return {"ok": False, "error": f"action registry/startup tidak valid: {act}"}
+
+
+_VK_MAP = {
+    "ctrl": 0x11, "control": 0x11, "alt": 0x12, "shift": 0x10, "win": 0x5B,
+    "enter": 0x0D, "return": 0x0D, "tab": 0x09, "esc": 0x1B, "escape": 0x1B,
+    "space": 0x20, "backspace": 0x08, "del": 0x2E, "delete": 0x2E,
+    "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
+    "home": 0x24, "end": 0x23, "pgup": 0x21, "pgdn": 0x22,
+    "f1": 0x70, "f2": 0x71, "f3": 0x72, "f4": 0x73, "f5": 0x74, "f6": 0x75,
+    "f7": 0x76, "f8": 0x77, "f9": 0x78, "f10": 0x79, "f11": 0x7A, "f12": 0x7B,
+}
+
+
+def _run_input_control(action: str = "screen_size", x: int = 0, y: int = 0, delta: int = 0, keys: str = "", text: str = "") -> dict[str, Any]:
+    if os.name != "nt":
+        return {"ok": False, "error": "khusus Windows"}
+    u32 = ctypes.WinDLL("user32", use_last_error=True)
+    act = (action or "screen_size").strip().lower()
+    if act == "screen_size":
+        return {"ok": True, "width": u32.GetSystemMetrics(0), "height": u32.GetSystemMetrics(1)}
+    if act == "mouse_pos":
+        class _PT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+        pt = _PT()
+        u32.GetCursorPos(ctypes.byref(pt))
+        return {"ok": True, "x": pt.x, "y": pt.y}
+    if act == "move":
+        u32.SetCursorPos(int(x), int(y))
+        return {"ok": True, "x": int(x), "y": int(y)}
+    if act in ("click", "double_click", "right_click"):
+        if x or y:
+            u32.SetCursorPos(int(x), int(y))
+            time.sleep(0.03)
+        if act == "right_click":
+            u32.mouse_event(0x0008, 0, 0, 0, 0)
+            u32.mouse_event(0x0010, 0, 0, 0, 0)
+        else:
+            reps = 2 if act == "double_click" else 1
+            for _ in range(reps):
+                u32.mouse_event(0x0002, 0, 0, 0, 0)
+                u32.mouse_event(0x0004, 0, 0, 0, 0)
+                if reps > 1:
+                    time.sleep(0.06)
+        return {"ok": True, "action": act, "x": int(x), "y": int(y)}
+    if act == "scroll":
+        amt = int(delta or -240)
+        u32.mouse_event(0x0800, 0, 0, amt, 0)
+        return {"ok": True, "action": "scroll", "delta": amt}
+    if act == "hotkey":
+        parts = [p.strip().lower() for p in re.split(r"[+\s]+", keys or "") if p.strip()]
+        if not parts:
+            return {"ok": False, "error": "parameter keys wajib diisi (contoh: ctrl+c, alt+tab, win+e)"}
+        vks = []
+        for p in parts:
+            if p in _VK_MAP:
+                vks.append(_VK_MAP[p])
+            elif len(p) == 1 and p.isalnum():
+                vks.append(ord(p.upper()))
+            else:
+                return {"ok": False, "error": f"tombol tidak dikenal: {p}"}
+        for vk in vks:
+            u32.keybd_event(vk, 0, 0, 0)
+            time.sleep(0.015)
+        for vk in reversed(vks):
+            u32.keybd_event(vk, 0, 0x0002, 0)
+            time.sleep(0.015)
+        return {"ok": True, "action": "hotkey", "keys": parts}
+    if act == "type_text":
+        txt = str(text or "")
+        if not txt:
+            return {"ok": False, "error": "text kosong"}
+        class _KEYBDINPUT(ctypes.Structure):
+            _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort), ("dwFlags", ctypes.c_ulong), ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_size_t)]
+        class _INPUT(ctypes.Structure):
+            class _U(ctypes.Union):
+                _fields_ = [("ki", _KEYBDINPUT), ("_pad", ctypes.c_byte * 28)]
+            _anonymous_ = ("_u",)
+            _fields_ = [("type", ctypes.c_ulong), ("_u", _U)]
+        arr = (_INPUT * (len(txt) * 2))()
+        idx = 0
+        for ch in txt:
+            code = ord(ch)
+            arr[idx].type = 1
+            arr[idx].ki = _KEYBDINPUT(0, code, 0x0004, 0, 0)
+            arr[idx + 1].type = 1
+            arr[idx + 1].ki = _KEYBDINPUT(0, code, 0x0004 | 0x0002, 0, 0)
+            idx += 2
+        u32.SendInput(len(arr), arr, ctypes.sizeof(_INPUT))
+        return {"ok": True, "action": "type_text", "chars": len(txt)}
+    return {"ok": False, "error": f"action input tidak valid: {act}"}
+
+
+def _run_git_repo(action: str = "status", repo_path: str = "", message: str = "", branch: str = "", limit: int = 12) -> dict[str, Any]:
+    if not shutil.which("git"):
+        return {"ok": False, "error": "git tidak terpasang di PATH"}
+    rp = _norm_path(repo_path) if repo_path else _get_term_cwd()
+    if not rp.is_dir():
+        return {"ok": False, "error": f"folder repo tidak ditemukan: {rp}"}
+    act = (action or "status").strip().lower()
+    if act == "status":
+        args = ["status", "-sb"]
+    elif act == "log":
+        args = ["log", f"-n{max(1, min(40, int(limit or 12)))}", "--oneline"]
+    elif act == "diff":
+        args = ["diff", "--stat"]
+    elif act == "branches":
+        args = ["branch", "-a"]
+    elif act == "remotes":
+        args = ["remote", "-v"]
+    elif act == "pull":
+        args = ["pull"]
+    elif act == "push":
+        args = ["push"] + ([branch.strip()] if branch.strip() else [])
+    elif act == "checkout":
+        if not branch.strip():
+            return {"ok": False, "error": "nama branch wajib diisi"}
+        args = ["checkout", branch.strip()]
+    elif act == "commit":
+        if not message.strip():
+            return {"ok": False, "error": "pesan commit wajib diisi"}
+        pr_a = subprocess.run(["git", "-C", str(rp), "add", "-A"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, creationflags=NO_WINDOW)
+        if pr_a.returncode != 0:
+            return {"ok": False, "error": (pr_a.stderr or pr_a.stdout)[:400]}
+        args = ["commit", "-m", message.strip()]
+    else:
+        return {"ok": False, "error": f"action git tidak valid: {act}"}
+    pr = subprocess.run(["git", "-C", str(rp), *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45, creationflags=NO_WINDOW)
+    return {"ok": pr.returncode == 0, "repo": str(rp), "returncode": pr.returncode, "output": ((pr.stdout or "") + ("\n" + pr.stderr if pr.stderr else "")).strip()[:5000]}
+
+
+def _run_archive_download(action: str = "list_zip", source: str = "", dest: str = "", url: str = "", filename: str = "") -> dict[str, Any]:
+    act = (action or "list_zip").strip().lower()
+    if act == "download":
+        u = (url or source or "").strip()
+        pr = urllib.parse.urlparse(u)
+        if pr.scheme not in ("http", "https") or not pr.netloc:
+            return {"ok": False, "error": "URL download harus http:// atau https://"}
+        fname = Path(filename or Path(urllib.parse.unquote(pr.path)).name or "download.bin").name
+        target = _norm_path(dest) if dest else (Path.home() / "Downloads" / fname)
+        if target.is_dir():
+            target = target / fname
+        target.parent.mkdir(parents=True, exist_ok=True)
+        req = urllib.request.Request(u, headers={"User-Agent": "Gemini-Web-Bridge/1.0"})
+        with urllib.request.urlopen(req, timeout=60) as resp, open(target, "wb") as fh:
+            shutil.copyfileobj(resp, fh)
+        return {"ok": True, "url": u, "path": str(target), "size_bytes": target.stat().st_size}
+    src = _norm_path(source)
+    if not src.exists():
+        return {"ok": False, "error": f"sumber tidak ditemukan: {src}"}
+    if act == "list_zip":
+        with zipfile.ZipFile(src, "r") as zf:
+            infos = [{"name": zi.filename, "size": zi.file_size} for zi in zf.infolist()[:120]]
+        return {"ok": True, "path": str(src), "count": len(infos), "entries": infos}
+    if act == "unzip":
+        out_dir = _norm_path(dest) if dest else src.with_suffix("")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(src, "r") as zf:
+            zf.extractall(out_dir)
+            cnt = len(zf.namelist())
+        return {"ok": True, "source": str(src), "dest": str(out_dir), "extracted": cnt}
+    if act == "zip":
+        dst = _norm_path(dest) if dest else src.with_suffix(".zip")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if src.is_dir():
+            out_zip = Path(shutil.make_archive(str(dst.with_suffix("")), "zip", str(src)))
+        else:
+            with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.write(src, arcname=src.name)
+            out_zip = dst
+        return {"ok": True, "source": str(src), "path": str(out_zip), "size_bytes": out_zip.stat().st_size}
+    return {"ok": False, "error": f"action archive/download tidak valid: {act}"}
+
+
+def _run_privileges(action: str = "status", target: str = "", args: str = "", command: str = "") -> dict[str, Any]:
+    if os.name != "nt":
+        return {"ok": True, "is_admin": _is_admin(), "os": platform.system()}
+    act = (action or "status").strip().lower()
+    if act == "status":
+        groups: list[str] = []
+        integrity = "unknown"
+        try:
+            pr = subprocess.run(["whoami", "/groups", "/fo", "csv", "/nh"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=6, creationflags=NO_WINDOW)
+            for ln in (pr.stdout or "").splitlines():
+                if "Administrators" in ln:
+                    groups.append("Administrators")
+                if "Mandatory Label\\" in ln:
+                    integrity = ln.split(",")[0].strip('"')
+        except Exception:
+            pass
+        return {
+            "ok": True,
+            "is_admin": _is_admin(),
+            "user": os.environ.get("USERNAME") or "",
+            "integrity_level": integrity,
+            "in_admin_group": "Administrators" in groups,
+            "note": "Saat is_admin=True seluruh aksi tool berjalan dengan hak Administrator. Saat is_admin=False, action='request_admin' akan memunculkan dialog UAC Windows resmi agar user memberi persetujuan.",
+        }
+    if act == "request_admin":
+        if _is_admin() and not command.strip() and not target.strip():
+            return {"ok": True, "already_admin": True, "is_admin": True}
+        exe = (target or "").strip()
+        cli = (args or "").strip()
+        if command.strip() and not exe:
+            enc = base64.b64encode(command.strip().encode("utf-16le")).decode("ascii")
+            exe = "powershell.exe"
+            cli = f"-NoProfile -ExecutionPolicy Bypass -EncodedCommand {enc}"
+        elif not exe:
+            tray_exe = HERE / "Gemini Web Bridge.exe"
+            launch_cmd = (
+                f"Start-Sleep -Milliseconds 350; Get-Process -Name 'Gemini Web Bridge' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; "
+                f"Start-Sleep -Milliseconds 500; Start-Process -FilePath '{tray_exe}' -ArgumentList '--tray' -WorkingDirectory '{HERE}'"
+                if tray_exe.is_file()
+                else f"Start-Process -FilePath '{sys.executable}' -ArgumentList '\"{HERE / 'tray_app.py'}\"' -WorkingDirectory '{HERE}'"
+            )
+            enc = base64.b64encode(launch_cmd.encode("utf-16le")).decode("ascii")
+            exe = "powershell.exe"
+            cli = f"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand {enc}"
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, cli or None, str(HERE), 1)
+        ok = int(rc) > 32
+        return {
+            "ok": ok,
+            "uac_prompt_launched": ok,
+            "shell_rc": int(rc),
+            "target": exe,
+            "note": "Dialog UAC resmi Windows telah ditampilkan untuk konfirmasi Administrator." if ok else f"Gagal memicu dialog UAC (rc={rc}; mungkin dibatalkan pengguna).",
+        }
+    return {"ok": False, "error": f"action privileges tidak valid: {act}"}
+
+
 LOCAL_TOOL_SCHEMAS = [
     {
         "type": "function",
@@ -2194,6 +2702,149 @@ LOCAL_TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_services",
+            "description": "Inspect and manage Windows Services (list/status/start/stop/restart) and Scheduled Tasks (tasks_list/task_run).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "status", "start", "stop", "restart", "tasks_list", "task_run"]},
+                    "name": {"type": "string", "description": "Service or Scheduled Task name"},
+                    "filter": {"type": "string"},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_env_packages",
+            "description": "Manage Windows environment variables (env_list/env_get/env_set_user), inspect toolchains, and search/list/install/upgrade packages via winget.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["toolchains", "env_list", "env_get", "env_set_user", "winget_list", "winget_search", "winget_install", "winget_upgrade"]},
+                    "name": {"type": "string"},
+                    "value": {"type": "string"},
+                    "query": {"type": "string"},
+                    "pkg_id": {"type": "string"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_hardware_power",
+            "description": "Inspect GPU/disks/battery, get/set display brightness (0-100), inspect/set Windows power plans, list audio devices, lock screen, or turn off display.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["summary", "disks", "battery", "brightness_get", "brightness_set", "power_plans", "power_plan_set", "audio_devices", "lock_screen", "display_off"]},
+                    "level": {"type": "integer", "description": "Brightness level 0-100"},
+                    "plan": {"type": "string", "description": "Power plan GUID"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_registry_startup",
+            "description": "Read Windows Registry keys (HKCU/HKLM), write HKCU user keys, list/add/remove Windows Startup apps, and inspect recent System/Application Event Log errors.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["startup_list", "startup_add", "startup_remove", "reg_list", "reg_get", "reg_set_user", "event_logs"]},
+                    "path": {"type": "string"},
+                    "name": {"type": "string"},
+                    "value": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["REG_SZ", "REG_DWORD", "REG_EXPAND_SZ"]},
+                    "log_name": {"type": "string", "enum": ["System", "Application"]},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_input_control",
+            "description": "Control desktop mouse and keyboard via documented Windows user32 API (screen_size, mouse_pos, move, click, double_click, right_click, scroll, hotkey, type_text).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["screen_size", "mouse_pos", "move", "click", "double_click", "right_click", "scroll", "hotkey", "type_text"]},
+                    "x": {"type": "integer"},
+                    "y": {"type": "integer"},
+                    "delta": {"type": "integer"},
+                    "keys": {"type": "string", "description": "Hotkey combo e.g. ctrl+c, alt+tab, win+e"},
+                    "text": {"type": "string"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_git_repo",
+            "description": "Run structured Git operations (status, log, diff, branches, remotes, pull, commit, push, checkout) directly on a local repository folder.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["status", "log", "diff", "branches", "remotes", "pull", "commit", "push", "checkout"]},
+                    "repo_path": {"type": "string"},
+                    "message": {"type": "string"},
+                    "branch": {"type": "string"},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_archive_download",
+            "description": "Download files over HTTP/HTTPS or create/list/extract local .zip archives.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["download", "zip", "unzip", "list_zip"]},
+                    "source": {"type": "string"},
+                    "dest": {"type": "string"},
+                    "url": {"type": "string"},
+                    "filename": {"type": "string"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_privileges",
+            "description": "Check Windows privilege/Administrator status or trigger an official Windows UAC elevation consent prompt (ShellExecute runas) for Admin launch.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["status", "request_admin"]},
+                    "target": {"type": "string", "description": "Optional executable path for UAC prompt (defaults to Gemini Web Bridge)"},
+                    "args": {"type": "string"},
+                    "command": {"type": "string", "description": "Optional PowerShell command to run in an elevated UAC prompt"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
 ]
 
 LOCAL_TOOL_NAMES = {t["function"]["name"] for t in LOCAL_TOOL_SCHEMAS}
@@ -2297,4 +2948,20 @@ def execute(name: str, args: dict[str, Any], device_reader=None) -> dict[str, An
         )
     if name == "gwb_network_info":
         return _run_network_info(str(args.get("action") or "summary"), str(args.get("host") or ""), int(args.get("port") or 0))
+    if name == "gwb_services":
+        return _run_services(str(args.get("action") or "list"), str(args.get("name") or ""), str(args.get("filter") or ""), int(args.get("limit") or 40))
+    if name == "gwb_env_packages":
+        return _run_env_packages(str(args.get("action") or "toolchains"), str(args.get("name") or ""), str(args.get("value") or ""), str(args.get("query") or ""), str(args.get("pkg_id") or ""))
+    if name == "gwb_hardware_power":
+        return _run_hardware_power(str(args.get("action") or "summary"), int(args.get("level") if args.get("level") is not None else -1), str(args.get("plan") or ""))
+    if name == "gwb_registry_startup":
+        return _run_registry_startup(str(args.get("action") or "startup_list"), str(args.get("path") or ""), str(args.get("name") or ""), str(args.get("value") or ""), str(args.get("kind") or "REG_SZ"), str(args.get("log_name") or "System"), int(args.get("limit") or 15))
+    if name == "gwb_input_control":
+        return _run_input_control(str(args.get("action") or "screen_size"), int(args.get("x") or 0), int(args.get("y") or 0), int(args.get("delta") or 0), str(args.get("keys") or ""), str(args.get("text") or ""))
+    if name == "gwb_git_repo":
+        return _run_git_repo(str(args.get("action") or "status"), str(args.get("repo_path") or ""), str(args.get("message") or ""), str(args.get("branch") or ""), int(args.get("limit") or 12))
+    if name == "gwb_archive_download":
+        return _run_archive_download(str(args.get("action") or "list_zip"), str(args.get("source") or ""), str(args.get("dest") or ""), str(args.get("url") or ""), str(args.get("filename") or ""))
+    if name == "gwb_privileges":
+        return _run_privileges(str(args.get("action") or "status"), str(args.get("target") or ""), str(args.get("args") or ""), str(args.get("command") or ""))
     return {"error": f"unknown bridge tool: {name}"}
