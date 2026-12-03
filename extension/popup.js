@@ -3298,7 +3298,7 @@ function syncAskInputMode(animate = false) {
   }
   if (qEl) {
     qEl.placeholder = isFile
-      ? "Tanya soal file/folder/gambar (bisa drag & drop atau Ctrl+V)…"
+      ? "Tanya soal file / folder…"
       : "Tanya Gemini (bisa ke Hermes)…";
   }
 }
