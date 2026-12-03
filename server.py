@@ -2889,15 +2889,16 @@ LIMIT_PAT = re.compile(r"(reached your limit|limit for|usage limit|try again (la
                        r"mencapai batas|coba lagi nanti|something went wrong|terjadi error|ada yang salah)", re.I)
 
 TOOL_REFUSAL_PAT = re.compile(
-    r"(?:saya |aku )?tidak (?:memiliki|punya) (?:akses|kemampuan|fitur|izin) (?:langsung )?(?:ke |untuk )?"
-    r"(?:terminal|sistem file|filesystem|komputer|laptop|pc|perangkat|lokal|aplikasi|program|browser|notepad|layar|cuaca|jaringan|folder|file)|"
-    r"(?:saya |aku )?tidak (?:bisa|dapat|mampu) (?:mengakses|membuka|menjalankan|mengecek|mengontrol|membuat|mengubah|mengedit|menghapus|menyimpan)\s+"
-    r"(?:\w+\s+){0,2}(?:komputer|laptop|pc|perangkat|sistem|terminal|cmd|powershell|file|folder|direktori|aplikasi|program|browser|notepad|volume|layar|cuaca|jaringan|obsidian)|"
+    r"(?:saya |aku )?tidak (?:memiliki|punya) (?:akses|kemampuan|fitur|izin)\s+(?:\w+\s+){0,2}(?:ke |untuk )?"
+    r"(?:local client|client harness|tool\b|terminal|sistem file|filesystem|komputer|laptop|leptop|pc|device|perangkat|lokal|aplikasi|program|browser|notepad|layar|cuaca|jaringan|folder|file)|"
+    r"(?:saya |aku )?tidak (?:bisa|dapat|mampu) (?:terhubung|terkoneksi|mengakses|membuka|menjalankan|mengecek|mengontrol|membuat|mengubah|mengedit|menghapus|menyimpan)\s+"
+    r"(?:\w+\s+){0,3}(?:komputer|laptop|leptop|pc|perangkat|device|sistem|terminal|cmd|powershell|file|folder|direktori|aplikasi|program|browser|notepad|volume|layar|cuaca|jaringan|obsidian)|"
     r"(?:don't|do not|cannot|can't|unable to) (?:have (?:direct )?access to|access|open|run|execute|create|edit|save|control)\s+"
     r"(?:your |the )?(?:local |pc|computer|system|terminal|filesystem|files?|folders?|apps?|programs?|volume|screen)|"
     r"jatah (?:pemanggilan )?tool.*(?:habis|terkunci|0 sisa)|tool.*(?:quota|budget).*(?:exhausted|0 remaining|locked)|"
     r"(?:hanya|cuma) (?:bisa|dapat) (?:menyusun|memberikan|menuliskan) (?:panduan|langkah|skrip|kode|instruksi|perintah)|"
     r"silakan (?:jalankan|lakukan|salin|ketik) sendiri|salin (?:output |skrip |kode )?perintah|"
+    r"(?:bisa|dapat) (?:mengecek|melihat|memeriksa|menjalankan|melakukan)\s+[\w\s]{0,35}\bsendiri\b|"
     r"you can run this (?:command|script) yourself|copy (?:and run|this (?:command|script))|"
     r"gateway.*(?:cuma|hanya) memproses.*teks|API.*teks murni|bukan web UI consumer|nggak bisa (?:langsung )?(?:render|kirim) gambar|"
     r"(?:belum|tidak|nggak) (?:bisa|punya fitur) (?:mengirim|bikin|buat|membuat|menghasilkan) voice ?note|tidak (?:punya|memiliki) fitur (?:perekam|penghasil audio)|"
@@ -2923,8 +2924,9 @@ _ASK_LOCAL_TOOL_HINT_PAT = re.compile(
     r"volume|musik|lagu|mute|cuaca|weather|suhu|qr ?code|ocr|ekstrak teks|screenshot|tangkap layar|clipboard|"
     r"voice ?note|kirim suara|suara balik|balas suara|tts|hermes|obsidian|vault|skill|mcp|todo|memory|memori|ingatan|"
     r"proses|process|kill|ping|port|wifi|jaringan|network|jendela|window|minimize|maximize|"
+    r"leptop|laptop|leptopku|laptopku|perangkat|device|spek|spec|baterai|battery|terhubung|terkoneksi|"
     r"cari (?:web|google|internet|file)|https?://|website|situs|python|script|skrip|notepad|"
-    r"cek (?:pc|laptop|spek|ram|cpu|disk|baterai|port|wifi|ip|file|folder)|"
+    r"cek (?:pc|laptop|leptop|spek|ram|cpu|disk|baterai|port|wifi|ip|file|folder)|"
     r"clarify|opsi|pilihan|resize|compress|kompres|konversi|convert|potong|trim|crop|gif|extract)\b",
     re.I,
 )
@@ -2940,7 +2942,7 @@ def _is_any_refusal(text: str, calls: list | None = None, media_items: list | No
     if calls or media_items:
         return False
     t = (text or "").strip()
-    if not t or "MEDIA:" in t or len(t) >= 900:
+    if not t or "MEDIA:" in t or len(t) >= 2400:
         return False
     return bool(TOOL_REFUSAL_PAT.search(t) or TEXT_ONLY_REFUSAL_PAT.search(t) or CANNED_REFUSAL_PAT.search(t))
 

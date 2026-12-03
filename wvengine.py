@@ -232,6 +232,49 @@ class _WorkerApi:
         self._eng._complete_pending(str(job_id or ""), str(payload_json or "{}"))
         return True
 
+    def gwb_exec_tools(self, acct: int, response_text: str) -> dict:
+        """Execute local gwb_* tool_call blocks emitted inside an interactive Gemini Web window."""
+        srv = self._eng.server
+        if not srv.local_tools or not bool(srv.S.settings.get("local_tools", True)):
+            return {"has_calls": False}
+        txt = str(response_text or "")
+        calls, _clean = srv.parse_tool_calls(txt, srv.local_tools.LOCAL_TOOL_NAMES)
+        if not calls:
+            return {"has_calls": False}
+        parts = ["[HASIL TOOL BRIDGE - PC LOKAL]"]
+        names = []
+        for c in calls[:8]:
+            fn = c.get("function") or {}
+            name = str(fn.get("name") or "")
+            if not name:
+                continue
+            names.append(name)
+            try:
+                args = json.loads(fn.get("arguments") or "{}")
+                if not isinstance(args, dict):
+                    args = {}
+            except Exception:
+                args = {}
+            t0 = time.perf_counter()
+            try:
+                out = srv.local_tools.execute(name, args, device_reader=srv._read_device_info)
+            except Exception as exc:
+                out = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            ms = (time.perf_counter() - t0) * 1000.0
+            try:
+                srv._log_tool_exec(int(acct or 0), name, args, out if isinstance(out, dict) else {"result": out}, ms)
+            except Exception:
+                pass
+            raw = json.dumps(out, ensure_ascii=False, default=str)
+            if len(raw) > 16000:
+                raw = raw[:16000] + "\n...[dipotong]"
+            parts.append(f"[TOOL RESULT {name}]\n{raw}")
+        parts.append("Gunakan hasil nyata dari PC lokal di atas untuk langsung menjawab pengguna secara jelas. Jangan keluarkan tool_call lagi kecuali masih perlu info PC tambahan.")
+        followup = "\n\n".join(parts)
+        if len(followup) > 34000:
+            followup = followup[:34000] + "\n...[dipotong]"
+        return {"has_calls": True, "count": len(names), "names": names, "followup": followup}
+
 
 class WebViewEngine:
     """Runs Gemini Web tabs inside hidden WebView2 windows + an in-app Google Login window."""
@@ -801,6 +844,11 @@ class WebViewEngine:
                         self.needs_captcha = False
                         self._sorry_until = 0.0
                         self._inject(_w)
+                        if bool(self.server.S.settings.get("local_tools", True)):
+                            try:
+                                _w.evaluate_js("window.__gwbSetInteractive && window.__gwbSetInteractive(true)")
+                            except Exception:
+                                pass
                         threading.Thread(target=lambda: self.refresh_accounts(fresh=True, source_win=_w), daemon=True).start()
 
                 w.events.before_show += lambda _w=w: (apply_dark_chrome(_w, self.icon_ico, toolwindow=False), set_wv_mem_state(_w, low=False, suspend=False))
@@ -837,6 +885,12 @@ class WebViewEngine:
                 w.show()
                 apply_dark_chrome(w, self.icon_ico, toolwindow=False)
                 self._bring_front(w)
+                if bool(self.server.S.settings.get("local_tools", True)):
+                    try:
+                        self._inject(w)
+                        w.evaluate_js("window.__gwbSetInteractive && window.__gwbSetInteractive(true)")
+                    except Exception:
+                        pass
             except Exception:
                 pass
 
