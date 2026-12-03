@@ -1831,7 +1831,7 @@ def collect_images(messages: list[dict], limit: int = 8) -> list[dict]:
         if resolved:
             if resolved["mime"].startswith("video/") and S.settings.get("video_mode", "frames") == "frames":
                 out.extend(_video_to_frames(resolved))
-            elif resolved["mime"] in ("audio/webm", "audio/ogg"):
+            elif resolved["mime"] in ("audio/webm", "audio/ogg", "audio/wav", "audio/x-wav", "audio/wave"):
                 out.append(_audio_to_mp3(resolved))
             else:
                 out.append(resolved)

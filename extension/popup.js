@@ -1865,7 +1865,9 @@ document.addEventListener("click", async (ev) => {
   if (b.dataset.pickAttach) {
     const kind = b.dataset.pickAttach;
     closeAttachMenu();
-    if (kind === "folder") $("#hermesFolderInput")?.click();
+    if (kind === "image") $("#hermesImageInput")?.click();
+    else if (kind === "video") $("#hermesVideoInput")?.click();
+    else if (kind === "folder") $("#hermesFolderInput")?.click();
     else $("#hermesFileInput")?.click();
     return;
   }
@@ -2196,7 +2198,7 @@ function encodeWavBase64(audioBuf, targetRate = 16000) {
   for (let i = 0; i < bytes.length; i += chunk) {
     bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
   }
-  return `data:audio/wav;base64,${btoa(bin)}`;
+  return { dataUrl: `data:audio/wav;base64,${btoa(bin)}`, peakAmp };
 }
 
 async function blobToVoiceAttach(blob, mimeHint = "") {
@@ -2208,8 +2210,8 @@ async function blobToVoiceAttach(blob, mimeHint = "") {
       try {
         const ab = await blob.arrayBuffer();
         const decoded = await ctx.decodeAudioData(ab);
-        const wavUrl = encodeWavBase64(decoded);
-        return { audio_data: wavUrl, audio_name: `voice_${ts}.wav` };
+        const enc = encodeWavBase64(decoded);
+        return { audio_data: enc.dataUrl, audio_name: `voice_${ts}.wav`, peak_amp: enc.peakAmp };
       } finally {
         try { await ctx.close(); } catch (_) {}
       }
@@ -2238,8 +2240,9 @@ function scoreMicDevice(d) {
   let s = 0;
   if (!lbl) return 0;
   if (VIRTUAL_MIC_RE.test(lbl)) s -= 100;
-  if (/array|built-?in|internal/i.test(lbl)) s += 20;
-  if (/realtek|headset|usb|fifine|yeti|rode|blue|logitech|hyperx|razer/i.test(lbl)) s += 15;
+  if (/array|built-?in|internal/i.test(lbl)) s += 30;
+  if (/headset|usb|fifine|yeti|rode|blue|logitech|hyperx|razer/i.test(lbl)) s += 25;
+  if (/realtek/i.test(lbl)) s += 10;
   if (d.deviceId === "communications") s -= 5;
   if (d.deviceId === "default") s -= 2;
   return s;
@@ -2304,17 +2307,18 @@ async function acquireBestMicStream(forcedId = "") {
   const curLabel = String(track?.label || "");
   const curId = String(track?.getSettings?.()?.deviceId || "");
 
-  // If no explicit mic was forced and Windows defaulted to a silent virtual mic, hop to real hardware mic automatically.
-  if (!forcedId && curLabel && VIRTUAL_MIC_RE.test(curLabel)) {
-    const realCand = [...devices]
-      .filter((d) => d.label && !VIRTUAL_MIC_RE.test(d.label) && d.deviceId && d.deviceId !== curId)
+  // If no explicit mic was forced and a higher-priority hardware mic (e.g. Microphone Array over empty jack or virtual mic) exists, switch cleanly.
+  if (!forcedId) {
+    const curScore = scoreMicDevice({ label: curLabel, deviceId: curId });
+    const betterCand = [...devices]
+      .filter((d) => d.label && !VIRTUAL_MIC_RE.test(d.label) && d.deviceId && d.deviceId !== curId && scoreMicDevice(d) > curScore + 5)
       .sort((a, b) => scoreMicDevice(b) - scoreMicDevice(a))[0];
-    if (realCand) {
+    if (betterCand) {
       try {
-        const better = await openMicStream(realCand.deviceId);
+        const better = await openMicStream(betterCand.deviceId);
         stream.getTracks().forEach((t) => t.stop());
         stream = better;
-        try { localStorage.setItem(MIC_DEVICE_KEY, realCand.deviceId); } catch (_) {}
+        try { localStorage.setItem(MIC_DEVICE_KEY, betterCand.deviceId); } catch (_) {}
       } catch (_) {}
     }
   }
@@ -2455,7 +2459,13 @@ async function toggleVoiceRecord(forcedDeviceId = "") {
       }
       const blob = new Blob(chunks, { type: mr.mimeType || "audio/webm" });
       const attach = await blobToVoiceAttach(blob, mr.mimeType || "");
-      if (attach) sendAskHermes(null, { ...attach, dur_sec: st.sec, live_text: st.liveText });
+      if (attach) {
+        if (typeof attach.peak_amp === "number" && attach.peak_amp < 0.001) {
+          toast("Suara tidak masuk (0% sinyal) — cek izin/pilihan Mic");
+          return;
+        }
+        sendAskHermes(null, { ...attach, dur_sec: st.sec, live_text: st.liveText });
+      }
     };
     mr.start(200);
     setRecUi(true, 0, false, "");
@@ -2577,6 +2587,9 @@ function bindVoicePlayers(root) {
     const src = pl.dataset.src;
     if (!src) continue;
     const audio = new Audio(src);
+    audio.preload = "auto";
+    audio.muted = false;
+    audio.volume = 1;
     pl._audio = audio;
     const playBtn = pl.querySelector(".vn-play");
     const spdBtn = pl.querySelector(".vn-spd");
@@ -2606,6 +2619,19 @@ function bindVoicePlayers(root) {
 
     playBtn?.addEventListener("click", () => {
       if (audio.paused) {
+        document.querySelectorAll(".vn-player").forEach((other) => {
+          if (other !== pl && other._audio && !other._audio.paused) {
+            try { other._audio.pause(); } catch (_) {}
+            other.classList.remove("playing");
+            const ob = other.querySelector(".vn-play");
+            if (ob) ob.innerHTML = icon("play");
+          }
+        });
+        if (audio.ended || (Number.isFinite(audio.duration) && audio.duration > 0 && audio.currentTime >= audio.duration - 0.05)) {
+          try { audio.currentTime = 0; } catch (_) {}
+        }
+        audio.muted = false;
+        audio.volume = 1;
         audio.play().then(() => {
           pl.classList.add("playing");
           playBtn.innerHTML = icon("pause");
@@ -3038,21 +3064,29 @@ function toggleAttachMenu(anchor) {
   attachMenuOpen = true;
   attachMenuAnchor = anchor;
   m.innerHTML = `
+    <button type="button" class="conn-opt" data-pick-attach="image" role="menuitem">
+      <span class="conn-ic">${icon("image")}</span>
+      <span class="conn-txt"><b>Gambar</b><small>PNG, JPG, WebP, GIF…</small></span>
+    </button>
+    <button type="button" class="conn-opt" data-pick-attach="video" role="menuitem">
+      <span class="conn-ic">${icon("video")}</span>
+      <span class="conn-txt"><b>Video</b><small>MP4, WebM, MOV…</small></span>
+    </button>
     <button type="button" class="conn-opt" data-pick-attach="file" role="menuitem">
       <span class="conn-ic">${icon("file")}</span>
-      <span class="conn-txt"><b>Pilih File / Gambar</b><small>Foto, video, audio, PDF, kode…</small></span>
+      <span class="conn-txt"><b>File</b><small>PDF, audio, dokumen, kode, ZIP…</small></span>
     </button>
     <button type="button" class="conn-opt" data-pick-attach="folder" role="menuitem">
       <span class="conn-ic">${icon("folder")}</span>
-      <span class="conn-txt"><b>Pilih Folder</b><small>Dikemas otomatis jadi .zip</small></span>
+      <span class="conn-txt"><b>Folder</b><small>Kemas otomatis jadi .zip</small></span>
     </button>`;
   m.hidden = false;
   m.style.right = "auto";
   m.style.left = "0px";
   m.style.top = "0px";
   const r = anchor.getBoundingClientRect();
-  const mw = m.offsetWidth || 204;
-  const mh = m.offsetHeight || 104;
+  const mw = m.offsetWidth || 212;
+  const mh = m.offsetHeight || 200;
   const left = Math.max(8, Math.min(window.innerWidth - mw - 8, Math.round(r.right - mw)));
   const openUp = r.bottom + mh + 10 > window.innerHeight && r.top - mh - 8 > 8;
   m.style.transformOrigin = openUp ? "bottom right" : "top right";
@@ -3375,7 +3409,7 @@ function addFilesToAsk(fileList) {
 }
 
 document.addEventListener("change", (ev) => {
-  if (ev.target?.id === "hermesFileInput") {
+  if (ev.target?.id === "hermesFileInput" || ev.target?.id === "hermesImageInput" || ev.target?.id === "hermesVideoInput") {
     addFilesToAsk(ev.target.files);
     ev.target.value = "";
   } else if (ev.target?.id === "hermesFolderInput") {
