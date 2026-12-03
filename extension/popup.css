@@ -2187,3 +2187,101 @@ html:has(body.cs-lock), body.cs-lock { overflow: hidden; }
 .cs-bar i { display: block; height: 100%; border-radius: 99px; background: var(--grad); transition: width .35s cubic-bezier(.2,.9,.3,1); position: relative; overflow: hidden; }
 .cs-bar i::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255,255,255,.35), transparent); transform: translateX(-100%); animation: cs-shine 1.2s linear infinite; }
 @keyframes cs-shine { to { transform: translateX(100%); } }
+
+/* ---- Active task effects & animations inside Mode akun (#modeCard / #mode) ---- */
+.mode-card { position: relative; overflow: hidden; transition: box-shadow .3s ease, background .3s ease; }
+.mode-card::after {
+  content: ""; position: absolute; left: 16px; right: 16px; top: 0; height: 2px; border-radius: 99px;
+  background: linear-gradient(90deg, transparent 0%, #38bdf8 25%, #818cf8 50%, #34d399 75%, transparent 100%);
+  background-size: 200% 100%; opacity: 0; pointer-events: none; transition: opacity .28s ease;
+}
+.mode-card.has-busy {
+  box-shadow: 0 10px 30px rgba(37, 99, 235, .18), inset 0 1px 0 rgba(125, 211, 252, .22);
+}
+.mode-card.has-busy::after {
+  opacity: .92; animation: gwb-mode-beam 2.4s linear infinite;
+}
+.seg button { overflow: hidden; }
+.seg button .seg-dot {
+  position: relative; display: none; flex: none; width: 7px; min-width: 7px; height: 7px; border-radius: 50%;
+  overflow: visible;
+  background: radial-gradient(circle, #e0f2fe 0%, #38bdf8 55%, #6366f1 100%);
+  box-shadow: 0 0 8px rgba(56, 189, 248, .92);
+}
+.seg button.is-busy .seg-dot {
+  display: inline-block;
+  animation: gwb-seg-dot-in .24s cubic-bezier(.22, 1.35, .36, 1) both;
+}
+.seg button.is-busy .seg-dot::after {
+  content: ""; position: absolute; inset: -1px; border-radius: 50%;
+  border: 1.5px solid rgba(56, 189, 248, .88);
+  animation: gwb-seg-radar 1.45s cubic-bezier(.16, 1, .3, 1) infinite;
+}
+.seg button.is-busy:not(.active) {
+  color: #e0f2fe;
+  background: linear-gradient(135deg, rgba(56, 189, 248, .18), rgba(99, 102, 241, .22));
+  box-shadow: inset 0 0 0 1px rgba(96, 165, 250, .55), 0 0 12px rgba(56, 189, 248, .22);
+  animation: gwb-seg-pulse 2.1s ease-in-out infinite;
+}
+.seg button.is-busy::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 0;
+  background: linear-gradient(110deg, transparent 20%, rgba(186, 230, 253, .28) 48%, rgba(255, 255, 255, .36) 52%, rgba(165, 180, 252, .22) 56%, transparent 80%);
+  transform: translateX(-120%);
+  animation: gwb-seg-sweep 1.85s cubic-bezier(.4, 0, .2, 1) infinite;
+}
+.seg button.is-busy > span { position: relative; z-index: 1; }
+.seg-thumb { overflow: hidden; }
+.seg-thumb.is-busy {
+  box-shadow: 0 2px 16px rgba(56, 189, 248, .5), 0 0 20px rgba(155, 114, 203, .35);
+  animation: gwb-thumb-busy 1.9s ease-in-out infinite;
+}
+.seg-thumb.is-busy::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(110deg, transparent 22%, rgba(255, 255, 255, .36) 50%, transparent 78%);
+  transform: translateX(-120%);
+  animation: gwb-seg-sweep 1.85s cubic-bezier(.4, 0, .2, 1) infinite;
+}
+.seg button.is-auto-busy svg {
+  animation: gwb-auto-spark 1.8s ease-in-out infinite;
+  filter: drop-shadow(0 0 6px rgba(224, 242, 254, .8));
+}
+#modeHint.is-live {
+  display: flex; align-items: center; gap: 7px; min-width: 0; color: #bae6fd;
+  animation: testBoxIn .22s cubic-bezier(.22, 1.15, .36, 1) both;
+}
+.mode-live-pill {
+  flex: none; display: inline-flex; align-items: center; gap: 5px;
+  padding: 1.5px 7px; border-radius: 99px; font-size: 9.5px; font-weight: 700;
+  letter-spacing: .03em; text-transform: uppercase;
+  background: rgba(56, 189, 248, .18); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, .38);
+}
+.mode-live-pill i {
+  width: 6px; height: 6px; border-radius: 50%; background: #38bdf8;
+  box-shadow: 0 0 7px #38bdf8; animation: gwb-seg-pulse-dot 1.2s ease-in-out infinite;
+}
+.mode-live-txt {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 11px; font-weight: 550; color: #dbeafe;
+}
+@keyframes gwb-mode-beam { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }
+@keyframes gwb-seg-dot-in { from { opacity: 0; transform: scale(.35); } to { opacity: 1; transform: scale(1); } }
+@keyframes gwb-seg-sweep { 0% { transform: translateX(-130%); } 65%, 100% { transform: translateX(130%); } }
+@keyframes gwb-seg-radar { 0% { transform: scale(.9); opacity: .9; } 100% { transform: scale(2.45); opacity: 0; } }
+@keyframes gwb-seg-pulse-dot { 0%, 100% { transform: scale(.9); opacity: .75; } 50% { transform: scale(1.2); opacity: 1; } }
+@keyframes gwb-seg-pulse {
+  0%, 100% { box-shadow: inset 0 0 0 1px rgba(96, 165, 250, .48), 0 0 8px rgba(56, 189, 248, .18); }
+  50% { box-shadow: inset 0 0 0 1px rgba(125, 211, 252, .82), 0 0 15px rgba(56, 189, 248, .38); }
+}
+@keyframes gwb-thumb-busy {
+  0%, 100% { box-shadow: 0 2px 14px rgba(56, 189, 248, .44), 0 0 14px rgba(155, 114, 203, .28); }
+  50% { box-shadow: 0 2px 20px rgba(56, 189, 248, .72), 0 0 24px rgba(155, 114, 203, .5); }
+}
+@keyframes gwb-auto-spark {
+  0%, 100% { transform: scale(1) rotate(0deg); }
+  50% { transform: scale(1.16) rotate(12deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mode-card.has-busy::after, .seg button.is-busy::before, .seg button.is-busy .seg-dot::after,
+  .seg button.is-busy:not(.active), .seg-thumb.is-busy, .seg-thumb.is-busy::after,
+  .seg button.is-auto-busy svg, .mode-live-pill i { animation: none !important; }
+}

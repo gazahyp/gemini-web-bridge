@@ -1482,6 +1482,7 @@ function render() {
 
   // mode segment: Auto + one button per account (responsive neat pill/grid layout for 1..5 accounts)
   const seg = $("#mode");
+  const modeCard = $("#modeCard");
   const count = s.accounts.length;
   const totalBtns = 1 + count;
   const segKey = s.accounts.map((a) => `${a.index}:${a.email}:${tierOf(a)?.id || ""}`).join(",");
@@ -1492,11 +1493,16 @@ function render() {
       s.accounts.map((a) => {
         const tier = tierOf(a);
         const tipTxt = a.email ? `${a.email}${tier ? ` (${tier.label})` : ""}` : "";
-        return `<button data-mode="u${a.index}"${tipTxt ? ` data-tip="${esc(tipTxt)}"` : ""}><span>${esc(shortName(a.email, a.name))}</span></button>`;
+        return `<button data-mode="u${a.index}"${tipTxt ? ` data-tip="${esc(tipTxt)}"` : ""}><span class="seg-dot" aria-hidden="true"></span><span>${esc(shortName(a.email, a.name))}</span></button>`;
       }).join("");
     seg.className = `seg has-thumb${totalBtns > 3 ? " grid-multi" : ""} grid-${Math.min(6, Math.max(2, totalBtns))}`;
     seg.style.gridTemplateColumns = "";
   }
+  const busyAccts = s.accounts.filter((a) => a.state === "busy" || !!testing[a.index]);
+  const busyModes = new Set(busyAccts.map((a) => `u${a.index}`));
+  const hasBusy = busyAccts.length > 0;
+  if (modeCard) modeCard.classList.toggle("has-busy", hasBusy);
+  seg.classList.toggle("has-busy", hasBusy);
   const addBtn = $("#addAcctBtn");
   if (addBtn) {
     addBtn.disabled = count >= 5;
@@ -1504,12 +1510,37 @@ function render() {
       ? `${icon("check")}<span>5/5</span>`
       : `${icon("plus")}<span>Tambah (${count}/5)</span>`;
   }
-  document.querySelectorAll("#mode button").forEach((b) => b.classList.toggle("active", b.dataset.mode === s.settings.mode));
+  document.querySelectorAll("#mode button").forEach((b) => {
+    const modeVal = b.dataset.mode;
+    b.classList.toggle("active", modeVal === s.settings.mode);
+    b.classList.toggle("is-busy", busyModes.has(modeVal));
+    b.classList.toggle("is-auto-busy", modeVal === "auto" && hasBusy && s.settings.mode === "auto");
+  });
+  const segThumb = seg.querySelector(".seg-thumb");
+  if (segThumb) segThumb.classList.toggle("is-busy", hasBusy && (s.settings.mode === "auto" || busyModes.has(s.settings.mode)));
   syncModeThumb(rebuiltSeg);
   const lockedAcct = s.accounts.find((a) => `u${a.index}` === s.settings.mode);
-  $("#modeHint").textContent = s.settings.mode === "auto"
-    ? "Otomatis pilih akun dengan kuota terbanyak + pindah kalau kena limit"
-    : `Semua job Hermes dikunci ke ${displayEmail(lockedAcct?.email) || "satu akun"}`;
+  const modeHintEl = $("#modeHint");
+  if (modeHintEl) {
+    modeHintEl.classList.toggle("is-live", hasBusy);
+    if (hasBusy) {
+      const labels = busyAccts.map((a) => {
+        const nm = shortName(a.email, a.name);
+        const stg = String(a.progress?.stage || "").replace(/\.+$/, "");
+        return busyAccts.length === 1 && stg ? `${nm} (${stg})` : nm;
+      });
+      const liveSig = labels.join("|");
+      if (modeHintEl.dataset.liveSig !== liveSig) {
+        modeHintEl.dataset.liveSig = liveSig;
+        modeHintEl.innerHTML = `<span class="mode-live-pill"><i aria-hidden="true"></i>Bertugas</span><span class="mode-live-txt">${esc(labels.join(", "))}</span>`;
+      }
+    } else {
+      delete modeHintEl.dataset.liveSig;
+      modeHintEl.textContent = s.settings.mode === "auto"
+        ? "Otomatis pilih akun dengan kuota terbanyak + pindah kalau kena limit"
+        : `Semua job Hermes dikunci ke ${displayEmail(lockedAcct?.email) || "satu akun"}`;
+    }
+  }
   if (menuSlot !== null || addMenuOpen) return; // keep open menu stable
   $("#pinTabs").checked = !!s.settings.pin_tabs;
   $("#cooldown").value = String(s.settings.cooldown_min);
