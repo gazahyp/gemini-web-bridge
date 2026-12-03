@@ -977,6 +977,12 @@ class WebViewEngine:
                     self._ensure_worker(int(job.get("to") or 0), show=False)
                 threading.Thread(target=lambda: self.refresh_accounts(fresh=True), daemon=True).start()
                 return {"id": job.get("id"), "ok": True}
+            if cmd == "GWB_STOP":
+                w = self.workers.get(acct)
+                self.busy_accts.discard(acct)
+                if w is not None:
+                    self._call_any_js(w, {"type": "GWB_STOP"}, timeout=4)
+                return {"id": job.get("id"), "ok": True}
             if cmd == "GWB_OPEN_ALL":
                 slots = [int(a) for a in (self.server.slots() or [0, 1, 2])]
                 def _open_all():

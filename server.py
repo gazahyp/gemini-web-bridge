@@ -1066,9 +1066,35 @@ async def ext_action(req: Request):
     if act == "sync_hermes":
         res = await sync_hermes(force=True)
         return {"ok": True, "hermes": res}
+_ASK_TASKS: dict[str, asyncio.Task] = {}
+
+
+    if act == "stop_ask_hermes":
+        req_id = str(data.get("req_id") or "").strip()
+        stopped_cli = await asyncio.to_thread(local_tools.stop_hermes, req_id)
+        keys = [req_id] if (req_id and req_id in _ASK_TASKS) else list(_ASK_TASKS.keys())
+        cancelled = 0
+        for k in keys:
+            t = _ASK_TASKS.get(k)
+            if t and not t.done():
+                t.cancel()
+                cancelled += 1
+        eng = active_engine()
+        if eng is not None:
+            for a_idx in list(eng.busy_accts or []):
+                try:
+                    await asyncio.to_thread(eng.submit_job, {"id": f"stop_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_STOP", "account": a_idx}, 4)
+                except Exception:
+                    pass
+                clear_progress(a_idx)
+        return {"ok": True, "cancelled": cancelled, "stopped_cli": stopped_cli}
     if act == "ask_hermes":
         via_gemini = bool(data.get("via_gemini"))
         sid = str(data.get("session_id") or "").strip()
+        req_id = str(data.get("req_id") or uuid.uuid4().hex[:10]).strip()
+        cur_task = asyncio.current_task()
+        if cur_task:
+            _ASK_TASKS[req_id] = cur_task
         if via_gemini:
             raw_msgs = data.get("messages")
             if isinstance(raw_msgs, list) and raw_msgs:
@@ -1078,6 +1104,7 @@ async def ext_action(req: Request):
                 audio_data = str(data.get("audio_data") or "").strip()
                 audio_name = str(data.get("audio_name") or "voice_note.webm").strip()
                 if not q and not audio_data:
+                    _ASK_TASKS.pop(req_id, None)
                     return {"ok": False, "error": "Pertanyaan kosong"}
                 user_content: Any = q
                 if audio_data:
@@ -1130,19 +1157,30 @@ async def ext_action(req: Request):
                     "via_gemini": True,
                     "answer": text,
                     "media": _extract_answer_media(text),
-                    "messages": msgs,
+                    "messages": msgs + [{"role": "assistant", "content": text}],
                     "ms": ms,
                 }
+            except asyncio.CancelledError:
+                return {"ok": False, "cancelled": True, "via_gemini": True, "error": "Percakapan dihentikan"}
             except Exception as e:
                 return {"ok": False, "via_gemini": True, "error": str(e)}
+            finally:
+                _ASK_TASKS.pop(req_id, None)
         q = str(data.get("question") or "").strip()
         if not q:
+            _ASK_TASKS.pop(req_id, None)
             return {"ok": False, "error": "Pertanyaan kosong"}
-        res = await asyncio.to_thread(local_tools.ask_hermes, q, sid)
-        if res.get("answer"):
-            res["media"] = _extract_answer_media(res["answer"])
-        _log_tool_exec(acct, "gwb_ask_hermes", {"question": q}, res, float(res.get("ms") or 0))
-        return res
+        try:
+            res = await asyncio.to_thread(local_tools.ask_hermes, q, sid, "", 120, req_id)
+            if res.get("answer"):
+                res["media"] = _extract_answer_media(res["answer"])
+            _log_tool_exec(acct, "gwb_ask_hermes", {"question": q}, res, float(res.get("ms") or 0))
+            return res
+        except asyncio.CancelledError:
+            await asyncio.to_thread(local_tools.stop_hermes, req_id)
+            return {"ok": False, "cancelled": True, "error": "Percakapan dihentikan"}
+        finally:
+            _ASK_TASKS.pop(req_id, None)
     if act == "open_path":
         p = str(data.get("path") or "").strip()
         return await asyncio.to_thread(local_tools.execute, "gwb_open", {"target": p})
@@ -1533,7 +1571,7 @@ def _extract_media_refs(p: dict) -> list[tuple[str, str, str]]:
 def _resolve_media(url: str, idx: int, kind: str = "media", fname_hint: str = "") -> dict | None:
     if not url:
         return None
-    m = re.match(r"^data:([^;]+);base64,(.+)$", url.strip(), re.S)
+    m = re.match(r"^data:([^;,]+)(?:;[^,]*)*;base64,(.+)$", url.strip(), re.S)
     if m:
         mime = m.group(1).split(";")[0].strip().lower()
         data = re.sub(r"\s+", "", m.group(2))
@@ -1596,9 +1634,35 @@ def collect_images(messages: list[dict], limit: int = 8) -> list[dict]:
         if resolved:
             if resolved["mime"].startswith("video/") and S.settings.get("video_mode", "frames") == "frames":
                 out.extend(_video_to_frames(resolved))
+            elif resolved["mime"] in ("audio/webm", "audio/ogg"):
+                out.append(_audio_to_mp3(resolved))
             else:
                 out.append(resolved)
     return out[:10]
+
+
+def _audio_to_mp3(item: dict) -> dict:
+    """Transcode WebM/Ogg voice recordings into widely accepted 16kHz mono MP3 when ffmpeg is available."""
+    import shutil, subprocess, tempfile
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        return item
+    NO_WIN = 0x08000000
+    stem = Path(item.get("name") or "voice").stem
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / (item.get("name") or "voice.webm")
+            src.write_bytes(base64.b64decode(item["data"]))
+            mp3 = Path(td) / f"{stem}.mp3"
+            subprocess.run(
+                [ff, "-y", "-i", str(src), "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k", str(mp3)],
+                capture_output=True, creationflags=NO_WIN, timeout=15,
+            )
+            if mp3.is_file() and mp3.stat().st_size > 256:
+                return {"mime": "audio/mpeg", "name": f"{stem}.mp3", "data": base64.b64encode(mp3.read_bytes()).decode("ascii")}
+    except Exception:
+        pass
+    return item
 
 
 def _video_to_frames(item: dict, max_frames: int = 6) -> list[dict]:
@@ -1834,6 +1898,9 @@ def _local_tools_enabled() -> bool:
     return bool(S.settings.get("local_tools", True))
 
 
+_BRIDGE_ALWAYS_NAMES = {"gwb_voice_note"}
+
+
 def _effective_tools(tools: list[dict] | None, include_local: bool = False) -> list[dict] | None:
     base = list(tools or [])
     existing = {(t.get("function") or t).get("name") for t in base}
@@ -1842,11 +1909,12 @@ def _effective_tools(tools: list[dict] | None, include_local: bool = False) -> l
             if st["function"]["name"] not in existing:
                 base.append(st)
                 existing.add(st["function"]["name"])
-    if include_local and _local_tools_enabled():
+    if _local_tools_enabled():
         for lt in local_tools.LOCAL_TOOL_SCHEMAS:
-            if lt["function"]["name"] not in existing:
+            nm = lt["function"]["name"]
+            if (include_local or nm in _BRIDGE_ALWAYS_NAMES) and nm not in existing:
                 base.append(lt)
-                existing.add(lt["function"]["name"])
+                existing.add(nm)
     return base or None
 
 
@@ -2194,7 +2262,9 @@ TOOL_REFUSAL_PAT = re.compile(
     r"(?:don't|do not|cannot|can't) have (?:direct )?access to (?:your )?(?:terminal|filesystem|local|computer|files)|"
     r"jatah (?:pemanggilan )?tool.*(?:habis|terkunci|0 sisa)|tool.*(?:quota|budget).*(?:exhausted|0 remaining|locked)|"
     r"hanya bisa (?:menyusun|memberikan) (?:panduan|skrip|instruksi|perintah)|salin (?:output )?perintah|"
-    r"gateway.*(?:cuma|hanya) memproses.*teks|API.*teks murni|bukan web UI consumer|nggak bisa (?:langsung )?(?:render|kirim) gambar",
+    r"gateway.*(?:cuma|hanya) memproses.*teks|API.*teks murni|bukan web UI consumer|nggak bisa (?:langsung )?(?:render|kirim) gambar|"
+    r"(?:belum|tidak|nggak) bisa (?:mengirim|bikin|buat) voice ?note|tidak (?:punya|memiliki) fitur (?:perekam|penghasil audio)|"
+    r"(?:can't|cannot|unable to) (?:send|create|generate) (?:a )?voice ?note",
     re.I,
 )
 
@@ -2507,13 +2577,14 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
             record(acct, False, dt, len(prompt), len(text), 0, kind, "limit: " + text)
             continue
         ext_names = {(t.get("function") or t).get("name") for t in (tools or [])}
-        internal_names = (_BRIDGE_SKILL_NAMES if _skills_enabled() else set()) | (local_tools.LOCAL_TOOL_NAMES if use_local else set())
+        always_local = (_BRIDGE_ALWAYS_NAMES & local_tools.LOCAL_TOOL_NAMES) if _local_tools_enabled() else set()
+        internal_names = (_BRIDGE_SKILL_NAMES if _skills_enabled() else set()) | (local_tools.LOCAL_TOOL_NAMES if use_local else always_local)
         all_names = ext_names | internal_names
         res, text, media_items, calls, clean, ran_internal, dt = await _run_internal_tool_loop(
             acct, model, tools, use_local, all_names, internal_names, res, text, media_items, t0
         )
 
-        nudge_names = ext_names | (local_tools.LOCAL_TOOL_NAMES if use_local else set())
+        nudge_names = ext_names | (local_tools.LOCAL_TOOL_NAMES if use_local else always_local)
         if not calls and not media_items and nudge_names and res.get("chatUrl") and TOOL_REFUSAL_PAT.search(text):
             log(f"u{acct} penolakan akses tool terdeteksi -> kirim klarifikasi bridge")
             nudge = (

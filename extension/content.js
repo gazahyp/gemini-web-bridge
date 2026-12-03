@@ -1028,6 +1028,7 @@
       if (msg?.type === "GWB_ACCOUNTS") return await listAccounts();
       if (msg?.type === "GWB_CHATS") return await listChats(msg.limit || 200);
       if (msg?.type === "GWB_DELCHATS") return await deleteChats(msg.cids || []);
+      if (msg?.type === "GWB_STOP") { const b = first(SEL.stop); if (b) realClick(b); return { ok: true, stopped: !!b }; }
       if (msg?.type === "GWB_RUN") return await handleRun(msg, tr);
       return { ok: false, error: "unknown msg type" };
     })().then(send).catch((e) => send({ ok: false, error: String(e?.message || e) }));
@@ -1052,6 +1053,12 @@
       }
       if (msg?.type === "GWB_PING") {
         reply(pingInfo());
+        return false;
+      }
+      if (msg?.type === "GWB_STOP") {
+        const b = first(SEL.stop);
+        if (b) realClick(b);
+        reply({ ok: true, stopped: !!b });
         return false;
       }
       if (msg?.type === "GWB_RUN") {
