@@ -25,6 +25,7 @@ import secrets
 import shutil
 import socket
 import sys
+import threading
 import time
 import urllib.request
 import uuid
@@ -1043,8 +1044,8 @@ def _notify_ask_done(status: str, out: dict[str, Any]) -> None:
             err = re.sub(r'\s+', ' ', str(out.get("error") or "Terjadi kendala saat memproses.")).strip()
             msg = (err[:150] + "…") if len(err) > 150 else err
         threading.Thread(target=local_tools._run_notify, args=(title, msg), daemon=True, name="gwb-done-notify").start()
-    except Exception:
-        pass
+    except Exception as e:
+        log("done notify error:", repr(e))
 
 
 def _prune_ask_jobs() -> None:
