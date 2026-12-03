@@ -138,6 +138,72 @@ def apply_dark_chrome(win: webview.Window, icon_ico: Path | None = None, toolwin
         pass
 
 
+def set_wv_stealth(win: webview.Window | None, active: bool):
+    """Toggle invisible off-screen Chromium compositor wake mode without stealing focus or flashing onscreen.
+
+    Never uses pywebview's ``w.move()`` / ``w.show()`` because ``w.move()`` forces ``SWP_SHOWWINDOW``
+    (e.g. popping back onto ``(100, 100)`` after ``w.hide()``) and ``w.show()`` calls ``Form.Activate()``.
+    """
+    if win is None:
+        return
+    try:
+        native = getattr(win, "native", None)
+        if native is None:
+            return
+
+        def _apply():
+            hwnd = int(native.Handle.ToInt64())
+            u32 = ctypes.WinDLL("user32", use_last_error=True)
+            ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)
+            # Strip WS_EX_APPWINDOW (0x40000); ensure WS_EX_TOOLWINDOW (0x80)
+            ex_tool = (ex & ~0x00040000) | 0x00000080
+            if active:
+                u32.SetWindowLongW(wt.HWND(hwnd), -20, ex_tool | 0x08000000)  # + WS_EX_NOACTIVATE (never touch ShowInTaskbar -> RecreateHandle)
+                native.Opacity = 0.0
+                # SWP_NOSIZE (0x01) | SWP_NOZORDER (0x04) | SWP_NOACTIVATE (0x10) | SWP_SHOWWINDOW (0x40)
+                u32.SetWindowPos(wt.HWND(hwnd), None, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0040)
+            else:
+                native.Hide()
+                # Park offscreen without SWP_SHOWWINDOW (0x01 | 0x04 | 0x10 | SWP_HIDEWINDOW 0x80)
+                u32.SetWindowPos(wt.HWND(hwnd), None, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0080)
+                u32.SetWindowLongW(wt.HWND(hwnd), -20, ex_tool & ~0x08000000)
+                native.Opacity = 1.0
+
+        if getattr(native, "InvokeRequired", False):
+            from System import Action
+            native.Invoke(Action(_apply))
+        else:
+            _apply()
+    except Exception:
+        pass
+
+
+def restore_wv_onscreen(win: webview.Window | None, x: int = 100, y: int = 100):
+    """Restore a worker window onscreen with full opacity only when explicitly requested by user."""
+    if win is None:
+        return
+    try:
+        native = getattr(win, "native", None)
+        if native is None:
+            return
+
+        def _apply():
+            hwnd = int(native.Handle.ToInt64())
+            u32 = ctypes.WinDLL("user32", use_last_error=True)
+            ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)
+            u32.SetWindowLongW(wt.HWND(hwnd), -20, ex & ~0x08000000)
+            native.Opacity = 1.0
+            u32.SetWindowPos(wt.HWND(hwnd), None, int(x), int(y), 0, 0, 0x0001 | 0x0004 | 0x0040)
+
+        if getattr(native, "InvokeRequired", False):
+            from System import Action
+            native.Invoke(Action(_apply))
+        else:
+            _apply()
+    except Exception:
+        pass
+
+
 class _WorkerApi:
     """JS bridge exposed inside hidden Gemini workers and the in-app login window."""
 
@@ -444,6 +510,8 @@ class WebViewEngine:
                 url=desired,
                 width=1160,
                 height=780,
+                x=-32000 if want_hidden else 100,
+                y=-32000 if want_hidden else 100,
                 resizable=True,
                 frameless=False,
                 on_top=False,
@@ -501,6 +569,7 @@ class WebViewEngine:
                 w.load_url(desired)
             if show or not self.server.S.settings.get("hidden_browser", True):
                 try:
+                    restore_wv_onscreen(w)
                     w.show()
                 except Exception:
                     pass
@@ -798,6 +867,7 @@ class WebViewEngine:
                 for w in list(self.workers.values()):
                     try:
                         set_wv_mem_state(w, low=False, suspend=False)
+                        restore_wv_onscreen(w)
                         w.show()
                     except Exception:
                         pass
@@ -1201,23 +1271,20 @@ class WebViewEngine:
                         "images": job.get("images") or [],
                     }
                 # Any attachment upload (image/PDF/TXT/ZIP/video/audio) relies on DOM upload timers and
-                # preview hydration that Edge WebView2 throttles when hidden; reveal off-screen during run.
+                # preview hydration that Edge WebView2 throttles when hidden; use zero-opacity off-screen stealth.
                 stealth = (not show) and bool(job.get("images"))
                 if stealth:
                     try:
-                        w.move(-32000, -32000)
-                        w.show()
-                        w.move(-32000, -32000)
-                        self.log(f"wvengine: worker u{acct} ditampilkan di luar layar (lampiran video)")
+                        set_wv_stealth(w, True)
+                        self.log(f"wvengine: worker u{acct} mode stealth transparan (lampiran)")
                     except Exception as e:
-                        self.log("wvengine: gagal mode luar-layar:", repr(e))
+                        self.log("wvengine: gagal mode stealth:", repr(e))
                 try:
                     res = self._call_any_js(w, msg, timeout=timeout)
                 finally:
                     if stealth:
                         try:
-                            w.hide()
-                            w.move(100, 100)
+                            set_wv_stealth(w, False)
                         except Exception:
                             pass
                 if not isinstance(res, dict):
