@@ -1364,11 +1364,6 @@ body.app-reloading { animation: winReloadOut .26s cubic-bezier(.4, 0, .2, 1) for
   box-shadow: 0 0 8px rgba(52,211,153,.28);
 }
 .rec-send { padding: 4px 10px; font-size: 10.8px; border-radius: 99px; flex: none; }
-.stop-pill {
-  background: rgba(239,91,107,.16) !important; border-color: rgba(239,91,107,.45) !important; color: #ff99a4 !important;
-  gap: 4px; font-weight: 650;
-}
-.stop-pill:hover { background: rgba(239,91,107,.28) !important; color: #fff !important; }
 .end-pill {
   background: rgba(155,114,203,.15) !important; border-color: rgba(155,114,203,.38) !important; color: #d8c7ff !important;
   font-weight: 600;

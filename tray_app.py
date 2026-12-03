@@ -622,11 +622,26 @@ def _make_tray_menu_renderer():
     return r, BG, FG, MUTED, RED
 
 
+def _register_app_user_model_id():
+    """Daftarkan AppUserModelID di HKCU agar notifikasi Windows 11 menampilkan ikon & nama aplikasi."""
+    try:
+        import winreg
+        icon_path = ICON_128 if ICON_128.exists() else ICON_PNG
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\AppUserModelId\Gaza.GeminiWebBridge") as k:
+            winreg.SetValueEx(k, "DisplayName", 0, winreg.REG_SZ, "Gemini Web Bridge")
+            if icon_path.exists():
+                winreg.SetValueEx(k, "IconUri", 0, winreg.REG_SZ, str(icon_path))
+            winreg.SetValueEx(k, "IconBackgroundColor", 0, winreg.REG_SZ, "00000000")
+    except Exception:
+        pass
+
+
 def main():
     try:
         ctypes.WinDLL("shell32").SetCurrentProcessExplicitAppUserModelID("Gaza.GeminiWebBridge")
     except Exception:
         pass
+    _register_app_user_model_id()
     _enable_dark_menus()
     start_hidden = "--tray" in sys.argv[1:] or "--minimized" in sys.argv[1:]
     handles = _single_instance_or_signal(start_hidden)
@@ -1067,13 +1082,61 @@ def main():
 
     def _setup_tray(ic):
         import pystray._win32 as w32
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.LoadImageW.argtypes = [wt.HINSTANCE, wt.LPCWSTR, wt.UINT, ctypes.c_int, ctypes.c_int, wt.UINT]
+        u32.LoadImageW.restype = wt.HANDLE
+        u32.DestroyIcon.argtypes = [wt.HANDLE]
+        u32.DestroyIcon.restype = wt.BOOL
+        orig_notify = ic._notify
+
+        def _notify_with_icon(message, title=None):
+            """Tampilkan notifikasi Windows dengan ikon aplikasi (hBalloonIcon + NIIF_USER)."""
+            msg = str(message or "")[:255]
+            ttl = str(title or ic.title or "Gemini Web Bridge")[:63]
+            hbal = 0
+            try:
+                if ICON_ICO.exists():
+                    hbal = u32.LoadImageW(None, str(ICON_ICO), 1, 64, 64, 0x00000010) or 0
+                balloon_icon = hbal or getattr(ic, "_icon_handle", 0) or 0
+                flags = w32.win32.NIF_INFO
+                if getattr(ic, "_icon_handle", None):
+                    flags |= w32.win32.NIF_ICON
+                nid = w32.win32.NOTIFYICONDATAW(
+                    cbSize=ctypes.sizeof(w32.win32.NOTIFYICONDATAW),
+                    hWnd=ic._hwnd,
+                    uID=0,
+                    uFlags=flags,
+                    hIcon=getattr(ic, "_icon_handle", 0) or 0,
+                    szInfo=msg,
+                    szInfoTitle=ttl,
+                    dwInfoFlags=(0x00000004 | 0x00000020) if balloon_icon else 0,  # NIIF_USER | NIIF_LARGE_ICON
+                    hBalloonIcon=balloon_icon,
+                )
+                if not w32.win32.Shell_NotifyIcon(w32.win32.NIM_MODIFY, nid):
+                    orig_notify(msg, ttl)
+            except Exception:
+                try:
+                    orig_notify(msg, ttl)
+                except Exception:
+                    pass
+            finally:
+                if hbal:
+                    try:
+                        u32.DestroyIcon(hbal)
+                    except Exception:
+                        pass
+
+        ic._notify = _notify_with_icon
+
         def _custom_notify(_wparam, lparam):
             if lparam == w32.win32.WM_LBUTTONUP:
                 toggle_popup()
             elif lparam == w32.win32.WM_RBUTTONUP:
                 pt = wt.POINT()
-                ctypes.WinDLL("user32").GetCursorPos(ctypes.byref(pt))
+                u32.GetCursorPos(ctypes.byref(pt))
                 show_tray_menu(pt.x, pt.y)
+            elif lparam == 0x0405:  # NIN_BALLOONUSERCLICK
+                show_popup()
 
         ic._message_handlers[w32.win32.WM_NOTIFY] = _custom_notify
 

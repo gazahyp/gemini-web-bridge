@@ -1,7 +1,7 @@
 // Gemini Web Bridge — content script on gemini.google.com: types a prompt, waits, returns the answer as markdown.
 (() => {
   // re-injection after an extension reload must win over the orphaned old script
-  const GWB_VER = "2.33";
+  const GWB_VER = "2.34";
   const HAS_EXT = typeof chrome !== "undefined" && !!chrome.runtime?.id;
   if (window.__gwbLoaded === GWB_VER) return;
   window.__gwbLoaded = GWB_VER;
@@ -499,7 +499,7 @@
     }
 
     if (!ok) return false;
-    tr("preview: " + previewNodes(root).map((e) => e.tagName.toLowerCase()).join(","));
+    tr("preview: " + previewNodes(root).map((e) => `${e.tagName.toLowerCase()}(${(e.innerText || "").replace(/\s+/g, " ").trim().slice(0, 60)})`).join(","));
 
     // Wait for upload spinner to finish and Send button to be ready
     for (let i = 0; i < 40; i++) {

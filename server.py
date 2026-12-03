@@ -967,6 +967,20 @@ async def status():
             "tool_logs": S.tool_logs[-20:][::-1]}
 
 
+_TRANSCRIPT_RE = re.compile(r'^\s*(?:\[TRANSKRIP\]|TRANSKRIP)\s*:\s*(.+?)(?:\r?\n+|$)', re.I)
+
+
+def _split_voice_transcript(text: str) -> tuple[str, str]:
+    """Extract leading '[TRANSKRIP]: ...' line from Gemini audio response."""
+    raw = (text or "").lstrip()
+    m = _TRANSCRIPT_RE.match(raw)
+    if not m:
+        return "", text
+    tr = m.group(1).strip().strip('"“”\'').strip()
+    body = raw[m.end():].lstrip()
+    return tr, body
+
+
 _ASK_TASKS: dict[str, asyncio.Task] = {}
 
 
@@ -1097,22 +1111,32 @@ async def ext_action(req: Request):
             _ASK_TASKS[req_id] = cur_task
         if via_gemini:
             raw_msgs = data.get("messages")
+            has_audio = False
             if isinstance(raw_msgs, list) and raw_msgs:
                 msgs = raw_msgs
+                last_u = next((m for m in reversed(msgs) if isinstance(m, dict) and m.get("role") == "user"), None)
+                if last_u and isinstance(last_u.get("content"), list):
+                    has_audio = any(isinstance(p, dict) and p.get("type") == "audio" for p in last_u["content"])
             else:
                 q = str(data.get("question") or "").strip()
                 audio_data = str(data.get("audio_data") or "").strip()
                 audio_name = str(data.get("audio_name") or "voice_note.webm").strip()
+                has_audio = bool(audio_data)
                 if not q and not audio_data:
                     _ASK_TASKS.pop(req_id, None)
                     return {"ok": False, "error": "Pertanyaan kosong"}
                 user_content: Any = q
                 if audio_data:
                     parts = []
-                    if q:
-                        parts.append({"type": "text", "text": q})
-                    else:
-                        parts.append({"type": "text", "text": "Dengarkan voice note audio terlampir ini lalu tanggapi dengan jelas."})
+                    txt_instr = (
+                        f"{q}\n\n" if q else ""
+                    ) + (
+                        "Dengarkan voice note audio terlampir ini dengan seksama. "
+                        "Pada BARIS PERTAMA balasanmu, WAJIB tuliskan transkrip ucapan suara pengguna dengan format persis:\n"
+                        "[TRANSKRIP]: \"<kata-kata yang diucapkan di audio>\"\n"
+                        "Lalu di baris baru setelahnya tuliskan tanggapanmu secara jelas."
+                    )
+                    parts.append({"type": "text", "text": txt_instr})
                     parts.append({"type": "audio", "filename": audio_name, "file_data": audio_data})
                     user_content = parts
                 msgs = [
@@ -1134,6 +1158,11 @@ async def ext_action(req: Request):
                 model = str(data.get("model") or DEFAULT_ALIAS)
                 text, calls = await generate(model, msgs, [_POPUP_CLARIFY_TOOL], allow_local=True, force_local=True)
                 ms = round((time.perf_counter() - t0) * 1000, 1)
+                transcript = ""
+                if has_audio:
+                    transcript, clean_text = _split_voice_transcript(text)
+                    if clean_text:
+                        text = clean_text
                 clar = next((c for c in (calls or []) if (c.get("function") or {}).get("name") == "clarify"), None)
                 if clar:
                     try:
@@ -1144,6 +1173,7 @@ async def ext_action(req: Request):
                     return {
                         "ok": True,
                         "via_gemini": True,
+                        "transcript": transcript,
                         "clarify": {
                             "call_id": clar.get("id") or "call_clarify",
                             "assistant_text": text,
@@ -1156,6 +1186,7 @@ async def ext_action(req: Request):
                 return {
                     "ok": True,
                     "via_gemini": True,
+                    "transcript": transcript,
                     "answer": text,
                     "media": _extract_answer_media(text),
                     "messages": msgs + [{"role": "assistant", "content": text}],

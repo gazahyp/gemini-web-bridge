@@ -249,6 +249,8 @@ if ($Uninstall) {
     Step '3. Entri Apps & features'
     if (Test-Path $UninstKey) { Remove-Item $UninstKey -Recurse -Force; Ok 'dihapus dari Settings > Apps' }
     else { Ok 'tidak terdaftar' }
+    $aumidKey = 'HKCU:\Software\Classes\AppUserModelId\Gaza.GeminiWebBridge'
+    if (Test-Path $aumidKey) { Remove-Item $aumidKey -Recurse -Force -ErrorAction SilentlyContinue }
     if (Get-Command Get-NetFirewallRule -ErrorAction SilentlyContinue) {
         if (Get-NetFirewallRule -DisplayName $FwRule -ErrorAction SilentlyContinue) {
             Warn "rule firewall '$FwRule' masih ada (hapus manual sebagai admin bila perlu)"
@@ -556,6 +558,15 @@ if ($Check) {
     Set-ItemProperty -Path $UninstKey -Name NoRepair -Value 0 -Type DWord
     Set-ItemProperty -Path $UninstKey -Name InstallDate -Value (Get-Date -Format yyyyMMdd)
     Ok "terdaftar di Settings > Apps (v$ver)"
+    $aumidKey = 'HKCU:\Software\Classes\AppUserModelId\Gaza.GeminiWebBridge'
+    $iconPng128 = Join-Path $AppDir 'extension\icons\icon-128.png'
+    $toastIcon = if (Test-Path $iconPng128) { $iconPng128 } else { $ico }
+    try {
+        New-Item -Path $aumidKey -Force | Out-Null
+        Set-ItemProperty -Path $aumidKey -Name DisplayName -Value $AppName
+        if (Test-Path $toastIcon) { Set-ItemProperty -Path $aumidKey -Name IconUri -Value $toastIcon }
+        Set-ItemProperty -Path $aumidKey -Name IconBackgroundColor -Value '00000000'
+    } catch {}
     if (Test-Path $SetupExe) {
         New-Shortcut (Join-Path $Programs "$AppName Setup.lnk") $SetupExe '' $SetupExe
         Ok 'shortcut Start Menu: Gemini Web Bridge Setup'

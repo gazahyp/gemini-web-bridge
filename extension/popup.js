@@ -1340,8 +1340,6 @@ function paintStatic() {
   $("#loginBtn").innerHTML = icon("user") + "Login Akun";
   const hs = $("#hermesSend");
   if (hs) hs.innerHTML = icon("send") + "Kirim";
-  const hst = $("#hermesStopBtn");
-  if (hst) hst.innerHTML = icon("square") + "Hentikan";
   const hm = $("#hermesMic");
   if (hm) hm.innerHTML = icon("mic");
   const hc = $("#hermesCopy");
@@ -1837,7 +1835,6 @@ document.addEventListener("click", async (ev) => {
     return;
   }
   if (b.id === "hermesSend") return hermesBusy ? stopAskHermes() : sendAskHermes();
-  if (b.id === "hermesStopBtn") return stopAskHermes();
   if (b.id === "hermesMic" || b.id === "hermesRecSend") return toggleVoiceRecord();
   if (b.id === "hermesRecCancel") return cancelVoiceRecord();
   if (b.id === "hermesCopy") {
@@ -1896,7 +1893,7 @@ let clarifyState = null;
 let recState = null;
 
 function syncAskActionBtns() {
-  const btn = $("#hermesSend"), stopBtn = $("#hermesStopBtn"), endBtn = $("#hermesEndSess");
+  const btn = $("#hermesSend"), endBtn = $("#hermesEndSess");
   const hasSess = !!(hermesSessionId || hermesConvoMsgs.length);
   if (btn) {
     btn.disabled = false;
@@ -1904,7 +1901,6 @@ function syncAskActionBtns() {
     btn.innerHTML = hermesBusy ? (icon("square") + "Hentikan") : (icon("send") + "Kirim");
     btn.dataset.tip = hermesBusy ? "Hentikan proses percakapan" : "Kirim (Ctrl+Enter)";
   }
-  if (stopBtn) stopBtn.hidden = !hermesBusy;
   if (endBtn) endBtn.hidden = hermesBusy || !hasSess;
 }
 
