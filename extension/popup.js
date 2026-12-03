@@ -2149,6 +2149,12 @@ function encodeWavBase64(audioBuf, targetRate = 16000) {
     const data = audioBuf.getChannelData(c);
     for (let i = 0; i < srcLen; i++) mono[i] += data[i] / chCount;
   }
+  let peakAmp = 0;
+  for (let i = 0; i < srcLen; i++) {
+    const a = Math.abs(mono[i]);
+    if (a > peakAmp) peakAmp = a;
+  }
+  const boost = (peakAmp > 0.004 && peakAmp < 0.28) ? Math.min(4.0, 0.72 / peakAmp) : 1.0;
   const rate = srcRate > targetRate ? targetRate : srcRate;
   const ratio = srcRate / rate;
   const outLen = Math.max(1, Math.floor(srcLen / ratio));
@@ -2171,7 +2177,7 @@ function encodeWavBase64(audioBuf, targetRate = 16000) {
   let pos = 44;
   for (let i = 0; i < outLen; i++) {
     const idx = Math.min(srcLen - 1, Math.floor(i * ratio));
-    const s = Math.max(-1, Math.min(1, mono[idx]));
+    const s = Math.max(-1, Math.min(1, mono[idx] * boost));
     view.setInt16(pos, s < 0 ? s * 0x8000 : s * 0x7fff, true);
     pos += 2;
   }
@@ -2215,11 +2221,108 @@ async function blobToVoiceAttach(blob, mimeHint = "") {
   });
 }
 
-async function toggleVoiceRecord() {
+const MIC_DEVICE_KEY = "gwb_mic_device_id";
+const VIRTUAL_MIC_RE = /steam streaming|stereo mix|vb-audio|cable|virtual|wave extensible|loopback|what u hear/i;
+
+function scoreMicDevice(d) {
+  const lbl = String(d?.label || "");
+  let s = 0;
+  if (!lbl) return 0;
+  if (VIRTUAL_MIC_RE.test(lbl)) s -= 100;
+  if (/array|built-?in|internal/i.test(lbl)) s += 20;
+  if (/realtek|headset|usb|fifine|yeti|rode|blue|logitech|hyperx|razer/i.test(lbl)) s += 15;
+  if (d.deviceId === "communications") s -= 5;
+  if (d.deviceId === "default") s -= 2;
+  return s;
+}
+
+async function listAudioInputs() {
+  try {
+    const all = await navigator.mediaDevices.enumerateDevices();
+    return all.filter((d) => d.kind === "audioinput");
+  } catch (_) {
+    return [];
+  }
+}
+
+function populateMicSelect(devices, activeId = "", activeLabel = "") {
+  const row = $("#hermesRecDevRow");
+  const sel = $("#hermesRecDev");
+  if (!row || !sel) return;
+  const usable = (devices || []).filter((d) => d.deviceId);
+  if (!usable.length) {
+    row.hidden = true;
+    return;
+  }
+  sel.innerHTML = usable.map((d, idx) => {
+    const raw = d.label || `Mikrofon ${idx + 1}`;
+    const short = raw.replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)\s*$/i, "").trim();
+    const isSel = (activeId && d.deviceId === activeId) || (!activeId && activeLabel && d.label === activeLabel);
+    return `<option value="${esc(d.deviceId)}"${isSel ? " selected" : ""}>${esc(short)}</option>`;
+  }).join("");
+  row.hidden = false;
+}
+
+async function openMicStream(preferredId = "") {
+  const baseAudio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+  if (preferredId && preferredId !== "default") {
+    try {
+      return await navigator.mediaDevices.getUserMedia({ audio: { ...baseAudio, deviceId: { exact: preferredId } } });
+    } catch (_) {}
+  }
+  try {
+    return await navigator.mediaDevices.getUserMedia({ audio: baseAudio });
+  } catch (_) {
+    return await navigator.mediaDevices.getUserMedia({ audio: true });
+  }
+}
+
+async function acquireBestMicStream(forcedId = "") {
+  let savedId = forcedId;
+  if (!savedId) {
+    try { savedId = localStorage.getItem(MIC_DEVICE_KEY) || ""; } catch (_) {}
+  }
+  let devices = await listAudioInputs();
+  if (!forcedId && !savedId && devices.some((d) => d.label)) {
+    const sorted = [...devices].sort((a, b) => scoreMicDevice(b) - scoreMicDevice(a));
+    if (sorted[0] && scoreMicDevice(sorted[0]) > 0 && sorted[0].deviceId !== "default") {
+      savedId = sorted[0].deviceId;
+    }
+  }
+  let stream = await openMicStream(savedId);
+  devices = await listAudioInputs();
+  const track = stream.getAudioTracks()[0];
+  const curLabel = String(track?.label || "");
+  const curId = String(track?.getSettings?.()?.deviceId || "");
+
+  // If no explicit mic was forced and Windows defaulted to a silent virtual mic, hop to real hardware mic automatically.
+  if (!forcedId && curLabel && VIRTUAL_MIC_RE.test(curLabel)) {
+    const realCand = [...devices]
+      .filter((d) => d.label && !VIRTUAL_MIC_RE.test(d.label) && d.deviceId && d.deviceId !== curId)
+      .sort((a, b) => scoreMicDevice(b) - scoreMicDevice(a))[0];
+    if (realCand) {
+      try {
+        const better = await openMicStream(realCand.deviceId);
+        stream.getTracks().forEach((t) => t.stop());
+        stream = better;
+        try { localStorage.setItem(MIC_DEVICE_KEY, realCand.deviceId); } catch (_) {}
+      } catch (_) {}
+    }
+  }
+  const finalTrack = stream.getAudioTracks()[0];
+  const finalId = String(finalTrack?.getSettings?.()?.deviceId || savedId || "");
+  const finalLabel = String(finalTrack?.label || "");
+  populateMicSelect(devices, finalId, finalLabel);
+  return stream;
+}
+
+async function toggleVoiceRecord(forcedDeviceId = "") {
+  const devId = typeof forcedDeviceId === "string" ? forcedDeviceId : "";
   if (hermesBusy) return;
-  if (recState) {
+  if (recState && !devId) {
     clearInterval(recState.timer);
     stopRecMeter(recState);
+    try { recState.mr.requestData?.(); } catch (_) {}
     try { recState.mr.stop(); } catch (_) { cancelVoiceRecord(); }
     return;
   }
@@ -2227,56 +2330,42 @@ async function toggleVoiceRecord() {
     toast("Perekam mikrofon tidak tersedia di browser ini");
     return;
   }
+  if (recState && devId) cancelVoiceRecord();
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream = await acquireBestMicStream(devId);
+    const track = stream.getAudioTracks()[0];
+    if (track && track.muted) track.enabled = true;
     const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
       ? "audio/webm;codecs=opus"
       : (MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "");
     const mr = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
     const chunks = [];
-    const st = { mr, stream, chunks, sec: 0, cancelled: false, timer: null, audioCtx: null, raf: 0, lastVoiceAt: 0, isVoice: false, recog: null, liveText: "" };
+    const st = { mr, stream, chunks, sec: 0, cancelled: false, timer: null, audioCtx: null, raf: 0, lastVoiceAt: 0, isVoice: false, recog: null, liveText: "", maxSignal: 0 };
     recState = st;
 
-    // Optional browser SpeechRecognition for instant live voice captioning while recording
-    try {
-      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (SR) {
-        const recog = new SR();
-        recog.lang = "id-ID";
-        recog.continuous = true;
-        recog.interimResults = true;
-        recog.onresult = (ev) => {
-          if (!recState || recState !== st || st.cancelled) return;
-          let txt = "";
-          for (let i = 0; i < ev.results.length; i++) {
-            txt += (ev.results[i][0]?.transcript || "") + " ";
-          }
-          st.liveText = txt.replace(/\s+/g, " ").trim();
-          setRecUi(true, st.sec, st.isVoice, st.liveText);
-        };
-        recog.onerror = () => {};
-        recog.start();
-        st.recog = recog;
-      }
-    } catch (_) {}
-
-    // Live audio level & voice detection meter
+    // Live audio level & voice detection meter (resume suspended AudioContext + check both RMS time-domain & FFT bands)
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (Ctx) {
         const audioCtx = new Ctx();
+        if (audioCtx.state === "suspended") {
+          try { await audioCtx.resume(); } catch (_) {}
+        }
         const src = audioCtx.createMediaStreamSource(stream);
         const analyser = audioCtx.createAnalyser();
         analyser.fftSize = 256;
-        analyser.smoothingTimeConstant = 0.65;
+        analyser.smoothingTimeConstant = 0.58;
         src.connect(analyser);
         st.audioCtx = audioCtx;
         const bins = new Uint8Array(analyser.frequencyBinCount);
+        const tdBins = new Uint8Array(analyser.fftSize);
         const spans = [...document.querySelectorAll("#hermesRecWave span")];
         const bandRanges = [[2, 5], [5, 10], [10, 17], [17, 26], [26, 38]];
         const tickMeter = () => {
           if (!recState || recState !== st || st.cancelled) return;
+          if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
           analyser.getByteFrequencyData(bins);
+          analyser.getByteTimeDomainData(tdBins);
           let peak = 0, sum = 0, cnt = 0;
           for (let i = 2; i < 42 && i < bins.length; i++) {
             const v = bins[i];
@@ -2284,20 +2373,30 @@ async function toggleVoiceRecord() {
             sum += v;
             cnt++;
           }
+          let sqSum = 0, ampPeak = 0;
+          for (let i = 0; i < tdBins.length; i++) {
+            const d = (tdBins[i] - 128) / 128;
+            const ad = Math.abs(d);
+            if (ad > ampPeak) ampPeak = ad;
+            sqSum += d * d;
+          }
+          const rms = Math.sqrt(sqSum / Math.max(1, tdBins.length));
+          if (ampPeak > st.maxSignal) st.maxSignal = ampPeak;
           const avg = cnt ? sum / cnt : 0;
-          const detectedNow = peak > 24 || avg > 12;
+          const detectedNow = rms > 0.011 || ampPeak > 0.04 || peak > 14 || avg > 8;
           if (detectedNow) st.lastVoiceAt = Date.now();
-          const voiceOn = detectedNow || (Date.now() - st.lastVoiceAt < 380);
+          const voiceOn = detectedNow || (Date.now() - st.lastVoiceAt < 420);
           if (voiceOn !== st.isVoice) {
             st.isVoice = voiceOn;
             setRecUi(true, st.sec, voiceOn, st.liveText);
           }
+          const rmsBoost = Math.min(1.0, rms * 10);
           spans.forEach((sp, idx) => {
             const [lo, hi] = bandRanges[idx % bandRanges.length];
             let bSum = 0;
             for (let k = lo; k < hi && k < bins.length; k++) bSum += bins[k];
             const bAvg = bSum / Math.max(1, hi - lo);
-            const lvl = Math.min(1.28, Math.max(0.22, 0.22 + (bAvg / 135) * 1.1));
+            const lvl = Math.min(1.28, Math.max(0.22, 0.22 + Math.max(bAvg / 125, rmsBoost) * 1.05));
             sp.style.transform = `scaleY(${lvl.toFixed(2)})`;
           });
           st.raf = requestAnimationFrame(tickMeter);
@@ -2305,6 +2404,32 @@ async function toggleVoiceRecord() {
         st.raf = requestAnimationFrame(tickMeter);
       }
     } catch (_) {}
+
+    // Optional browser SpeechRecognition after mic stream is established
+    setTimeout(() => {
+      if (!recState || recState !== st || st.cancelled) return;
+      try {
+        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (SR) {
+          const recog = new SR();
+          recog.lang = "id-ID";
+          recog.continuous = true;
+          recog.interimResults = true;
+          recog.onresult = (ev) => {
+            if (!recState || recState !== st || st.cancelled) return;
+            let txt = "";
+            for (let i = 0; i < ev.results.length; i++) {
+              txt += (ev.results[i][0]?.transcript || "") + " ";
+            }
+            st.liveText = txt.replace(/\s+/g, " ").trim();
+            setRecUi(true, st.sec, st.isVoice, st.liveText);
+          };
+          recog.onerror = () => {};
+          recog.start();
+          st.recog = recog;
+        }
+      } catch (_) {}
+    }, 140);
 
     mr.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
     mr.onstop = async () => {
@@ -2314,7 +2439,11 @@ async function toggleVoiceRecord() {
       const wasCancelled = st.cancelled;
       recState = null;
       setRecUi(false);
-      if (wasCancelled || !chunks.length) return;
+      if (wasCancelled) return;
+      if (!chunks.length) {
+        toast("Rekaman terlalu singkat — bicara lebih lama sedikit");
+        return;
+      }
       const blob = new Blob(chunks, { type: mr.mimeType || "audio/webm" });
       const attach = await blobToVoiceAttach(blob, mr.mimeType || "");
       if (attach) sendAskHermes(null, { ...attach, dur_sec: st.sec, live_text: st.liveText });
@@ -2325,6 +2454,10 @@ async function toggleVoiceRecord() {
       if (!recState) return;
       recState.sec++;
       setRecUi(true, recState.sec, recState.isVoice, recState.liveText);
+      if (recState.sec >= 3 && recState.maxSignal < 0.005) {
+        const stEl = $("#hermesRecStatus");
+        if (stEl && !recState.isVoice) stEl.textContent = "Mic senyap — cek pilihan Mic";
+      }
       if (recState.sec >= 90) toggleVoiceRecord();
     }, 1000);
   } catch (e) {
@@ -2332,6 +2465,18 @@ async function toggleVoiceRecord() {
     toast("Izin mikrofon ditolak / tidak ada mic");
   }
 }
+
+document.addEventListener("change", (ev) => {
+  if (ev.target?.id === "hermesRecDev") {
+    const devId = String(ev.target.value || "");
+    if (!devId) return;
+    try { localStorage.setItem(MIC_DEVICE_KEY, devId); } catch (_) {}
+    if (recState) {
+      toast("Mengganti mikrofon…");
+      toggleVoiceRecord(devId);
+    }
+  }
+});
 
 function hidePanelSmooth(el, afterFn = null) {
   if (!el || el.hidden) {

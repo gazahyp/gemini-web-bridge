@@ -170,14 +170,20 @@
     </div>
     <div class="ask-attach-bar" id="hermesAttachBar" hidden></div>
     <div class="rec-bar" id="hermesRecBar" hidden>
-      <i class="rec-dot" aria-hidden="true"></i>
-      <div class="rec-wave" id="hermesRecWave" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
-      <div class="rec-info">
-        <span class="rec-txt"><span id="hermesRecStatus">Menunggu suara…</span> <b id="hermesRecSec">0:00</b></span>
-        <span class="rec-voice-pill" id="hermesRecBadge">Senyap</span>
+      <div class="rec-main">
+        <i class="rec-dot" aria-hidden="true"></i>
+        <div class="rec-wave" id="hermesRecWave" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+        <div class="rec-info">
+          <span class="rec-txt"><span id="hermesRecStatus">Menunggu suara…</span> <b id="hermesRecSec">0:00</b></span>
+          <span class="rec-voice-pill" id="hermesRecBadge">Senyap</span>
+        </div>
+        <button type="button" class="mini-pill" id="hermesRecCancel">Batal</button>
+        <button type="button" class="mini-btn primary rec-send" id="hermesRecSend">Kirim</button>
       </div>
-      <button type="button" class="mini-pill" id="hermesRecCancel">Batal</button>
-      <button type="button" class="mini-btn primary rec-send" id="hermesRecSend">Kirim</button>
+      <div class="rec-dev-row" id="hermesRecDevRow" hidden>
+        <label for="hermesRecDev">Mic:</label>
+        <select id="hermesRecDev" class="rec-dev-sel" aria-label="Pilih mikrofon"></select>
+      </div>
     </div>
     <div class="rec-live-txt" id="hermesRecLive" hidden></div>
     <div class="clarify-box" id="clarifyBox" hidden>
@@ -209,8 +215,8 @@
       <div class="ask-voice-user" id="hermesVoiceUser" hidden>
         <div class="ask-vu-head">
           <span class="ask-vu-tag" id="hermesVoiceTag"></span>
-          <audio class="ask-vu-audio" id="hermesVoiceAudio" controls preload="metadata" hidden></audio>
         </div>
+        <div class="ask-vu-player" id="hermesVoicePlayer" hidden></div>
         <div class="ask-vu-txt" id="hermesVoiceTxt"></div>
       </div>
       <div class="ask-ans-body" id="hermesAnsText"></div>
