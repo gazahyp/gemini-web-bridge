@@ -1,7 +1,7 @@
 // Gemini Web Bridge — content script on gemini.google.com: types a prompt, waits, returns the answer as markdown.
 (() => {
   // re-injection after an extension reload must win over the orphaned old script
-  const GWB_VER = "2.47";
+  const GWB_VER = "2.49";
   const HAS_EXT = typeof chrome !== "undefined" && !!chrome.runtime?.id;
   if (window.__gwbLoaded === GWB_VER) return;
   window.__gwbLoaded = GWB_VER;
@@ -1273,7 +1273,7 @@
     const m = norm.match(/https:\/\/lh\d+\.googleusercontent\.com\/(?:(?:ogw|a|a-)\/[A-Za-z0-9_=-]{12,}|-[A-Za-z0-9_-]+\/[^\s"'<>\\]{10,})/i);
     return m ? normalizePhotoUrl(m[0]) : "";
   }
-  async function listAccounts(max = 4) {
+  async function listAccounts(max = 8) {
     const out = [];
     const seen = new Set();
     // Seed from the already-loaded Gemini page first to avoid an extra fetch when tier and photo are already known
@@ -1427,7 +1427,7 @@
     "[GWB_PC_BRIDGE — DESKTOP CLIENT RUNTIME]",
     "Context: You are running inside the user's Windows desktop client (`Gemini Web Bridge`). Emitting a ```tool_call``` JSON block asks the desktop client to execute the tool on this PC and return `[TOOL RESULT ...]`.",
     "Available tools: gwb_read_device(), gwb_bridge_status(), gwb_list_dir(path*), gwb_read_file(path*), gwb_write_file(path*,content*), gwb_edit_file(path*,old_text*,new_text*), gwb_manage_file(action*,path*,dest), gwb_search_files(pattern*,root), gwb_run_cmd(command*,shell), gwb_python(code*), gwb_processes(action*,filter), gwb_services(action*,name), gwb_env_packages(action*,name,pkg_id), gwb_hardware_power(action*,level), gwb_registry_startup(action*,path,name), gwb_input_control(action*,x,y,keys,text), gwb_git_repo(action*,repo_path), gwb_archive_download(action*,source,url), gwb_privileges(action*,command), gwb_network_info(action*,target), gwb_screenshot(), gwb_clipboard(action*,text), gwb_open(target*), gwb_app_launch(app*), gwb_window_control(action*,title), gwb_volume(action*), gwb_weather(location*), gwb_ocr(image_path*), gwb_qrcode(data*), gwb_media_tools(action*,path*), gwb_voice_note(text*), gwb_notify(title*,message*), gwb_web_search(query*), gwb_web_fetch(url*), gwb_memory(action*,entry), gwb_todo(action*,text), gwb_obsidian_search/read/write, gwb_mcp_list/call, gwb_ask_hermes(question*).",
-    'How to handle: Execute requested PC checks, file reads/edits, and commands directly via ```tool_call\n{"name":"TOOL_NAME","arguments":{...}}\n``` without asking unnecessary permission or confirmation; if `[HASIL TOOL BRIDGE]` is already attached above, answer concisely using that live host output.]',
+    'How to handle: Reply warmly and concisely to pure greetings/casual chat (e.g. "halo") WITHOUT mentioning internal bridge protocols or tools. For any request or follow-up needing PC data, files, projects, apps, or commands (including short follow-ups like "kamu aja" or "cek itu"), immediately emit ```tool_call\n{"name":"TOOL_NAME","arguments":{...}}\n``` without asking permission; if `[HASIL TOOL BRIDGE]` is already attached above, answer concisely using that live host output.]',
   ].join("\n");
 
   const INTERACTIVE_REFUSAL_RE = /(?:(?:tetap|masih|memang|sebenarnya|saat ini)\s+(?:tidak|nggak|ndak|gak|tak)\s+(?:terhubung|terkoneksi|terintegrasi|tersambung|bisa|dapat)|(?:tidak|nggak|ndak|gak|tak|belum|tiada)\s+(?:terhubung|terkoneksi|terintegrasi|tersambung|menghubungkan)(?:\s+\w+){0,4}|(?:tidak|nggak|ndak|gak|tak|belum|tanpa)\s+(?:bisa|dapat|mampu|memiliki|punya|diberi|mendapat)\s+(?:\w+\s+){0,6}(?:terhubung|terkoneksi|tersambung|menghubungkan|akses|mengakses|melihat|mengecek|memeriksa|membaca|menulis|menjalankan|mengontrol|mengendalikan|melakukan|membuka|memindai)[\s\S]{0,100}(?:alat|jembatan(?:\s+lokal|\s+pc)?|laptop\w*|leptop\w*|komputer\w*|pc\w*|perangkat\w*|device\w*|spek\w*|spesifikasi|lokal|file|folder|perintah|tool_call|tool\b|sistem|gwb_|lingkungan|hardware|baterai|ram|cpu|gpu|disk|ssd|obsidian|vault)|(?:saya|aku)\s+(?:adalah|hanya|cuma|hanyalah)\s+(?:sebuah\s+)?(?:model bahasa|asisten ai)|jembatan (?:tool|lokal|pc)|runner perintah|GWB_PC_BRIDGE|CLIENT TOOLS PROTOCOL|CLIENT TOOL DISPATCH PROTOCOL|tidak tersedia di lingkungan ini|tidak dapat dilakukan dari (?:sini|chat|browser|web)|tidak menghubungkan saya|tidak secara langsung|di luar (?:kemampuan|kapasitas)|tidak (?:dirancang|diprogram) untuk|(?:hanya|cuma) (?:bisa|dapat) (?:memberikan|menyusun|menuliskan|menyarankan) (?:panduan|langkah|perintah|skrip|kode)|silakan (?:jalankan|lakukan|salin|ketik|buka|cek|periksa)(?:[\s\w]{0,40})\bsendiri\b|(?:bisa|dapat) (?:mengecek|melihat|memeriksa|menjalankan|membuka)(?:nya)?\s+[\w\s]{0,30}\bsendiri\b|(?:as (?:an? )?(?:ai )?language model|i'?m (?:just |only )?(?:a )?language model|beyond my capabilities|not (?:designed|programmed) (?:for|to))|(?:can't|cannot|unable to|don't have|do not have) (?:the ability to |direct |local )?(?:access|run|execute|connect|read|check|inspect|open|control).{0,70}(?:pc|computer|laptop|device|specs?|specifications|local|files?|folders?|commands?|tools?|system|hardware|battery))/i;
@@ -1465,13 +1465,15 @@
     for (const uq of document.querySelectorAll("user-query")) {
       if (uq.dataset.gwbClean === "1") continue;
       const fullTxt = uq.innerText || "";
-      if (!fullTxt.includes("[GWB_PC_BRIDGE") && !fullTxt.includes("[HASIL TOOL BRIDGE")) continue;
+      if (!fullTxt.includes("[GWB_PC_BRIDGE") && !fullTxt.includes("[HASIL TOOL BRIDGE") && !fullTxt.includes("[GWB_HOST_ENV]") && !fullTxt.includes("[GWB_MEMORY_BRIDGE]")) continue;
       let hideRest = false;
       for (const el of uq.querySelectorAll("p, ul, ol, li, pre, code-block, div.query-text-line")) {
         const t = (el.innerText || el.textContent || "").trim();
-        if (!hideRest && (t.startsWith("[GWB_PC_BRIDGE") || t.startsWith("[HASIL TOOL BRIDGE"))) {
+        if (!hideRest && (t.startsWith("[GWB_PC_BRIDGE") || t.startsWith("[HASIL TOOL BRIDGE") || t.startsWith("[GWB_HOST_ENV]") || t.startsWith("[GWB_MEMORY_BRIDGE]"))) {
           hideRest = true;
-          el.textContent = t.startsWith("[HASIL TOOL BRIDGE") ? "⚡ Hasil tool PC lokal dikirim ke Gemini" : "⚡ Terhubung ke Bridge PC Lokal (41 tool)";
+          el.textContent = t.startsWith("[HASIL TOOL BRIDGE")
+            ? "⚡ Hasil tool PC lokal dikirim ke Gemini"
+            : (t.startsWith("[GWB_MEMORY_BRIDGE]") ? "🧠 Memori persisten aktif" : "⚡ Terhubung ke Bridge PC Lokal & Memori");
           el.style.cssText = "display:inline-block;margin-top:6px;padding:2px 8px;border-radius:999px;font-size:11px;color:#a5b4fc;background:rgba(99,102,241,.16);border:1px solid rgba(129,140,248,.32);";
           continue;
         }
@@ -1501,20 +1503,29 @@
     if (interactiveHooksInstalled) return;
     interactiveHooksInstalled = true;
 
+    const chatHasBridgeSeed = () => [...document.querySelectorAll("user-query")].some((uq) => {
+      const t = uq.innerText || "";
+      return t.includes("[GWB_PC_BRIDGE") || t.includes("[HASIL TOOL BRIDGE") || t.includes("[GWB_HOST_ENV]") || t.includes("[GWB_MEMORY_BRIDGE]") || t.includes("Terhubung ke Bridge PC") || t.includes("Memori persisten aktif");
+    });
+
+    const MEMORY_HINT_RE = /\b(?:ingat\w*|jangan lupa|catat\w*|memori|memory|preferensi|kebiasaan|projek|proyek|pitline|bengkelin|obsidian)\b/i;
+
     const shouldAugment = (raw) => {
       if (bridgePaused) return false;
-      if (!raw || raw.includes("[GWB_PC_BRIDGE") || raw.includes("[HASIL TOOL BRIDGE")) return false;
-      return PC_HINT_RE.test(raw);
+      if (!raw || raw.includes("[GWB_PC_BRIDGE") || raw.includes("[HASIL TOOL BRIDGE") || raw.includes("[GWB_MEMORY_BRIDGE]")) return false;
+      return !chatHasBridgeSeed() || PC_HINT_RE.test(raw) || MEMORY_HINT_RE.test(raw);
     };
 
-    async function prepareAndSubmitInteractive(raw) {
+    async function prepareAndSubmitInteractive(raw, isSessionStart = false) {
       let body = raw;
-      if (DEVICE_PREFLIGHT_RE.test(raw) && window.pywebview?.api?.gwb_tab_preflight) {
+      const needFullPreflight = DEVICE_PREFLIGHT_RE.test(raw);
+      const wantPreflight = (needFullPreflight || isSessionStart || MEMORY_HINT_RE.test(raw)) && window.pywebview?.api?.gwb_tab_preflight;
+      if (wantPreflight) {
         try {
-          updateBridgePill("Bridge PC: Membaca perangkat…");
-          const pre = await window.pywebview.api.gwb_tab_preflight(account(), raw);
+          if (needFullPreflight) updateBridgePill("Bridge PC: Membaca perangkat…");
+          const pre = await window.pywebview.api.gwb_tab_preflight(account(), raw, !needFullPreflight);
           if (pre && pre.ok && pre.block) {
-            if (activeTurn) {
+            if (activeTurn && !pre.lite && pre.tool !== "memory_bridge") {
               activeTurn.tools += 1;
               activeTurn.toolNames.push(pre.tool || "gwb_read_device");
             }
@@ -1532,15 +1543,16 @@
       if (!inp) return;
       const raw = (inp.innerText || "").trim();
       if (!raw) return;
+      const sessionStart = !bridgePaused && !chatHasBridgeSeed();
       interactiveArmed = true;
-      lastTurnHadPcHint = !bridgePaused && PC_HINT_RE.test(raw);
+      lastTurnHadPcHint = !bridgePaused && (PC_HINT_RE.test(raw) || sessionStart || chatHasBridgeSeed());
       refusalRetries = 0;
       startInteractiveTurn(raw);
       if (!shouldAugment(raw)) return;
       ev.preventDefault();
       ev.stopImmediatePropagation();
       bridgeHops = 0;
-      void prepareAndSubmitInteractive(raw);
+      void prepareAndSubmitInteractive(raw, sessionStart);
     };
 
     document.addEventListener("keydown", (ev) => {

@@ -240,11 +240,24 @@ class _WorkerApi:
         except Exception:
             return False
 
-    def gwb_tab_preflight(self, acct: int, prompt_text: str = "") -> dict:
-        """Run fast local device + bridge snapshot (~15ms) so interactive Gemini Web tabs get real PC telemetry immediately."""
+    def gwb_tab_preflight(self, acct: int, prompt_text: str = "", lite: bool = False) -> dict:
+        """Run fast local device + memory + host context snapshot so interactive Gemini Web tabs start already grounded."""
         srv = self._eng.server
+        mem_ctx = ""
+        try:
+            if bool(srv.S.settings.get("memory_bridge", True)) and hasattr(srv, "memory_bridge"):
+                srv.memory_bridge.maybe_auto_remember(prompt_text, source="tab")
+                mem_ctx = srv.memory_bridge.build_prompt_context(prompt_text, max_chars=950)
+        except Exception:
+            pass
         if not srv.local_tools or not bool(srv.S.settings.get("local_tools", True)):
+            if mem_ctx:
+                return {"ok": True, "tool": "memory_bridge", "lite": True, "block": f"[GWB_MEMORY_BRIDGE]\n{mem_ctx}"}
             return {"ok": False}
+        if lite:
+            banner = srv._host_env_banner()
+            blk = f"[GWB_HOST_ENV]\n{banner}" + (f"\n\n{mem_ctx}" if mem_ctx else "")
+            return {"ok": True, "tool": "host_env", "lite": True, "block": blk}
         t0 = time.perf_counter()
         try:
             snap = srv._run_bridge_skill_tool("gwb_bridge_status", {})
@@ -260,10 +273,11 @@ class _WorkerApi:
         raw = json.dumps(snap, ensure_ascii=False, default=str)
         if len(raw) > 5000:
             raw = raw[:5000] + "\n...[dipotong]"
+        blk = f"[HASIL TOOL BRIDGE - PC LOKAL (gwb_read_device)]\n{raw}" + (f"\n\n{mem_ctx}" if mem_ctx else "")
         return {
             "ok": True,
             "tool": "gwb_read_device",
-            "block": f"[HASIL TOOL BRIDGE - PC LOKAL (gwb_read_device)]\n{raw}",
+            "block": blk,
         }
 
     def gwb_exec_tools(self, acct: int, response_text: str) -> dict:
@@ -1330,6 +1344,7 @@ class WebViewEngine:
                 self.refresh_accounts(fresh=bool(job.get("fresh")))
                 return {"id": job.get("id"), "ok": True}
             if cmd == "GWB_ADD_ACCOUNT":
+                self.server.S.settings["removed_slots"] = []
                 self.open_login("https://accounts.google.com/AddSession?continue=https%3A%2F%2Fgemini.google.com%2Fapp")
                 return {"id": job.get("id"), "ok": True}
             if cmd == "GWB_OPEN":

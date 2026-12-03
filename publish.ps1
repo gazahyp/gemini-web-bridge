@@ -19,7 +19,7 @@ New-Item -ItemType Directory -Path $Stage -Force | Out-Null
 
 $rootFiles = @(
     'autobrave.py', 'brain.py', 'connectivity.py', 'crashguard.py', 'gwb_mcp.py', 'hermes_sync.py',
-    'local_tools.py', 'server.py', 'skills_bridge.py', 'tray_app.py', 'updater.py', 'wvengine.py',
+    'local_tools.py', 'memory_bridge.py', 'server.py', 'skills_bridge.py', 'tray_app.py', 'updater.py', 'wvengine.py',
     'requirements.txt', 'setup.ps1', 'installer-ui.ps1', 'Setup.cmd', '.gitignore', 'README.md',
     'Gemini Web Bridge.exe', 'Gemini Web Bridge Setup.exe'
 )

@@ -142,8 +142,11 @@
     </div>
   </section>
 
-  <section class="card">
-    <div class="label">Mode akun</div>
+  <section class="card mode-card" id="modeCard">
+    <div class="row mode-head">
+      <div class="label">Mode akun</div>
+      <button type="button" class="mode-add-btn" id="addAcctBtn" data-tip="Tambah akun ke Bridge (maks 5)"></button>
+    </div>
     <div class="seg" id="mode">
     </div>
     <div class="hint" id="modeHint">Otomatis pilih akun dengan kuota terbanyak + pindah kalau kena limit</div>
@@ -326,6 +329,29 @@
         <div class="set-right">
           <button class="sync-btn" id="syncSkills" data-tip="Muat ulang skill Obsidian" aria-label="Muat ulang skill Obsidian"></button>
           <label class="switch sm"><input type="checkbox" id="obsidianSkills" /><span></span></label>
+        </div>
+      </div>
+      <div class="row set mem-row">
+        <div class="set-lbl">
+          <span>Memori jangka panjang</span>
+          <small class="set-sub" id="memSub">memuat…</small>
+        </div>
+        <div class="set-right">
+          <button class="mini-pill" id="memPanelBtn" data-tip="Lihat, tambah, atau hapus memori persisten"></button>
+          <label class="switch sm" data-tip="Suntikkan &amp; simpan memori persisten otomatis"><input type="checkbox" id="memoryBridge" /><span></span></label>
+        </div>
+      </div>
+      <div class="brain-panel mem-panel" id="memPanel" aria-hidden="true">
+        <div class="brain-panel-inner">
+          <div class="mem-add-row">
+            <input type="text" id="memInput" placeholder="Tambah fakta / preferensi untuk diingat…" autocomplete="off" />
+            <select id="memTarget" aria-label="Target memori">
+              <option value="bridge">Bridge &amp; Hermes</option>
+              <option value="user">Profil User</option>
+            </select>
+            <button type="button" class="mini-pill" id="memAddBtn">Simpan</button>
+          </div>
+          <div class="brain-list mem-list" id="memList"></div>
         </div>
       </div>
       <div class="row set">

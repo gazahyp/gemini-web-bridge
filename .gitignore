@@ -24,6 +24,8 @@ acct_health.json
 acct_health.json.*
 activity_log.json
 activity_log.json.*
+bridge_memory.json
+bridge_memory.json.*
 runstate.json
 update_state.json
 todos.json

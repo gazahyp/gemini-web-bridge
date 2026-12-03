@@ -1050,30 +1050,18 @@ def _memory_dir() -> Path:
     return d
 
 
-def _run_memory(action: str = "list", target: str = "memory", entry: str = "", match: str = "") -> dict[str, Any]:
+def _run_memory(action: str = "list", target: str = "all", entry: str = "", match: str = "") -> dict[str, Any]:
+    import memory_bridge
     act = (action or "list").strip().lower()
-    fname = "USER.md" if (target or "").strip().lower() == "user" else "MEMORY.md"
-    fp = _memory_dir() / fname
-    raw = fp.read_text(encoding="utf-8", errors="replace") if fp.is_file() else ""
-    items = [s.strip() for s in re.split(r"\n§\n", raw) if s.strip()] if "\n§\n" in raw else ([ln.strip() for ln in raw.splitlines() if ln.strip()] if raw else [])
-    if act in ("list", "read"):
-        return {"ok": True, "file": str(fp), "count": len(items), "entries": items[:50]}
+    tgt = (target or "all").strip().lower()
+    if act in ("list", "read", "search"):
+        items = memory_bridge.list_entries(scope=tgt, query=(match or entry or ""), limit=60)
+        return {"ok": True, "count": len(items), "entries": items, "status": memory_bridge.get_status()}
     if act == "add":
-        txt = (entry or "").strip()
-        if not txt:
-            return {"ok": False, "error": "entry kosong"}
-        if txt not in items:
-            items.append(txt)
-        fp.write_text("\n§\n".join(items) + ("\n" if items else ""), encoding="utf-8")
-        return {"ok": True, "file": str(fp), "count": len(items)}
+        return memory_bridge.add_entry(entry or "", target=("bridge" if tgt == "all" else tgt), sync_hermes=(tgt in ("all", "bridge")))
     if act == "remove":
-        m = (match or entry or "").strip().lower()
-        if not m:
-            return {"ok": False, "error": "match kosong"}
-        kept = [it for it in items if m not in it.lower()]
-        fp.write_text("\n§\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
-        return {"ok": True, "removed": len(items) - len(kept), "count": len(kept)}
-    return {"ok": False, "error": f"action tidak dikenal: {act}"}
+        return memory_bridge.remove_entry(entry_id="", match=(match or entry or ""), source=tgt)
+    return {"ok": False, "error": f"action memori tidak dikenal: {act}"}
 
 
 def _load_todos() -> list[dict[str, Any]]:
@@ -2506,14 +2494,14 @@ LOCAL_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "gwb_memory",
-            "description": "Read, add, or remove persistent long-term memory entries shared with Hermes (~/.hermes/memories).",
+            "description": "Search, list, add, or remove persistent long-term memory across Gemini Web Bridge, Hermes (~/.hermes/memories), and Obsidian vault.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "read", "add", "remove"]},
-                    "target": {"type": "string", "enum": ["memory", "user"]},
+                    "action": {"type": "string", "enum": ["list", "read", "search", "add", "remove"]},
+                    "target": {"type": "string", "enum": ["all", "bridge", "memory", "user", "obsidian"]},
                     "entry": {"type": "string", "description": "Memory text to save"},
-                    "match": {"type": "string", "description": "Substring to remove"},
+                    "match": {"type": "string", "description": "Search keyword or substring to remove"},
                 },
                 "required": ["action"],
             },

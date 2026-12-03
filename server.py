@@ -40,6 +40,7 @@ import connectivity
 import crashguard
 import hermes_sync
 import local_tools
+import memory_bridge
 import skills_bridge
 import updater
 from fastapi import FastAPI, Request
@@ -91,9 +92,9 @@ class State:
 SETTINGS_FILE = HERE / "settings.json"
 DEFAULT_SETTINGS = {"mode": "auto", "enabled": {"0": True, "1": True, "2": True}, "paused": False,
                     "cooldown_min": 30, "pin_tabs": True, "slots": [0], "slots_manual": False,
-                    "hidden_browser": True, "auto_brave": True, "low_ram": True, "idle_sleep_min": 5,
+                    "removed_slots": [], "hidden_browser": True, "auto_brave": True, "low_ram": True, "idle_sleep_min": 5,
                     "engine_mode": "webview2",
-                    "obsidian_skills": True, "lan_access": False, "lan_token": "",
+                    "obsidian_skills": True, "memory_bridge": True, "lan_access": False, "lan_token": "",
                     "local_tools": True, "auto_recover": True, "auto_update": True, "boot_sound": True,
                     "done_notify": True, "done_sound": True, "brain": True, "brain_ai": True}
 _browser_lock = asyncio.Lock()
@@ -252,6 +253,47 @@ def _read_device_info() -> dict:
         "uptime_min": uptime_min,
         "time": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
+
+
+_HOST_ENV_CACHE: tuple[float, str] = (0.0, "")
+
+
+def _host_env_banner(force: bool = False) -> str:
+    """Fast cached 1-line runtime host snapshot so every new Gemini session starts grounded to this PC."""
+    global _HOST_ENV_CACHE
+    now = time.time()
+    if not force and _HOST_ENV_CACHE[1] and (now - _HOST_ENV_CACHE[0] < 120):
+        return _HOST_ENV_CACHE[1]
+    dev = _read_device_info()
+    home = Path.home()
+    roots = []
+    for cand in (home / "apps", home / "Projects", Path(r"C:\laragon\www"), home / "Desktop", home / "Documents"):
+        try:
+            if cand.is_dir():
+                roots.append(str(cand))
+        except OSError:
+            pass
+    vault = str(getattr(local_tools, "VAULT_DIR", "") or "")
+    vault_ok = bool(vault and Path(vault).is_dir())
+    parts = [
+        f"OS={dev.get('os')}",
+        f"Host={dev.get('host')}",
+        f"User={dev.get('user')}",
+        f"Home={home}",
+    ]
+    if dev.get("cpu"):
+        parts.append(f"CPU={dev['cpu']}")
+    if dev.get("gpu"):
+        parts.append(f"GPU={dev['gpu']}")
+    if dev.get("ram_total_gb") is not None:
+        parts.append(f"RAM={dev.get('ram_avail_gb')}/{dev['ram_total_gb']}GB")
+    if vault_ok:
+        parts.append(f"ObsidianVault={vault}")
+    if roots:
+        parts.append("KnownDirs=" + "; ".join(roots[:5]))
+    banner = " | ".join(parts)
+    _HOST_ENV_CACHE = (now, banner)
+    return banner
 
 
 def _list_dir_tool(path: str = "C:\\", limit: int = 35) -> dict:
@@ -447,21 +489,34 @@ def slots() -> list[int]:
 
 
 def sync_slots_to_detected():
-    """Keep active slots aligned with signed-in Google accounts unless user manually rearranged them."""
+    """Keep active slots aligned with signed-in Google accounts (auto-adding newly logged-in accounts up to 5 unless explicitly removed)."""
     if not S.google_accounts:
         return
-    detected = [int(g["index"]) for g in S.google_accounts if isinstance(g, dict) and g.get("email")][:5]
+    detected = [int(g["index"]) for g in S.google_accounts if isinstance(g, dict) and g.get("email")][:ACCOUNTS_MAX]
     if not detected:
         return
-    if S.settings.get("slots_manual"):
-        return
     cur = list(S.settings.get("slots") or [])
-    if cur != detected:
-        S.settings["slots"] = detected
-        for idx in detected:
+    removed = {int(x) for x in (S.settings.get("removed_slots") or []) if str(x).isdigit()}
+    if S.settings.get("slots_manual"):
+        # Even in manual slot mode, automatically surface brand-new signed-in Google accounts up to 5 total.
+        added = [idx for idx in detected if idx not in cur and idx not in removed]
+        if added and len(cur) < 5:
+            new_slots = (cur + added)[:5]
+            S.settings["slots"] = new_slots
+            for idx in new_slots:
+                S.settings.setdefault("enabled", {}).setdefault(str(idx), True)
+            try:
+                save_settings()
+            except Exception:
+                pass
+        return
+    target = [idx for idx in detected if idx not in removed][:5] or detected[:5]
+    if cur != target:
+        S.settings["slots"] = target
+        for idx in target:
             S.settings.setdefault("enabled", {}).setdefault(str(idx), True)
         m = str(S.settings.get("mode", "auto"))
-        if m != "auto" and m.startswith("u") and m[1:].isdigit() and int(m[1:]) not in detected:
+        if m != "auto" and m.startswith("u") and m[1:].isdigit() and int(m[1:]) not in target:
             S.settings["mode"] = "auto"
         try:
             save_settings()
@@ -762,6 +817,11 @@ def record_tab_event(data: dict) -> bool:
     S.last_activity = time.time()
     if phase == "start":
         prompt = " ".join(str(data.get("prompt") or "").split())[:90]
+        try:
+            if S.settings.get("memory_bridge", True):
+                memory_bridge.maybe_auto_remember(str(data.get("prompt") or ""), source="tab")
+        except Exception:
+            pass
         S.tab_jobs[acct] = {
             "stage": "Tab Gemini memproses…",
             "detail": prompt,
@@ -1049,6 +1109,7 @@ async def _start_ack_watchdog():
     asyncio.create_task(asyncio.to_thread(connectivity.probe_network, True, 0.0))
     asyncio.create_task(sync_hermes(force=True))
     asyncio.create_task(asyncio.to_thread(skills_bridge.reload, True))
+    asyncio.create_task(asyncio.to_thread(_host_env_banner, True))
     updater.init(HERE, log, settings_fn=lambda: S.settings)
     updater.start_loop()
     asyncio.create_task(_ack_watchdog())
@@ -1191,6 +1252,7 @@ async def status():
             "settings": S.settings, "accounts": accts, "google_accounts": glist,
             "hermes": hermes_sync.get_status(),
             "skills": skills_bridge.get_status(),
+            "memory": memory_bridge.get_status(bool(S.settings.get("memory_bridge", True))),
             "connectivity": {
                 "local_url": f"http://127.0.0.1:{PORT}/v1",
                 "lan_access": bool(S.settings.get("lan_access", False)),
@@ -1455,6 +1517,8 @@ async def ext_settings(req: Request):
             old = slots()
             S.settings["slots"] = new
             S.settings["slots_manual"] = True
+            rem = [int(x) for x in (S.settings.get("removed_slots") or []) if str(x).isdigit() and int(x) not in new]
+            S.settings["removed_slots"] = rem
             # if the locked account was swapped out, follow the swap
             m = S.settings.get("mode", "auto")
             if m != "auto" and int(m[1:]) not in new:
@@ -1465,7 +1529,7 @@ async def ext_settings(req: Request):
                 S.settings["enabled"].setdefault(str(n), True)
     if isinstance(data.get("enabled"), dict):
         S.settings["enabled"].update({str(k): bool(v) for k, v in data["enabled"].items()})
-    for k in ("paused", "pin_tabs", "hidden_browser", "auto_brave", "low_ram", "obsidian_skills", "lan_access", "local_tools", "auto_recover", "auto_update", "boot_sound", "done_notify", "done_sound", "brain", "brain_ai"):
+    for k in ("paused", "pin_tabs", "hidden_browser", "auto_brave", "low_ram", "obsidian_skills", "memory_bridge", "lan_access", "local_tools", "auto_recover", "auto_update", "boot_sound", "done_notify", "done_sound", "brain", "brain_ai"):
         if k in data:
             S.settings[k] = bool(data[k])
     if data.get("engine_mode") in ("webview2", "brave"):
@@ -1534,6 +1598,39 @@ async def ext_tab_event(req: Request):
         return JSONResponse(status_code=403, content={})
     data = await req.json()
     return {"ok": record_tab_event(data)}
+
+
+@app.get("/ext/memory")
+async def ext_memory_get(req: Request, q: str = "", scope: str = "all"):
+    if not _is_ui_or_ext(req):
+        return JSONResponse(status_code=403, content={})
+    return {
+        "ok": True,
+        "status": memory_bridge.get_status(bool(S.settings.get("memory_bridge", True))),
+        "items": memory_bridge.list_entries(scope=scope, query=q),
+    }
+
+
+@app.post("/ext/memory")
+async def ext_memory_post(req: Request):
+    if not _is_ui_or_ext(req):
+        return JSONResponse(status_code=403, content={})
+    data = await req.json()
+    act = str(data.get("action") or "add").strip().lower()
+    if act == "add":
+        return memory_bridge.add_entry(
+            str(data.get("text") or ""),
+            target=str(data.get("target") or "bridge"),
+            tag=str(data.get("tag") or "ui"),
+            sync_hermes=bool(data.get("sync_hermes", True)),
+        )
+    if act == "remove":
+        return memory_bridge.remove_entry(
+            entry_id=str(data.get("id") or ""),
+            match=str(data.get("match") or ""),
+            source=str(data.get("source") or "all"),
+        )
+    return {"ok": False, "error": f"action memori tidak dikenal: {act}"}
 
 
 @app.post("/ext/action")
@@ -1759,6 +1856,11 @@ async def ext_action(req: Request):
             t0 = time.perf_counter()
             out: dict[str, Any] = {"ok": False, "error": "Tidak ada respons"}
             try:
+                if S.settings.get("memory_bridge", True) and q:
+                    try:
+                        await asyncio.to_thread(memory_bridge.maybe_auto_remember, q, "ask_hermes")
+                    except Exception:
+                        pass
                 if via_gemini:
                     model = str(data.get("model") or DEFAULT_ALIAS)
                     has_media, needs_tools = _ask_needs_local_tools(msgs)
@@ -2003,6 +2105,9 @@ async def ext_action(req: Request):
         new_slots = [x for x in cur if x != acct]
         S.settings["slots"] = new_slots
         S.settings["slots_manual"] = True
+        rem = {int(x) for x in (S.settings.get("removed_slots") or []) if str(x).isdigit()}
+        rem.add(acct)
+        S.settings["removed_slots"] = sorted(rem)
         if S.settings.get("mode") == f"u{acct}":
             S.settings["mode"] = "auto"
         S.accounts.pop(acct, None)
@@ -2487,6 +2592,7 @@ How to reply:
 - Images, audio, video & attachments: view/listen/read attached files directly. For image creation/editing, generate natively via Gemini Web Imagen (never paste web search links). For files/media created by local tools, put `MEDIA:C:/path/to/file.ext` on its own line.
 - Host telemetry & local actions: use `gwb_read_device`, `gwb_bridge_status`, `gwb_run_cmd`, `gwb_list_dir`, `gwb_services`, `gwb_env_packages`, `gwb_hardware_power`, `gwb_registry_startup`, `gwb_input_control`, `gwb_git_repo`, `gwb_archive_download`, `gwb_privileges`, or declared client tools whenever local PC data or actions are needed. For elevation requests (`admin`), never attempt bypasses; report `gwb_privileges(action="status")` or trigger an official Windows UAC prompt via `gwb_privileges(action="request_admin")` when authorized.
 - Direct execution policy: Act autonomously — execute requested checks, file edits, commands, and multi-step work immediately using tools instead of asking permission/confirmation ("Mau saya kerjakan?"), proposing manual steps, or calling `clarify` for inferable details. Reserve `clarify` strictly for genuinely ambiguous blocking choices.
+- Greetings & follow-ups: Reply naturally to pure greetings (e.g. "halo") without mentioning tools. On any task or follow-up ("kamu aja", "lanjutin", "cek itu"), connect context and act immediately via tools.
 - Never invent tool outputs. If no tool is needed or the task is complete, answer concisely with verified results.
 
 ## TOOLS
@@ -2908,6 +3014,10 @@ def build_full_prompt(
     if not allow_tools and not tools and len(raw_convo) == 1 and raw_convo[0].get("role") == "user":
         u_txt = _content_to_text(raw_convo[0].get("content")).strip()
         prefix = ("\n\n".join(p.strip() for p in sys_parts if p.strip()) + "\n\n") if sys_parts else ""
+        if S.settings.get("memory_bridge", True) and "<memory-context>" not in prefix and "diagnosa untuk aplikasi" not in prefix and not _META_HELPER_PAT.search(u_txt):
+            mem_ctx = memory_bridge.build_prompt_context(u_txt, max_chars=900)
+            if mem_ctx:
+                prefix += mem_ctx + "\n\n"
         if image_hint:
             prefix += "Gunakan generator gambar bawaan Gemini Web (Imagen) langsung bila diminta membuat/mengubah gambar.\n\n"
         return f"{prefix}{u_txt}".strip()
@@ -2950,6 +3060,11 @@ def build_full_prompt(
         skill_ctx = skills_bridge.build_prompt_context(last_user, compact=True)
         if skill_ctx:
             out.append(skill_ctx)
+    raw_sys_all = "\n".join(sys_parts)
+    if S.settings.get("memory_bridge", True) and not lean_mode and "<memory-context>" not in raw_sys_all:
+        mem_ctx = memory_bridge.build_prompt_context(last_user, max_chars=1100 if has_big_ext_tools else 1400)
+        if mem_ctx:
+            out.append(mem_ctx)
     if convo:
         om_note = f"({omitted} older messages omitted; focus on the active turns below)\n\n" if omitted else ""
         out.append("# CONVERSATION\n" + om_note + "\n\n".join(convo))
@@ -2965,7 +3080,7 @@ def build_full_prompt(
         if ct_lvl == 0 and (lean_mode or len(eff_tools) >= 8):
             ct_lvl = 2
         t_desc = 140 if ct_lvl == 1 else 380
-        out.append(TOOL_RULES + "\n".join(_compact_tool(t, max_desc=t_desc, minimal=(ct_lvl >= 2)) for t in eff_tools))
+        out.append(TOOL_RULES + f"[RUNTIME HOST: {_host_env_banner()}]\n\n" + "\n".join(_compact_tool(t, max_desc=t_desc, minimal=(ct_lvl >= 2)) for t in eff_tools))
         out.append(
             "# YOUR TURN\n"
             f"Respond directly to the LATEST [USER] message above. {runner_lbl} executes your ```tool_call``` JSON blocks on the PC — "
@@ -3295,11 +3410,11 @@ def _ask_needs_local_tools(msgs: list[dict[str, Any]]) -> tuple[bool, bool]:
     clean_txt = _ASK_AUDIO_BOILER_PAT.sub("", last_u_txt).strip()
     if _ASK_LOCAL_TOOL_HINT_PAT.search(clean_txt):
         return has_media, True
-    # Skip 13KB+ tool schemas on simple Q&A, greetings, or direct media/image questions
+    # Only skip full local tool schemas on pure image/audio/video questions without local action hints;
+    # keep text sessions connected to tools right from Turn 1 so follow-ups ("kamu aja", "cek itu") work seamlessly.
     if has_media:
         return True, False
-    had_tool_history = any(isinstance(m, dict) and (m.get("role") == "tool" or m.get("tool_calls")) for m in msgs)
-    return False, had_tool_history
+    return False, True
 
 IMAGE_GEN_INTENT_PAT = re.compile(
     r"\b(?:buat(?:in|kan)?|bikin(?:in|kan)?|ubah|edit|modifikasi|jadikan|gambar(?:in|kan)?|lukis(?:in|kan)?|ilustrasi(?:kan)?|desain(?:kan)?|"
@@ -3580,8 +3695,10 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
     hashes = [_msg_hash(m) for m in messages]
     conv = find_conv(hashes)
     delta = messages[len(conv["hashes"]):] if conv else None
-    # Only continue if delta has no external assistant messages and conversation hasn't exceeded safe thread depth
+    # Only continue if delta has no external assistant messages, conversation hasn't exceeded safe thread depth, and thread already had tools if needed now
     if conv and (int(conv.get("turns") or 1) >= 8 or any(m.get("role") == "assistant" for m in delta)):
+        conv, delta = None, None
+    if conv and use_local and not conv.get("had_tools", True):
         conv, delta = None, None
 
     want_img, has_img_subj = _image_gen_state(messages)
@@ -3894,7 +4011,7 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
         entry = conv if (cont and conv) else {"account": acct}
         next_turns = (int(conv.get("turns") or 1) + 1) if (cont and conv) else 1
         entry.update({"hashes": new_hashes, "chat_url": res.get("chatUrl"), "account": acct,
-                      "turns": next_turns, "ts": time.time()})
+                      "turns": next_turns, "had_tools": bool(use_local or tools), "ts": time.time()})
         note_bridge_chat(acct, res.get("chatUrl"))
         if entry not in S.convs:
             S.convs.append(entry)

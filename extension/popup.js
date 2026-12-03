@@ -10,6 +10,7 @@ let testResults = {};
 let testTimers = {};
 const TEST_TTL_MS = 10000;
 let menuSlot = null; // slot whose account menu is open
+let addMenuOpen = false;
 let connMenuOpen = false;
 let splashStart = Date.now();
 let splashDone = false;
@@ -62,7 +63,8 @@ function syncModeThumb(instant = false) {
   }
   if (instant) thumb.classList.add("no-anim");
   thumb.style.width = `${active.offsetWidth}px`;
-  thumb.style.transform = `translateX(${active.offsetLeft}px)`;
+  thumb.style.height = `${active.offsetHeight}px`;
+  thumb.style.transform = `translate3d(${active.offsetLeft}px, ${active.offsetTop}px, 0)`;
   thumb.style.opacity = "1";
   if (instant) {
     void thumb.offsetWidth;
@@ -200,12 +202,60 @@ async function api(path, body, signal = null) {
   return r.json();
 }
 
-// ---------- account switch menu
+// ---------- account switch & add menu
 function closeMenu() {
   document.querySelectorAll(".acct-menu").forEach((m) => m.remove());
   document.querySelectorAll(".card.menu-open").forEach((c) => c.classList.remove("menu-open"));
   menuSlot = null;
+  addMenuOpen = false;
   render();
+}
+
+function openAddAccountMenu() {
+  document.querySelectorAll(".acct-menu").forEach((m) => m.remove());
+  document.querySelectorAll(".card.menu-open").forEach((c) => c.classList.remove("menu-open"));
+  menuSlot = null;
+  const card = $("#modeCard");
+  if (!card) return;
+  const activeSet = new Set((state?.accounts || []).map((a) => a.index));
+  const list = state?.google_accounts || [];
+  const unused = list.filter((g) => g.email && !activeSet.has(g.index));
+  const canAddMore = activeSet.size < 5;
+  addMenuOpen = true;
+  card.classList.add("menu-open");
+  const m = document.createElement("div");
+  m.className = "acct-menu add-acct-menu";
+  m.innerHTML = `<div class="menu-title">Tambah akun ke slot (${activeSet.size}/5 aktif)</div>` +
+    (!canAddMore
+      ? `<div class="menu-empty">Sudah penuh 5/5 akun aktif. Hapus salah satu dulu jika ingin mengganti.</div>`
+      : unused.map((g) => {
+          const tier = tierOf(g);
+          const tierTag = tier ? `<span class="tier-pill tier-${tier.id}">${tier.label}</span>` : "";
+          return `<button class="menu-item" data-add-slot="${g.index}">
+            <span class="mi-av${tier ? ` tier-${tier.id}` : ""}">${avatarContent(g.photo, esc((g.email || "?")[0].toUpperCase()))}</span>
+            <span class="mi-txt"><span class="mi-top"><b>${esc(displayEmail(g.email))}</b>${tierTag}</span><small>sudah login — klik untuk pasang</small></span>
+            <span class="mi-add-slot">+ Pasang</span>
+          </button>`;
+        }).join("") +
+        (unused.length ? `<div class="menu-sep"></div>` : "") +
+        `<button class="menu-item add" data-add="1"><span class="mi-av">${icon("plus")}</span><span class="mi-txt"><b>Login akun Google baru…</b><small>tambah akun hingga maksimal 5 akun</small></span></button>`);
+  card.appendChild(m);
+  if (canAddMore && !openAddAccountMenu._refreshing) {
+    openAddAccountMenu._refreshing = true;
+    const before = JSON.stringify(list);
+    sendExt({ type: "GWB_REGISTER", fresh: true });
+    (async () => {
+      for (let k = 0; k < 15 && addMenuOpen; k++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        try { state = await api("/status"); } catch (_) { break; }
+        if (JSON.stringify(state.google_accounts || []) !== before && addMenuOpen) {
+          openAddAccountMenu();
+          break;
+        }
+      }
+      openAddAccountMenu._refreshing = false;
+    })();
+  }
 }
 
 function tierOf(obj) {
@@ -398,9 +448,9 @@ function renderBootSplash(s) {
   syncSpinners(splash);
 
   const elapsed = Date.now() - splashStart;
-  const minWait = $("#bootSplash")?.classList.contains("fast") ? 1150 : 2500;
+  const minWait = $("#bootSplash")?.classList.contains("fast") ? 450 : 950;
   const readyToHide =
-    elapsed >= 9000 ||
+    elapsed >= 3500 ||
     (elapsed >= minWait && (s === null || s?.browser_sleeping || hasAnyEmail || (s && !warmingUp)));
 
   clearTimeout(splashTimer);
@@ -546,6 +596,7 @@ function playBootSplash(force = false, fast = false) {
 
 window.__gwbPlayOpen = (withSplash = false, fastSplash = false, skipBodyFade = false) => {
   closingAnim = false;
+  document.body.style.opacity = "1";
   document.body.classList.remove("app-closing", "app-opening", "app-reloading");
   if (!skipBodyFade) {
     void document.body.offsetWidth;
@@ -553,7 +604,15 @@ window.__gwbPlayOpen = (withSplash = false, fastSplash = false, skipBodyFade = f
     clearTimeout(openAnimTimer);
     openAnimTimer = setTimeout(() => document.body.classList.remove("app-opening"), 340);
   }
-  if (withSplash || !splashDone) playBootSplash(withSplash, fastSplash);
+  const hasReady = !!(state?.accounts?.some((a) => !!a.email));
+  if ((withSplash || !splashDone) && !hasReady) {
+    playBootSplash(withSplash, fastSplash);
+  } else {
+    splashDone = true;
+    $("#bootSplash")?.classList.add("out");
+    revealCards();
+    requestAnimationFrame(() => { syncModeThumb(true); syncAcctLockRing(true); });
+  }
 };
 
 function closeWithAnim(notifyNative = true) {
@@ -650,6 +709,40 @@ document.addEventListener("visibilitychange", syncCrashAutoTimer);
 
 let brainOpen = false;
 let lastBrainData = null;
+let memOpen = false;
+let lastMemData = null;
+
+function renderMemory(m) {
+  if (m) lastMemData = m;
+  const sub = $("#memSub"), btn = $("#memPanelBtn");
+  if (!sub) return;
+  if (btn && !btn.innerHTML) btn.innerHTML = icon("brain") + "Kelola";
+  if (btn) {
+    btn.classList.toggle("on", memOpen);
+    btn.setAttribute("aria-expanded", String(memOpen));
+  }
+  const mb = $("#memoryBridge");
+  if (mb && m) mb.checked = m.enabled !== false;
+  if (!m) { sub.textContent = "tidak aktif (backend lama)"; return; }
+  const parts = [`${m.total || 0} memori`];
+  if (m.obsidian_detected) parts.push(`Obsidian (${m.obsidian_count || 0} note)`);
+  else parts.push(`Hermes + Bridge`);
+  sub.textContent = m.enabled === false ? "dimatikan — memori tidak disuntikkan" : parts.join(" · ");
+  const list = $("#memList");
+  if (!memOpen || !list) return;
+  const items = m.items || [];
+  if (!items.length) {
+    list.innerHTML = `<div class="brain-empty">Belum ada memori tersimpan. Tambahkan di atas atau katakan "ingat..." di chat.</div>`;
+    return;
+  }
+  list.innerHTML = items.map((it) => {
+    const src = it.source || "bridge";
+    const lbl = src === "user" ? "USER" : (src === "hermes" ? "HERMES" : "BRIDGE");
+    return `<div class="mem-item"><span class="mem-tag ${esc(src)}">${lbl}</span>` +
+      `<span class="mem-txt">${esc(it.text || "")}</span>` +
+      `<button type="button" class="mem-del" data-memdel="${esc(it.id || "")}" data-memsrc="${esc(src)}" title="Hapus memori">&times;</button></div>`;
+  }).join("");
+}
 const BRAIN_SRC = { resep: "resep", ingatan: "ingatan", "tanya Gemini": "tanya Gemini", satpam: "satpam hang", dicatat: "belum dikenal" };
 function renderBrain(b) {
   if (b) lastBrainData = b;
@@ -1192,6 +1285,7 @@ function render() {
   }
   renderCrash(s.crashguard);
   renderBrain(s.brain);
+  renderMemory(s.memory);
   if (s.brain_alert && s.brain_alert.ts !== window.__brainAlertTs) {
     window.__brainAlertTs = s.brain_alert.ts;
     toast("Otak: " + s.brain_alert.text + " — perlu kamu cek", 6000);
@@ -1214,6 +1308,8 @@ function render() {
   if (bs) bs.checked = bsOn;
   try { localStorage.setItem("gwb_boot_sound", bsOn ? "1" : "0"); } catch (_) {}
   $("#obsidianSkills").checked = s.settings.obsidian_skills !== false;
+  const mb = $("#memoryBridge");
+  if (mb) mb.checked = s.settings.memory_bridge !== false;
   const cn = s.connectivity;
   const staleBanner = $("#connStale");
   if (staleBanner) staleBanner.hidden = !!cn;
@@ -1347,8 +1443,10 @@ function render() {
   }
   $("#idleSleep").value = String(s.settings.idle_sleep_min ?? 5);
 
-  // mode segment: Auto + one button per account (by name, not index)
+  // mode segment: Auto + one button per account (responsive neat pill/grid layout for 1..5 accounts)
   const seg = $("#mode");
+  const count = s.accounts.length;
+  const totalBtns = 1 + count;
   const segKey = s.accounts.map((a) => `${a.index}:${a.email}:${tierOf(a)?.id || ""}`).join(",");
   const rebuiltSeg = seg.dataset.key !== segKey;
   if (rebuiltSeg) {
@@ -1359,8 +1457,15 @@ function render() {
         const tipTxt = a.email ? `${a.email}${tier ? ` (${tier.label})` : ""}` : "";
         return `<button data-mode="u${a.index}"${tipTxt ? ` data-tip="${esc(tipTxt)}"` : ""}><span>${esc(shortName(a.email, a.name))}</span></button>`;
       }).join("");
-    seg.classList.add("has-thumb");
-    seg.style.gridTemplateColumns = `1.1fr ${"1fr ".repeat(s.accounts.length)}`;
+    seg.className = `seg has-thumb${totalBtns > 3 ? " grid-multi" : ""} grid-${Math.min(6, Math.max(2, totalBtns))}`;
+    seg.style.gridTemplateColumns = "";
+  }
+  const addBtn = $("#addAcctBtn");
+  if (addBtn) {
+    addBtn.disabled = count >= 5;
+    addBtn.innerHTML = count >= 5
+      ? `${icon("check")}<span>5/5</span>`
+      : `${icon("plus")}<span>Tambah (${count}/5)</span>`;
   }
   document.querySelectorAll("#mode button").forEach((b) => b.classList.toggle("active", b.dataset.mode === s.settings.mode));
   syncModeThumb(rebuiltSeg);
@@ -1368,7 +1473,7 @@ function render() {
   $("#modeHint").textContent = s.settings.mode === "auto"
     ? "Otomatis pilih akun dengan kuota terbanyak + pindah kalau kena limit"
     : `Semua job Hermes dikunci ke ${displayEmail(lockedAcct?.email) || "satu akun"}`;
-  if (menuSlot !== null) return; // keep the open menu stable
+  if (menuSlot !== null || addMenuOpen) return; // keep open menu stable
   $("#pinTabs").checked = !!s.settings.pin_tabs;
   $("#cooldown").value = String(s.settings.cooldown_min);
   syncSelects();
@@ -1808,6 +1913,7 @@ document.getElementById("logoBtn")?.addEventListener("click", onLogoClick);
 const _hdr = document.querySelector("header");
 const _syncScroll = () => _hdr?.classList.toggle("stuck", window.scrollY > 4);
 window.addEventListener("scroll", _syncScroll, { passive: true });
+window.addEventListener("resize", () => syncModeThumb(true), { passive: true });
 _syncScroll();
 
 document.addEventListener("click", async (ev) => {
@@ -1815,8 +1921,11 @@ document.addEventListener("click", async (ev) => {
   if (connMenuOpen && !ev.target.closest("#connMenu") && !ev.target.closest("#conn")) closeConnMenu();
   if (attachMenuOpen && !ev.target.closest("#attachPickMenu") && !ev.target.closest("#hermesMic") && !ev.target.closest("#hermesAttachMore")) closeAttachMenu();
   const b = ev.target.closest("button");
-  if (menuSlot !== null && !ev.target.closest(".acct-menu") && b?.dataset.act !== "menu") { closeMenu(); if (!b) return; }
+  if ((menuSlot !== null || addMenuOpen) && !ev.target.closest(".acct-menu") && b?.dataset.act !== "menu" && b?.id !== "addAcctBtn") { closeMenu(); if (!b) return; }
   if (!b) return;
+  if (b.id === "addAcctBtn") {
+    return addMenuOpen ? closeMenu() : openAddAccountMenu();
+  }
   if (b.id === "conn") {
     if (connMenuOpen) closeConnMenu();
     else openConnMenu();
@@ -2093,6 +2202,43 @@ document.addEventListener("click", async (ev) => {
     b.setAttribute("aria-expanded", String(brainOpen));
     if (brainOpen) refresh();
     return;
+  }
+  if (b.id === "memPanelBtn") {
+    memOpen = !memOpen;
+    if (memOpen && lastMemData) renderMemory(lastMemData);
+    const panel = $("#memPanel");
+    if (panel) {
+      panel.classList.toggle("is-open", memOpen);
+      panel.setAttribute("aria-hidden", String(!memOpen));
+    }
+    b.classList.toggle("on", memOpen);
+    b.setAttribute("aria-expanded", String(memOpen));
+    if (memOpen) refresh();
+    return;
+  }
+  if (b.id === "memAddBtn") {
+    const inp = $("#memInput"), sel = $("#memTarget");
+    const txt = (inp?.value || "").trim();
+    if (!txt) return toast("Isi memori dulu");
+    try {
+      const r = await api("/ext/memory", { action: "add", text: txt, target: sel?.value || "bridge", sync_hermes: true });
+      if (r?.ok) {
+        if (inp) inp.value = "";
+        if (r.status) renderMemory(r.status);
+        toast("Memori disimpan");
+      } else {
+        toast(r?.error || "Gagal menyimpan memori");
+      }
+    } catch (_) { toast("Gagal menghubungi server"); }
+    return refresh();
+  }
+  if (b.dataset.memdel) {
+    try {
+      const r = await api("/ext/memory", { action: "remove", id: b.dataset.memdel, source: b.dataset.memsrc || "all" });
+      if (r?.status) renderMemory(r.status);
+      toast("Memori dihapus");
+    } catch (_) { toast("Gagal menghapus memori"); }
+    return refresh();
   }
   if (b.id === "brainReset") {
     await api("/ext/action", { action: "brain_reset" }); toast("Pelajaran otak dihapus"); return refresh();
@@ -3974,6 +4120,10 @@ document.addEventListener("keydown", (ev) => {
     ev.preventDefault();
     submitClarify(false);
   }
+  if (ev.target?.id === "memInput" && ev.key === "Enter") {
+    ev.preventDefault();
+    $("#memAddBtn")?.click();
+  }
 });
 
 document.addEventListener("change", (ev) => {
@@ -4012,6 +4162,7 @@ document.addEventListener("change", (ev) => {
     return setSettings({ done_sound: t.checked }, t.checked ? "Suara efek selesai aktif" : "Suara efek selesai mati");
   }
   if (t.id === "obsidianSkills") return setSettings({ obsidian_skills: t.checked }, t.checked ? "Skill Obsidian aktif" : "Skill Obsidian nonaktif");
+  if (t.id === "memoryBridge") return setSettings({ memory_bridge: t.checked }, t.checked ? "Memori jangka panjang aktif" : "Memori jangka panjang mati");
   if (t.id === "idleSleep") return setSettings({ idle_sleep_min: Number(t.value) }, Number(t.value) ? `Tidur otomatis setelah ${t.value} mnt` : "Tidur otomatis dimatikan");
   if (t.id === "pinTabs") return setSettings({ pin_tabs: t.checked });
   if (t.id === "cooldown") return setSettings({ cooldown_min: Number(t.value) }, "Jeda limit disimpan");
@@ -4029,7 +4180,7 @@ function initSmoothScroll() {
       const max = list.scrollHeight - list.clientHeight;
       return max > 1 && ((dy > 0 && list.scrollTop < max - 1) || (dy < 0 && list.scrollTop > 1)) ? list : "block";
     }
-    let el = t ? t.closest("#log, .acct-menu, #hermesAnsText, #hermesQ, #hermesRecLive, .clarify-list, #brainList") : null;
+    let el = t ? t.closest("#log, .acct-menu, #hermesAnsText, #hermesQ, #hermesRecLive, .clarify-list, #brainList, #memList") : null;
     while (el) {
       const max = el.scrollHeight - el.clientHeight;
       if (max > 2 && ((dy > 0 && el.scrollTop < max - 1) || (dy < 0 && el.scrollTop > 1))) return el;
@@ -4199,13 +4350,33 @@ if (isTrayPreload) {
   window.__gwbPlayOpen(true, isSoftReload, isSoftReload);
 }
 render();
+// Hard safety net: never allow the dark boot splash to hang over the UI
+setTimeout(() => {
+  if (!splashDone) {
+    splashDone = true;
+    $("#bootSplash")?.classList.add("out");
+    revealCards();
+    syncCrashAutoTimer();
+    requestAnimationFrame(() => { syncModeThumb(true); syncAcctLockRing(true); });
+  }
+}, 3200);
 refresh().then(() => {
   if (!state?.accounts?.some((a) => a.email) && !state?.needs_captcha) {
     sendExt({ type: "GWB_REGISTER" });
   }
 });
 setInterval(refresh, 850);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    document.body.classList.remove("app-closing", "app-reloading");
+    document.body.style.opacity = "1";
+    refresh();
+  }
+});
+window.addEventListener("pageshow", () => {
+  document.body.classList.remove("app-closing", "app-reloading");
+  document.body.style.opacity = "1";
+});
 window.addEventListener("focus", () => { refresh(); });
 
 
