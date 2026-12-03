@@ -1056,17 +1056,92 @@ body.app-reloading { animation: winReloadOut .24s cubic-bezier(.4, 0, 1, 1) forw
 .crash-banner .hint { line-height: 1.4; margin-top: 2px; }
 @keyframes crashIn { from { opacity: 0; transform: translateY(-6px) scale(.98); } to { opacity: 1; transform: none; } }
 
-/* ---- update available banner ---- */
-.update-banner { display: flex; align-items: center; gap: 11px;
-  box-shadow: 0 0 0 1px rgba(108,140,255,.48), 0 8px 24px rgba(0,0,0,.25);
-  animation: crashIn .4s cubic-bezier(.22,1,.36,1); }
+/* ---- update available & live download/install banner ---- */
+.update-banner {
+  box-shadow: 0 0 0 1px rgba(108,140,255,.45), 0 8px 24px rgba(0,0,0,.25);
+  animation: crashIn .4s cubic-bezier(.22,1,.36,1);
+  transition: box-shadow .25s ease, border-color .25s ease;
+}
 .update-banner[hidden] { display: none; }
-.update-banner .update-ic { flex: none; width: 34px; height: 34px; border-radius: 12px; display: grid; place-items: center;
-  background: rgba(108,140,255,.16); color: #8FA8FF; }
+.update-banner.is-applying {
+  box-shadow: 0 0 0 1px rgba(124,140,255,.65), 0 10px 28px rgba(66,133,244,.22);
+}
+.update-banner.is-done {
+  box-shadow: 0 0 0 1px rgba(52,195,143,.68), 0 10px 26px rgba(52,195,143,.18);
+}
+.update-banner.is-error {
+  box-shadow: 0 0 0 1px rgba(239,91,107,.58), 0 10px 24px rgba(239,91,107,.16);
+}
+.upd-avail-row { display: flex; align-items: center; gap: 11px; }
+.upd-avail-row[hidden], .upd-live-box[hidden], .upd-err-acts[hidden] { display: none; }
+.update-banner .update-ic {
+  flex: none; width: 34px; height: 34px; border-radius: 12px; display: grid; place-items: center;
+  background: rgba(108,140,255,.16); color: #8FA8FF; transition: background .25s ease, color .25s ease;
+}
+.update-banner.is-applying .update-ic { background: rgba(124,140,255,.22); color: #a9b8ff; box-shadow: 0 0 14px rgba(108,140,255,.28); }
+.update-banner.is-done .update-ic { background: rgba(52,195,143,.18); color: var(--green); }
+.update-banner.is-error .update-ic { background: rgba(239,91,107,.18); color: var(--red); }
 .update-banner .update-ic svg { width: 17px; height: 17px; }
 .update-banner .update-body { flex: 1; min-width: 0; }
 .update-banner .hint { line-height: 1.38; margin-top: 2px; word-break: break-word; }
 .update-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.upd-head { display: flex; align-items: center; gap: 10px; }
+.upd-head-txt { flex: 1; min-width: 0; }
+.upd-title-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.upd-title-line .label { margin-bottom: 0; }
+.upd-ver-pill {
+  font-size: 9.5px; font-weight: 700; padding: 1px 7px; border-radius: 99px;
+  background: rgba(108,140,255,.16); color: #a9b8ff; border: 1px solid rgba(124,140,255,.32);
+}
+.upd-pct-pill {
+  flex: none; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums;
+  padding: 3px 9px; border-radius: 99px;
+  background: rgba(108,140,255,.16); color: #c4d0ff; border: 1px solid rgba(124,140,255,.3);
+}
+.update-banner.is-done .upd-pct-pill { background: rgba(52,195,143,.18); color: var(--green); border-color: rgba(52,195,143,.4); }
+.update-banner.is-error .upd-pct-pill { background: rgba(239,91,107,.16); color: #ff99a4; border-color: rgba(239,91,107,.35); }
+.upd-prog-track {
+  margin-top: 9px; height: 7px; border-radius: 99px; background: var(--card2);
+  overflow: hidden; border: 1px solid rgba(255,255,255,.05); position: relative;
+}
+.upd-prog-fill {
+  height: 100%; border-radius: 99px; background: var(--grad);
+  transition: width .28s cubic-bezier(.22,.9,.32,1); position: relative; overflow: hidden;
+  box-shadow: 0 0 10px rgba(108,140,255,.45);
+}
+.upd-prog-fill::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,.35), transparent);
+  transform: translateX(-100%); animation: cs-shine 1.3s linear infinite;
+}
+.update-banner.is-done .upd-prog-fill { background: linear-gradient(90deg, #34c38f, #4ade80); box-shadow: 0 0 10px rgba(52,195,143,.45); }
+.update-banner.is-error .upd-prog-fill { background: linear-gradient(90deg, #ef5b6b, #f59e0b); box-shadow: none; }
+.update-banner.is-done .upd-prog-fill::after, .update-banner.is-error .upd-prog-fill::after { animation: none; opacity: 0; }
+.upd-live-meta {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  margin-top: 5px; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.upd-steps {
+  display: flex; align-items: center; gap: 6px; margin-top: 9px; padding-top: 8px;
+  border-top: 1px solid rgba(255,255,255,.06);
+}
+.upd-step { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--muted); font-weight: 600; transition: color .2s ease; }
+.upd-step i {
+  width: 8px; height: 8px; border-radius: 50%; background: rgba(255,255,255,.18);
+  transition: background .2s ease, box-shadow .2s ease, transform .2s ease;
+}
+.upd-step.active { color: #c4d0ff; }
+.upd-step.active i {
+  background: #8FA8FF; box-shadow: 0 0 0 3px rgba(143,168,255,.22), 0 0 8px rgba(143,168,255,.65);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.upd-step.done { color: var(--green); }
+.upd-step.done i { background: var(--green); box-shadow: 0 0 7px rgba(52,195,143,.55); }
+.upd-step.err { color: #ff99a4; }
+.upd-step.err i { background: var(--red); box-shadow: 0 0 7px rgba(239,91,107,.55); }
+.upd-step-line { flex: 1; height: 1px; background: rgba(255,255,255,.1); }
+.upd-step.done + .upd-step-line { background: rgba(52,195,143,.45); }
+.upd-err-acts { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
 .update-right { flex-direction: column; align-items: flex-end; gap: 4px; }
 .update-top-acts { display: inline-flex; align-items: center; gap: 5px; }
 .update-drawer { margin-top: 2px; margin-bottom: 6px; }
@@ -1079,6 +1154,7 @@ body.app-reloading { animation: winReloadOut .24s cubic-bezier(.4, 0, 1, 1) forw
 }
 .upd-msg.err { background: rgba(239,91,107,.1); color: #ff99a4; border: 1px solid rgba(239,91,107,.24); }
 .upd-meta { margin-top: 5px; font-size: 10px; color: var(--muted); }
+.upd-drawer-foot { display: flex; justify-content: flex-end; margin-top: 6px; }
 
 /* ---- Ask Hermes quick bridge card ---- */
 .ask-hermes .row.head { margin-bottom: 8px; }

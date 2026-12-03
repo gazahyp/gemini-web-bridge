@@ -79,14 +79,48 @@
   </section>
 
   <section class="card update-banner" id="updateBanner" hidden>
-    <div class="update-ic" id="updateIc"></div>
-    <div class="update-body">
-      <div class="label" id="updateTitle">Update tersedia</div>
-      <div class="hint" id="updateText"></div>
+    <div class="upd-avail-row" id="updateAvailRow">
+      <div class="update-ic" id="updateIc"></div>
+      <div class="update-body">
+        <div class="upd-title-line">
+          <div class="label" id="updateTitle">Update tersedia</div>
+          <span class="upd-ver-pill" id="updateVerPill" hidden></span>
+        </div>
+        <div class="hint" id="updateText"></div>
+      </div>
+      <div class="update-actions">
+        <button class="mini-btn primary" id="updateApplyBtn"></button>
+        <button class="mini-pill" id="updateDismiss" data-tip="Sembunyikan sementara">Nanti</button>
+      </div>
     </div>
-    <div class="update-actions">
-      <button class="mini-btn primary" id="updateApplyBtn"></button>
-      <button class="mini-pill" id="updateDismiss" data-tip="Sembunyikan sementara">Nanti</button>
+    <div class="upd-live-box" id="updateLiveBox" hidden>
+      <div class="upd-head">
+        <div class="update-ic" id="updLiveIc"></div>
+        <div class="upd-head-txt">
+          <div class="upd-title-line">
+            <div class="label" id="updLiveTitle">Mengunduh pembaruan…</div>
+            <span class="upd-ver-pill" id="updLiveVer" hidden></span>
+          </div>
+          <div class="hint" id="updStageTxt">Menghubungi GitHub…</div>
+        </div>
+        <span class="upd-pct-pill" id="updPctPill">0%</span>
+      </div>
+      <div class="upd-prog-track"><div class="upd-prog-fill" id="updProgFill" style="width:0%"></div></div>
+      <div class="upd-live-meta">
+        <span id="updStatsTxt">Menyiapkan unduhan…</span>
+        <span id="updSpeedTxt"></span>
+      </div>
+      <div class="upd-steps" id="updSteps">
+        <div class="upd-step" data-step="dl"><i></i><span>Unduh</span></div>
+        <div class="upd-step-line"></div>
+        <div class="upd-step" data-step="ext"><i></i><span>Ekstrak</span></div>
+        <div class="upd-step-line"></div>
+        <div class="upd-step" data-step="inst"><i></i><span>Pasang &amp; Restart</span></div>
+      </div>
+      <div class="upd-err-acts" id="updErrActs" hidden>
+        <button class="mini-btn primary" id="updateRetryBtn"></button>
+        <button class="mini-pill" id="updateErrCloseBtn">Tutup</button>
+      </div>
     </div>
   </section>
 

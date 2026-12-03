@@ -484,82 +484,212 @@ function renderCrash(cg) {
 }
 
 let updateDismissedKey = "";
+let updateErrDismissed = false;
 let updatingNow = false;
+let updateRestartingDown = false;
+let updateDoneHold = false;
+let updateLocalStage = null;
+
+function fmtBytes(n) {
+  if (!n || n <= 0) return "0 KB";
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+function fmtSpeed(bps) {
+  if (!bps || bps <= 0) return "";
+  if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(0)} KB/s`;
+  return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
 function renderUpdate(upd) {
   const ban = $("#updateBanner"), rowTxt = $("#updateRowTxt");
+  const availRow = $("#updateAvailRow"), liveBox = $("#updateLiveBox");
   const applyRowBtn = $("#applyUpdateBtn"), checkBtn = $("#checkUpdateBtn");
-  if (!upd) {
-    if (ban) ban.hidden = true;
+  const applyBanBtn = $("#updateApplyBtn");
+  if (!upd && !updatingNow && !updateDoneHold) {
+    if (ban) { ban.hidden = true; ban.className = "card update-banner"; }
     if (applyRowBtn) applyRowBtn.hidden = true;
     if (rowTxt) rowTxt.textContent = "tidak aktif";
     return;
   }
-  const curSha = upd.current_sha ? upd.current_sha.slice(0, 7) : "lokal";
-  const curVer = upd.current_version ? `v${upd.current_version}` : "";
-  const remSha = upd.remote_sha ? upd.remote_sha.slice(0, 7) : "";
-  const key = upd.remote_sha || upd.remote_version || "";
+  const u = upd || updateLocalStage || {};
+  const curSha = u.current_sha ? u.current_sha.slice(0, 7) : "lokal";
+  const curVer = u.current_version ? `v${u.current_version}` : "";
+  const remSha = u.remote_sha ? u.remote_sha.slice(0, 7) : "";
+  const key = u.remote_sha || u.remote_version || "";
+  const phase = updateDoneHold ? "done" : (u.phase || (u.applying || updatingNow ? "downloading" : ""));
+  const isError = !updatingNow && !updateDoneHold && phase === "error" && !!u.error && !updateErrDismissed;
+  const isActive = !!(updateDoneHold || updatingNow || u.applying || isError);
 
   if (rowTxt) {
-    if (upd.applying || updatingNow) {
-      rowTxt.textContent = upd.stage || "Memasang update & merestart…";
-    } else if (upd.checking) {
+    if (updateDoneHold) {
+      rowTxt.textContent = "Pembaruan selesai, memuat ulang…";
+    } else if (u.applying || updatingNow) {
+      const pctTxt = u.progress > 0 ? ` (${u.progress}%)` : "";
+      rowTxt.textContent = `${u.stage || "Mengunduh & memasang update…"}${pctTxt}`;
+    } else if (u.checking) {
       rowTxt.textContent = "Memeriksa pembaruan…";
-    } else if (upd.available) {
-      const msg = (upd.commit_message || "").split("\n")[0].slice(0, 48);
+    } else if (isError) {
+      rowTxt.textContent = `Gagal pasang update · ${String(u.error).slice(0, 32)}`;
+    } else if (u.available) {
+      const msg = (u.commit_message || "").split("\n")[0].slice(0, 48);
       rowTxt.textContent = `Baru ${remSha}${msg ? " · " + msg : ""}`;
-    } else if (upd.error) {
+    } else if (u.error) {
       rowTxt.textContent = `${curVer} (${curSha}) · gagal cek`;
-    } else if (upd.last_check) {
+    } else if (u.last_check) {
       rowTxt.textContent = `${curVer} (${curSha}) · terbaru`;
     } else {
       rowTxt.textContent = `${curVer} (${curSha}) · belum dicek`;
     }
   }
-  if (applyRowBtn) applyRowBtn.hidden = !(upd.available && !upd.checking && !updatingNow && !upd.applying);
-  if (checkBtn) checkBtn.disabled = !!(upd.checking || upd.applying || updatingNow);
+  if (applyRowBtn) applyRowBtn.hidden = !(u.available && !u.checking && !isActive);
+  if (checkBtn) checkBtn.disabled = !!(u.checking || u.applying || updatingNow || updateDoneHold);
 
-  const showBan = !!(upd.available && !upd.checking && !updatingNow && !upd.applying && updateDismissedKey !== key);
+  const showAvail = !isActive && !!(u.available && !u.checking && updateDismissedKey !== key);
   if (ban) {
-    ban.hidden = !showBan;
-    if (showBan) {
+    ban.hidden = !(isActive || showAvail);
+    ban.classList.toggle("is-applying", isActive && !updateDoneHold && !isError);
+    ban.classList.toggle("is-done", !!updateDoneHold);
+    ban.classList.toggle("is-error", !!isError);
+    if (availRow) availRow.hidden = !showAvail;
+    if (liveBox) liveBox.hidden = !isActive;
+
+    if (showAvail) {
       const icEl = $("#updateIc");
-      if (icEl && !icEl.innerHTML) icEl.innerHTML = icon("download");
+      if (icEl) icEl.innerHTML = icon("download");
       const titleEl = $("#updateTitle");
-      if (titleEl) titleEl.textContent = `Update tersedia (${remSha || upd.remote_version || "baru"})`;
+      if (titleEl) titleEl.textContent = "Update tersedia";
+      const verPill = $("#updateVerPill");
+      if (verPill) {
+        const tag = u.remote_version ? `v${u.remote_version}${remSha ? " · " + remSha : ""}` : remSha;
+        verPill.hidden = !tag;
+        verPill.textContent = tag;
+      }
       const textEl = $("#updateText");
-      const note = (upd.commit_message || "").split("\n")[0];
-      if (textEl) textEl.textContent = note || `Pembaruan dari ${upd.repo || "GitHub"} siap dipasang.`;
+      const note = (u.commit_message || "").split("\n")[0];
+      if (textEl) textEl.textContent = note || `Pembaruan dari ${u.repo || "GitHub"} siap dipasang.`;
+      if (applyBanBtn) { applyBanBtn.disabled = false; applyBanBtn.innerHTML = icon("download") + "Unduh & Pasang"; }
+    } else if (isActive && liveBox) {
+      const pct = updateDoneHold ? 100 : Math.max(0, Math.min(100, Number(u.progress || (updatingNow ? 6 : 0))));
+      const icEl = $("#updLiveIc");
+      if (icEl) {
+        const icName = updateDoneHold ? "check" : isError ? "alert" : "loader";
+        const icCls = updateDoneHold || isError ? "" : "spin";
+        const sig = `${icName}:${icCls}`;
+        if (icEl.dataset.sig !== sig) {
+          icEl.dataset.sig = sig;
+          icEl.innerHTML = icon(icName, icCls);
+        }
+      }
+      const titleEl = $("#updLiveTitle");
+      if (titleEl) {
+        titleEl.textContent = updateDoneHold
+          ? "Pembaruan selesai dipasang!"
+          : isError
+            ? "Gagal memasang pembaruan"
+            : (phase === "verifying" || phase === "extracting")
+              ? "Memeriksa & mengekstrak arsip…"
+              : (phase === "installing" || phase === "restarting" || updateRestartingDown)
+                ? "Memasang & memulai ulang…"
+                : "Mengunduh pembaruan…";
+      }
+      const verEl = $("#updLiveVer");
+      if (verEl) {
+        const vTxt = remSha ? (u.remote_version ? `v${u.remote_version} · ${remSha}` : remSha) : "";
+        verEl.hidden = !vTxt;
+        verEl.textContent = vTxt;
+      }
+      const pctEl = $("#updPctPill");
+      if (pctEl) pctEl.textContent = isError ? "Gagal" : `${pct}%`;
+      const fillEl = $("#updProgFill");
+      if (fillEl) fillEl.style.width = `${isError ? 100 : pct}%`;
+      const stageEl = $("#updStageTxt");
+      if (stageEl) {
+        stageEl.textContent = updateDoneHold
+          ? "Menyinkronkan tampilan versi terbaru…"
+          : isError
+            ? String(u.error || "Terjadi kesalahan saat memperbarui")
+            : updateRestartingDown
+              ? "Menyalin berkas & menyambung kembali ke bridge…"
+              : (u.stage || "Mengunduh paket pembaruan dari GitHub…");
+      }
+      const statsEl = $("#updStatsTxt");
+      const speedEl = $("#updSpeedTxt");
+      if (statsEl && speedEl) {
+        if (updateDoneHold) {
+          statsEl.textContent = "Semua berkas berhasil diperbarui";
+          speedEl.textContent = "100%";
+        } else if (isError) {
+          statsEl.textContent = "Pembaruan dibatalkan";
+          speedEl.textContent = "";
+        } else if (phase === "downloading") {
+          const dlB = Number(u.dl_bytes || 0);
+          const dlT = Number(u.dl_total || 0);
+          statsEl.textContent = dlT > 0 ? `${fmtBytes(dlB)} / ${fmtBytes(dlT)}` : dlB > 0 ? `${fmtBytes(dlB)} diunduh` : "Menghubungkan ke codeload.github.com…";
+          speedEl.textContent = fmtSpeed(u.dl_speed);
+        } else if (phase === "verifying" || phase === "extracting") {
+          statsEl.textContent = u.dl_bytes > 0 ? `Arsip ${fmtBytes(u.dl_bytes)} terverifikasi` : "Memvalidasi paket ZIP…";
+          speedEl.textContent = "Langkah 2/3";
+        } else {
+          statsEl.textContent = "Pengaturan, akun & riwayat tetap aman";
+          speedEl.textContent = "Langkah 3/3";
+        }
+      }
+      // Step pipeline states: dl -> ext -> inst
+      const stepMap = {
+        dl: updateDoneHold ? "done" : isError ? "err" : (phase === "downloading" || !phase) ? "active" : "done",
+        ext: updateDoneHold ? "done" : (phase === "verifying" || phase === "extracting") ? "active" : (phase === "installing" || phase === "restarting") ? "done" : "",
+        inst: updateDoneHold ? "done" : (phase === "installing" || phase === "restarting" || updateRestartingDown) ? "active" : "",
+      };
+      if (isError) {
+        if (u.progress >= 70 && u.progress < 90) { stepMap.dl = "done"; stepMap.ext = "err"; }
+        else if (u.progress >= 90) { stepMap.dl = "done"; stepMap.ext = "done"; stepMap.inst = "err"; }
+      }
+      $("#updSteps")?.querySelectorAll(".upd-step").forEach((st) => {
+        const k = st.dataset.step;
+        const stCls = stepMap[k] || "";
+        st.classList.toggle("active", stCls === "active");
+        st.classList.toggle("done", stCls === "done");
+        st.classList.toggle("err", stCls === "err");
+      });
+      const errActs = $("#updErrActs");
+      if (errActs) errActs.hidden = !isError;
     }
   }
+
   const dr = $("#updateNotesDrawer"), nBtn = $("#updateNotesBtn");
   if (nBtn) nBtn.classList.toggle("on", !!(dr && !dr.hidden));
   if (dr && !dr.hidden) {
-    const statusTxt = (upd.applying || updatingNow)
-      ? (upd.stage || "Memasang update…")
-      : upd.checking
+    const statusTxt = (u.applying || updatingNow)
+      ? `${u.stage || "Memasang update…"}${u.progress ? ` (${u.progress}%)` : ""}`
+      : u.checking
         ? "Mengecek…"
-        : upd.available
-          ? `Update ada (${upd.remote_version ? "v" + upd.remote_version : remSha || "baru"})`
-          : upd.error
+        : u.available
+          ? `Update ada (${u.remote_version ? "v" + u.remote_version : remSha || "baru"})`
+          : u.error
             ? "Gagal cek"
-            : upd.last_check
+            : u.last_check
               ? "Versi terbaru"
               : "Belum dicek";
-    const cDate = upd.commit_date ? new Date(upd.commit_date).toLocaleString("id-ID", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
-    const lastChk = upd.last_check ? hhmm(upd.last_check) : "-";
-    const noteBody = upd.error
-      ? `<div class="upd-msg err">${esc(upd.error)}</div>`
-      : upd.commit_message
-        ? `<div class="upd-msg">${esc(upd.commit_message)}</div>`
-        : `<div class="upd-msg">${upd.available ? "Update siap dipasang." : "Belum ada update baru."}</div>`;
+    const cDate = u.commit_date ? new Date(u.commit_date).toLocaleString("id-ID", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+    const lastChk = u.last_check ? hhmm(u.last_check) : "-";
+    const noteBody = u.error
+      ? `<div class="upd-msg err">${esc(u.error)}</div>`
+      : u.commit_message
+        ? `<div class="upd-msg">${esc(u.commit_message)}</div>`
+        : `<div class="upd-msg">${u.available ? "Update siap dipasang." : "Belum ada update baru."}</div>`;
+    const drawerBtn = (u.available && !isActive && !u.checking)
+      ? `<div class="upd-drawer-foot"><button class="mini-btn primary" id="drawerApplyBtn">${icon("download")}Unduh &amp; Pasang</button></div>`
+      : "";
     const drHtml =
       `<div class="upd-kv">` +
       `<span><b>Status:</b> ${esc(statusTxt)}</span>` +
       `<span><b>Terpasang:</b> ${esc(curVer || "-")} (${esc(curSha)})</span>` +
-      (remSha ? `<span><b>GitHub:</b> ${esc(upd.remote_version ? "v" + upd.remote_version + " · " : "")}${esc(remSha)}</span>` : "") +
+      (remSha ? `<span><b>GitHub:</b> ${esc(u.remote_version ? "v" + u.remote_version + " · " : "")}${esc(remSha)}</span>` : "") +
       `</div>` +
       noteBody +
-      `<div class="upd-meta">${esc(upd.repo || "github")} (${esc(upd.branch || "main")})${cDate ? " · Commit " + esc(cDate) : ""} · Dicek ${esc(lastChk)}</div>`;
+      `<div class="upd-meta">${esc(u.repo || "github")} (${esc(u.branch || "main")})${cDate ? " · Commit " + esc(cDate) : ""} · Dicek ${esc(lastChk)}</div>` +
+      drawerBtn;
     if (dr.dataset.sig !== drHtml) {
       dr.dataset.sig = drHtml;
       dr.innerHTML = drHtml;
@@ -568,40 +698,88 @@ function renderUpdate(upd) {
 }
 
 async function doApplyUpdate() {
-  if (updatingNow) return;
+  if (updatingNow || updateDoneHold) return;
   updatingNow = true;
-  const applyBanBtn = $("#updateApplyBtn");
-  const applyRowBtn = $("#applyUpdateBtn");
-  if (applyBanBtn) { applyBanBtn.disabled = true; applyBanBtn.innerHTML = icon("loader", "spin") + "Memasang…"; }
-  if (applyRowBtn) applyRowBtn.disabled = true;
-  toast("Mengunduh update dari GitHub…");
+  updateErrDismissed = false;
+  updateRestartingDown = false;
+  updateLocalStage = {
+    ...(state?.update || {}),
+    applying: true,
+    phase: "downloading",
+    progress: 3,
+    stage: "Menghubungi GitHub…",
+    error: null,
+  };
+  renderUpdate(updateLocalStage);
   try {
     const r = await api("/ext/action", { action: "apply_update" });
     if (r && r.ok === false) {
-      toast("Gagal update: " + (r.error || "error"));
       updatingNow = false;
-      if (applyBanBtn) { applyBanBtn.disabled = false; applyBanBtn.innerHTML = icon("download") + "Update"; }
-      if (applyRowBtn) applyRowBtn.disabled = false;
+      updateLocalStage = r.update || { phase: "error", error: r.error || "Gagal memulai update" };
+      toast("Gagal update: " + (r.error || "error"));
       return refresh();
     }
-    toast("Memasang update & merestart app…");
-    const rowTxt = $("#updateRowTxt");
-    if (rowTxt) rowTxt.textContent = "Merestart aplikasi…";
-    let tries = 0;
-    const poll = setInterval(async () => {
-      tries++;
-      try {
-        const res = await fetch(`${BASE}/status`, { cache: "no-store" });
-        if (res.ok) {
-          clearInterval(poll);
-          location.reload();
-        }
-      } catch (_) {}
-      if (tries > 55) clearInterval(poll);
-    }, 1000);
-  } catch (_) {
-    toast("Menunggu aplikasi restart…");
+    if (r?.update) {
+      updateLocalStage = r.update;
+      renderUpdate(r.update);
+    }
+  } catch (e) {
+    updatingNow = false;
+    updateLocalStage = { ...(state?.update || {}), phase: "error", error: String(e?.message || "Server tidak merespons") };
+    renderUpdate(updateLocalStage);
+    return;
   }
+
+  let tries = 0;
+  const finishAndReload = () => {
+    updatingNow = false;
+    updateRestartingDown = false;
+    updateDoneHold = true;
+    renderUpdate({ ...(state?.update || updateLocalStage || {}), progress: 100 });
+    setTimeout(() => location.reload(), 750);
+  };
+  const poll = setInterval(async () => {
+    tries++;
+    try {
+      const res = await fetch(`${BASE}/status`, { cache: "no-store" });
+      if (!res.ok) throw new Error("not ok");
+      const st = await res.json();
+      state = st;
+      const u = st?.update || {};
+      if (u.applying) {
+        updateLocalStage = u;
+        renderUpdate(u);
+      } else if (updateRestartingDown) {
+        clearInterval(poll);
+        return finishAndReload();
+      } else if (u.phase === "error" || u.error) {
+        clearInterval(poll);
+        updatingNow = false;
+        updateLocalStage = u;
+        toast("Gagal update: " + (u.error || "error"));
+        renderUpdate(u);
+      } else if (tries > 4 && !u.applying) {
+        clearInterval(poll);
+        return finishAndReload();
+      }
+    } catch (_) {
+      updateRestartingDown = true;
+      updateLocalStage = {
+        ...(updateLocalStage || state?.update || {}),
+        applying: true,
+        phase: "restarting",
+        progress: 96,
+        stage: "Menyalin berkas & menyambung kembali ke bridge…",
+      };
+      setConnPill("memulai ulang…", "warn", "Sedang memasang pembaruan & memulai ulang");
+      renderUpdate(updateLocalStage);
+    }
+    if (tries > 120) {
+      clearInterval(poll);
+      updatingNow = false;
+      renderUpdate({ ...(updateLocalStage || {}), phase: "error", error: "Waktu tunggu restart habis, silakan cek ulang." });
+    }
+  }, 450);
 }
 
 function setConnPill(text, cls = "", tip = "Klik untuk ganti status atau engine") {
@@ -682,6 +860,11 @@ function render() {
   }
   if (!s) {
     onlineSince = 0;
+    if (updatingNow || updateDoneHold) {
+      setConnPill("memulai ulang…", "warn", "Sedang memasang pembaruan & memulai ulang");
+      renderUpdate(updateLocalStage);
+      return;
+    }
     setConnPill("server mati", "off", "Server bridge tidak aktif");
     $("#loginBanner").hidden = true;
     $("#accounts").innerHTML = `<div class="card offline-box">Server bridge tidak jalan.<br/>Jalankan <code>Start-Gemini-Web-Bridge.vbs</code></div>`;
@@ -1100,8 +1283,8 @@ async function refresh() {
   fastPollTimer = 0;
   try { state = await api("/status"); } catch (_) { state = null; }
   render();
-  if (state?.active_jobs?.length || Object.values(testing).some(Boolean)) {
-    fastPollTimer = setTimeout(refresh, 750);
+  if (state?.active_jobs?.length || Object.values(testing).some(Boolean) || state?.update?.applying || updatingNow) {
+    fastPollTimer = setTimeout(refresh, (state?.update?.applying || updatingNow) ? 450 : 750);
   }
 }
 
@@ -1124,7 +1307,9 @@ function paintStatic() {
   $("#syncSkills").innerHTML = icon("refresh");
   $("#crashReset").innerHTML = icon("refresh") + "Reset";
   const uab = $("#updateApplyBtn");
-  if (uab) uab.innerHTML = icon("download") + "Update";
+  if (uab) uab.innerHTML = icon("download") + "Unduh &amp; Pasang";
+  const urb = $("#updateRetryBtn");
+  if (urb) urb.innerHTML = icon("refresh") + "Coba Lagi";
   const aub = $("#applyUpdateBtn");
   if (aub) aub.innerHTML = icon("download") + "Pasang";
   const cub = $("#checkUpdateBtn");
@@ -1596,6 +1781,7 @@ document.addEventListener("click", async (ev) => {
   }
   if (b.id === "checkUpdateBtn") {
     b.disabled = true;
+    updateErrDismissed = false;
     const rowTxt = $("#updateRowTxt");
     if (rowTxt) rowTxt.textContent = "Memeriksa pembaruan…";
     const r = await api("/ext/action", { action: "check_update" });
@@ -1611,7 +1797,12 @@ document.addEventListener("click", async (ev) => {
     }
     return refresh();
   }
-  if (b.id === "updateApplyBtn" || b.id === "applyUpdateBtn") return doApplyUpdate();
+  if (b.id === "updateApplyBtn" || b.id === "applyUpdateBtn" || b.id === "drawerApplyBtn" || b.id === "updateRetryBtn") return doApplyUpdate();
+  if (b.id === "updateErrCloseBtn") {
+    updateErrDismissed = true;
+    renderUpdate(state?.update);
+    return;
+  }
   if (b.id === "updateNotesBtn") {
     const dr = $("#updateNotesDrawer");
     if (dr) {

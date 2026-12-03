@@ -36,6 +36,11 @@ _STATE: dict[str, Any] = {
     "available": False,
     "checking": False,
     "applying": False,
+    "phase": "",
+    "progress": 0,
+    "dl_bytes": 0,
+    "dl_total": 0,
+    "dl_speed": 0,
     "stage": "",
     "last_check": 0.0,
     "error": None,
@@ -139,6 +144,11 @@ def get_status() -> dict[str, Any]:
             "available": bool(_STATE["available"]),
             "checking": bool(_STATE["checking"]),
             "applying": bool(_STATE["applying"]),
+            "phase": _STATE["phase"],
+            "progress": int(_STATE["progress"] or 0),
+            "dl_bytes": int(_STATE["dl_bytes"] or 0),
+            "dl_total": int(_STATE["dl_total"] or 0),
+            "dl_speed": int(_STATE["dl_speed"] or 0),
             "stage": _STATE["stage"],
             "last_check": _STATE["last_check"],
             "error": _STATE["error"],
@@ -164,6 +174,40 @@ def _http_json(url: str, etag: str = "", timeout: float = 8.0) -> tuple[int, Any
         raise
 
 
+def _fetch_remote_meta(repo: str, branch: str, etag: str = "") -> tuple[str, str, str, str, str, bool]:
+    """Fetch remote commit metadata & manifest version from GitHub. Returns (ver, sha, msg, date, new_etag, available)."""
+    cur_ver = _read_local_version(_APP_DIR)
+    cur_sha = _read_local_sha(_APP_DIR)
+    code, data, new_etag = _http_json(
+        f"https://api.github.com/repos/{repo}/commits/{branch}",
+        etag=etag,
+        timeout=10.0,
+    )
+    remote_sha = str(_STATE.get("remote_sha") or "")
+    remote_ver = str(_STATE.get("remote_version") or "")
+    msg = str(_STATE.get("commit_message") or "")
+    cdate = str(_STATE.get("commit_date") or "")
+
+    if code == 200 and isinstance(data, dict):
+        remote_sha = str(data.get("sha") or "")
+        cinfo = data.get("commit") or {}
+        msg = str(cinfo.get("message") or "").splitlines()[0].strip()[:120]
+        cdate = str((cinfo.get("author") or {}).get("date") or "")
+        try:
+            _, m_json, _ = _http_json(
+                f"https://raw.githubusercontent.com/{repo}/{branch}/extension/manifest.json",
+                timeout=8.0,
+            )
+            if isinstance(m_json, dict) and m_json.get("version"):
+                remote_ver = str(m_json["version"])
+        except Exception:
+            remote_ver = remote_ver or cur_ver
+
+    ver_newer = bool(remote_ver) and (_ver_tuple(remote_ver) > _ver_tuple(cur_ver))
+    sha_diff = bool(cur_sha and remote_sha and cur_sha.lower() != remote_sha.lower())
+    return remote_ver or cur_ver, remote_sha, msg, cdate, new_etag, (ver_newer or sha_diff)
+
+
 def check_update(force: bool = False) -> dict[str, Any]:
     with _LOCK:
         if _STATE["checking"] or _STATE["applying"]:
@@ -172,6 +216,9 @@ def check_update(force: bool = False) -> dict[str, Any]:
             return get_status()
         _STATE["checking"] = True
         _STATE["error"] = None
+        if _STATE.get("phase") == "error":
+            _STATE["phase"] = ""
+            _STATE["progress"] = 0
         repo = _STATE["repo"]
         branch = _STATE["branch"]
         etag = "" if force else str(_STATE.get("etag") or "")
@@ -179,34 +226,7 @@ def check_update(force: bool = False) -> dict[str, Any]:
     try:
         cur_ver = _read_local_version(_APP_DIR)
         cur_sha = _read_local_sha(_APP_DIR)
-        code, data, new_etag = _http_json(
-            f"https://api.github.com/repos/{repo}/commits/{branch}",
-            etag=etag,
-            timeout=10.0,
-        )
-        remote_sha = _STATE["remote_sha"]
-        remote_ver = _STATE["remote_version"]
-        msg = _STATE["commit_message"]
-        cdate = _STATE["commit_date"]
-
-        if code == 200 and isinstance(data, dict):
-            remote_sha = str(data.get("sha") or "")
-            cinfo = data.get("commit") or {}
-            msg = str(cinfo.get("message") or "").splitlines()[0].strip()[:120]
-            cdate = str((cinfo.get("author") or {}).get("date") or "")
-            try:
-                _, m_json, _ = _http_json(
-                    f"https://raw.githubusercontent.com/{repo}/{branch}/extension/manifest.json",
-                    timeout=8.0,
-                )
-                if isinstance(m_json, dict) and m_json.get("version"):
-                    remote_ver = str(m_json["version"])
-            except Exception:
-                remote_ver = remote_ver or cur_ver
-
-        ver_newer = bool(remote_ver) and (_ver_tuple(remote_ver) > _ver_tuple(cur_ver))
-        sha_diff = bool(cur_sha and remote_sha and cur_sha.lower() != remote_sha.lower())
-        is_avail = ver_newer or sha_diff
+        remote_ver, remote_sha, msg, cdate, new_etag, is_avail = _fetch_remote_meta(repo, branch, etag=etag)
 
         notify_title = ""
         notify_body = ""
@@ -214,7 +234,7 @@ def check_update(force: bool = False) -> dict[str, Any]:
             _STATE["current_version"] = cur_ver
             _STATE["current_sha"] = cur_sha
             _STATE["remote_sha"] = remote_sha
-            _STATE["remote_version"] = remote_ver or cur_ver
+            _STATE["remote_version"] = remote_ver
             _STATE["commit_message"] = msg
             _STATE["commit_date"] = cdate
             if new_etag:
@@ -251,14 +271,9 @@ def check_update(force: bool = False) -> dict[str, Any]:
     return get_status()
 
 
-def apply_update() -> dict[str, Any]:
-    """Download GitHub zipball, verify archive, and launch detached PowerShell self-updater."""
+def _run_apply_update():
+    """Background worker: fetch GitHub zipball with progress, verify/extract archive, launch self-updater."""
     with _LOCK:
-        if _STATE["applying"]:
-            return {"ok": True, "applying": True, "update": get_status()}
-        _STATE["applying"] = True
-        _STATE["stage"] = "Mengunduh paket pembaruan dari GitHub…"
-        _STATE["error"] = None
         repo = _STATE["repo"]
         branch = _STATE["branch"]
 
@@ -266,27 +281,74 @@ def apply_update() -> dict[str, Any]:
     zip_path = work_dir / "update.zip"
     extract_dir = work_dir / "extract"
     try:
-        # Refresh latest metadata quickly so we stamp exact commit/version after applying
         try:
-            check_update(force=True)
+            remote_ver, remote_sha, msg, cdate, new_etag, is_avail = _fetch_remote_meta(repo, branch, etag="")
+            with _LOCK:
+                _STATE["remote_version"] = remote_ver
+                _STATE["remote_sha"] = remote_sha
+                _STATE["commit_message"] = msg
+                _STATE["commit_date"] = cdate
+                if new_etag:
+                    _STATE["etag"] = new_etag
+                _STATE["available"] = is_avail
+                _save_meta()
         except Exception:
             pass
+
         with _LOCK:
-            _STATE["applying"] = True
+            _STATE["phase"] = "downloading"
             _STATE["stage"] = "Mengunduh paket pembaruan dari GitHub…"
+            _STATE["progress"] = 5
 
         dl_url = f"https://codeload.github.com/{repo}/zip/refs/heads/{branch}"
         req = urllib.request.Request(dl_url, headers={"User-Agent": "GeminiWebBridge-Updater/1.0"})
+        t0 = time.monotonic()
+        dl_bytes = 0
         with urllib.request.urlopen(req, timeout=45) as resp, open(zip_path, "wb") as fh:
-            shutil.copyfileobj(resp, fh)
+            try:
+                dl_total = int(resp.headers.get("Content-Length") or 0)
+            except Exception:
+                dl_total = 0
+            with _LOCK:
+                _STATE["dl_total"] = dl_total
+            while True:
+                chunk = resp.read(32768)
+                if not chunk:
+                    break
+                fh.write(chunk)
+                dl_bytes += len(chunk)
+                elapsed = max(0.05, time.monotonic() - t0)
+                speed = int(dl_bytes / elapsed)
+                if dl_total > 0:
+                    pct = min(68, int(5 + 63 * dl_bytes / dl_total))
+                else:
+                    pct = min(65, int(5 + 60 * (dl_bytes / (dl_bytes + 900_000))))
+                with _LOCK:
+                    _STATE["dl_bytes"] = dl_bytes
+                    _STATE["dl_speed"] = speed
+                    _STATE["progress"] = pct
 
         with _LOCK:
-            _STATE["stage"] = "Memeriksa keutuhan arsip…"
+            _STATE["phase"] = "verifying"
+            _STATE["stage"] = "Memeriksa keutuhan arsip ZIP…"
+            _STATE["progress"] = 72
+            _STATE["dl_speed"] = 0
+
         with zipfile.ZipFile(zip_path, "r") as zf:
             bad = zf.testzip()
             if bad:
                 raise RuntimeError(f"arsip update rusak: {bad}")
-            zf.extractall(extract_dir)
+            members = zf.infolist()
+            total_m = max(1, len(members))
+            with _LOCK:
+                _STATE["phase"] = "extracting"
+                _STATE["stage"] = f"Mengekstrak berkas ({len(members)} item)…"
+                _STATE["progress"] = 74
+            for idx, member in enumerate(members, 1):
+                zf.extract(member, extract_dir)
+                if idx == total_m or idx % 10 == 0:
+                    with _LOCK:
+                        _STATE["progress"] = 74 + int(14 * idx / total_m)
 
         roots = [p for p in extract_dir.iterdir() if p.is_dir()]
         if not roots:
@@ -298,9 +360,10 @@ def apply_update() -> dict[str, Any]:
         with _LOCK:
             remote_sha = str(_STATE.get("remote_sha") or "")
             remote_ver = str(_STATE.get("remote_version") or "")
-            _STATE["stage"] = "Memasang pembaruan & merestart aplikasi…"
+            _STATE["phase"] = "installing"
+            _STATE["stage"] = "Menyiapkan pemasangan berkas…"
+            _STATE["progress"] = 91
 
-        # Stamp .gwb-version.json inside staging root so post-update version check matches remote SHA
         ver_stamp = {
             "sha": remote_sha,
             "version": remote_ver or _read_local_version(src_root),
@@ -315,7 +378,6 @@ def apply_update() -> dict[str, Any]:
             "crash_history.json", "crash_history.json.bak", "runstate.json", "update_state.json", "todos.json",
             "bridge.log", "crash.log", "launcher.log", "setup.log", "supervisor.log", "supervisor.count",
         }
-        # Mark clean exit so CrashGuard won't flag the self-update restart as a crash
         try:
             import crashguard
             crashguard.mark_clean_exit("auto-update")
@@ -364,17 +426,24 @@ Remove-Item -LiteralPath $WorkDir -Recurse -Force
 """
         ps_script.write_text(ps_body, encoding="utf-8")
 
+        with _LOCK:
+            _STATE["phase"] = "restarting"
+            _STATE["stage"] = "Menyalin berkas & memulai ulang aplikasi…"
+            _STATE["progress"] = 96
+
         subprocess.Popen(
             ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(ps_script)],
             creationflags=(0x08000000 | 0x00000008) if os.name == "nt" else 0,
             close_fds=True,
         )
         _LOG("updater: pemasang pembaruan diluncurkan, aplikasi akan restart...")
-        return {"ok": True, "applying": True, "update": get_status()}
     except Exception as e:
         err_s = str(e)[:150]
         with _LOCK:
             _STATE["applying"] = False
+            _STATE["phase"] = "error"
+            _STATE["progress"] = 0
+            _STATE["dl_speed"] = 0
             _STATE["stage"] = ""
             _STATE["error"] = err_s
         _LOG("updater: gagal pasang update:", err_s)
@@ -382,7 +451,23 @@ Remove-Item -LiteralPath $WorkDir -Recurse -Force
             shutil.rmtree(work_dir, ignore_errors=True)
         except Exception:
             pass
-        return {"ok": False, "error": err_s, "update": get_status()}
+
+
+def apply_update() -> dict[str, Any]:
+    """Start background GitHub download + self-updater and return live state immediately."""
+    with _LOCK:
+        if _STATE["applying"]:
+            return {"ok": True, "applying": True, "update": get_status()}
+        _STATE["applying"] = True
+        _STATE["phase"] = "downloading"
+        _STATE["stage"] = "Menghubungi GitHub…"
+        _STATE["progress"] = 2
+        _STATE["dl_bytes"] = 0
+        _STATE["dl_total"] = 0
+        _STATE["dl_speed"] = 0
+        _STATE["error"] = None
+        threading.Thread(target=_run_apply_update, daemon=True, name="gwb-apply-update").start()
+        return {"ok": True, "applying": True, "started": True, "update": get_status()}
 
 
 def start_loop():
