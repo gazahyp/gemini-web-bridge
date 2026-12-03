@@ -1838,7 +1838,7 @@ document.addEventListener("click", async (ev) => {
     return;
   }
   if (b.id === "hermesSend") return sendAskHermes();
-  if (b.id === "hermesMic") return toggleVoiceRecord();
+  if (b.id === "hermesMic" || b.id === "hermesRecSend") return toggleVoiceRecord();
   if (b.id === "hermesRecCancel") return cancelVoiceRecord();
   if (b.id === "hermesCopy") {
     const txt = hermesFullAnswer || $("#hermesAnsText")?.textContent || "";
@@ -2032,6 +2032,7 @@ function renderAnswerMedia(mediaBox, rawText, serverMedia) {
     return;
   }
   mediaBox.hidden = false;
+  const barHeights = [35, 65, 90, 50, 75, 100, 60, 45, 85, 70, 55, 95, 65, 40, 80, 55, 72, 48];
   mediaBox.innerHTML = items.map((it) => {
     const src = BRIDGE + (it.url || "");
     const preview = it.kind === "image"
@@ -2039,10 +2040,83 @@ function renderAnswerMedia(mediaBox, rawText, serverMedia) {
       : it.kind === "video"
         ? `<video class="ask-media-video" controls playsinline src="${esc(src)}"></video>`
         : it.kind === "audio"
-          ? `<audio class="ask-media-audio" controls src="${esc(src)}"></audio>`
+          ? `<div class="vn-player" data-src="${esc(src)}">` +
+              `<button type="button" class="vn-play" aria-label="Putar / jeda">${icon("play")}</button>` +
+              `<div class="vn-mid">` +
+                `<div class="vn-track">${barHeights.map((h, bi) => `<span class="vn-bar" style="height:${h}%;animation-delay:${(bi % 5) * 90}ms"></span>`).join("")}</div>` +
+                `<div class="vn-sub"><span class="vn-time">0:00 / 0:00</span></div>` +
+              `</div>` +
+              `<button type="button" class="vn-spd">1x</button>` +
+            `</div>`
           : "";
     return `<div class="ask-media-item">${preview}<div class="ask-media-bar"><span class="ask-media-name" title="${esc(it.path)}">${esc(it.name)}</span><button type="button" class="ask-media-open" data-open-media="${esc(it.path)}">Buka</button></div></div>`;
   }).join("");
+  bindVoicePlayers(mediaBox);
+}
+
+function fmtSecClock(s) {
+  if (!Number.isFinite(s) || s < 0) return "0:00";
+  const m = Math.floor(s / 60), sec = Math.floor(s % 60);
+  return `${m}:${String(sec).padStart(2, "0")}`;
+}
+
+function bindVoicePlayers(root) {
+  for (const pl of root.querySelectorAll(".vn-player")) {
+    const src = pl.dataset.src;
+    if (!src) continue;
+    const audio = new Audio(src);
+    const playBtn = pl.querySelector(".vn-play");
+    const spdBtn = pl.querySelector(".vn-spd");
+    const track = pl.querySelector(".vn-track");
+    const timeEl = pl.querySelector(".vn-time");
+    const bars = [...pl.querySelectorAll(".vn-bar")];
+    const rates = [1, 1.5, 2];
+    let rIdx = 0;
+
+    const paint = () => {
+      const cur = audio.currentTime || 0;
+      const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+      if (timeEl) timeEl.textContent = `${fmtSecClock(cur)} / ${fmtSecClock(dur)}`;
+      const ratio = dur > 0 ? cur / dur : 0;
+      const lit = Math.round(ratio * bars.length);
+      bars.forEach((b, idx) => b.classList.toggle("played", idx < lit));
+    };
+
+    audio.addEventListener("loadedmetadata", paint);
+    audio.addEventListener("timeupdate", paint);
+    audio.addEventListener("ended", () => {
+      pl.classList.remove("playing");
+      if (playBtn) playBtn.innerHTML = icon("play");
+      paint();
+    });
+
+    playBtn?.addEventListener("click", () => {
+      if (audio.paused) {
+        audio.play().then(() => {
+          pl.classList.add("playing");
+          playBtn.innerHTML = icon("pause");
+        }).catch(() => toast("Gagal memutar audio"));
+      } else {
+        audio.pause();
+        pl.classList.remove("playing");
+        playBtn.innerHTML = icon("play");
+      }
+    });
+
+    spdBtn?.addEventListener("click", () => {
+      rIdx = (rIdx + 1) % rates.length;
+      audio.playbackRate = rates[rIdx];
+      spdBtn.textContent = `${rates[rIdx]}x`;
+    });
+
+    track?.addEventListener("click", (ev) => {
+      const rect = track.getBoundingClientRect();
+      if (!rect.width || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+      const pct = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+      audio.currentTime = pct * audio.duration;
+      paint();
+    });
+  }
 }
 
 function streamAnswerText(el, fullText) {

@@ -274,6 +274,46 @@ def _style_window(win: webview.Window):
         pass
 
 
+def _allow_local_mic(win: webview.Window):
+    """Auto-grant Microphone permission to the local bridge UI so WebView2 never shows an Edge prompt."""
+    try:
+        native = getattr(win, "native", None)
+        wv = getattr(native, "webview", None)
+        if native is None or wv is None:
+            return
+
+        def _hook():
+            if getattr(native, "_gwb_mic_hooked", False):
+                return
+            core = getattr(wv, "CoreWebView2", None)
+            if core is None:
+                return
+            from Microsoft.Web.WebView2.Core import CoreWebView2PermissionKind, CoreWebView2PermissionState
+
+            def _on_perm(_sender, args):
+                try:
+                    uri = str(args.Uri or "")
+                    if uri.startswith(("http://127.0.0.1", "http://localhost")) and (
+                        args.PermissionKind == CoreWebView2PermissionKind.Microphone
+                        or "microphone" in str(args.PermissionKind).lower()
+                    ):
+                        args.State = CoreWebView2PermissionState.Allow
+                        args.Handled = True
+                except Exception:
+                    pass
+
+            core.PermissionRequested += _on_perm
+            native._gwb_mic_hooked = True
+
+        if getattr(native, "InvokeRequired", False):
+            from System import Action
+            native.Invoke(Action(_hook))
+        else:
+            _hook()
+    except Exception:
+        pass
+
+
 class PopupApi:
     def __init__(self, hide_cb, drag_begin_cb=None, drag_move_cb=None, drag_end_cb=None):
         self._hide_cb = hide_cb
@@ -800,6 +840,7 @@ def main():
 
     def on_loaded():
         _style_window(win)
+        _allow_local_mic(win)
         px, py = _popup_pos()
         try:
             win.move(px, py)
