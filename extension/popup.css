@@ -1369,6 +1369,20 @@ body.app-reloading { animation: winReloadOut .26s cubic-bezier(.4, 0, .2, 1) for
   box-shadow: 0 0 14px rgba(52,211,153,.52);
 }
 .ask-mic .ic { width: 14px; height: 14px; }
+.ask-folder {
+  flex: none; width: 32px; height: 32px; padding: 0; border-radius: 11px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid rgba(108,140,255,.4); background: rgba(99,102,241,.12); color: #c7d2fe;
+  cursor: pointer; transition: background .16s ease, border-color .16s ease, transform .14s ease, color .18s ease;
+}
+.ask-folder[hidden] { display: none; }
+.ask-folder:hover:not(:disabled) { border-color: rgba(56,189,248,.7); background: rgba(99,102,241,.24); color: #fff; }
+.ask-folder:active:not(:disabled) { transform: scale(.92); }
+.ask-folder .ic { width: 14px; height: 14px; }
+.attach-chip.is-folder .attach-ext {
+  background: rgba(56,189,248,.18); color: #7dd3fc;
+}
+.attach-chip.is-folder .attach-ext .ic { width: 13px; height: 13px; }
 .ask-attach-bar {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 7px;
   padding: 6px 8px; border-radius: 12px;
@@ -1615,10 +1629,10 @@ body.app-reloading { animation: winReloadOut .26s cubic-bezier(.4, 0, .2, 1) for
 .vn-play .ic { width: 13px; height: 13px; }
 .vn-mid { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
 .vn-track {
-  position: relative; height: 18px; display: flex; align-items: center; gap: 2px; cursor: pointer;
+  position: relative; height: 18px; display: flex; align-items: center; justify-content: space-between; gap: 2px; cursor: pointer;
 }
 .vn-bar {
-  flex: 1; border-radius: 99px; background: rgba(255,255,255,.16);
+  width: 3px; flex: none; min-height: 4px; border-radius: 99px; background: rgba(255,255,255,.18);
   transition: background .14s ease, transform .18s ease;
 }
 .vn-bar.played { background: linear-gradient(180deg, #60a5fa, #c084fc); }

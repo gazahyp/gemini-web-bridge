@@ -1359,6 +1359,8 @@ function paintStatic() {
   if (swMic) swMic.innerHTML = icon("mic") + "Mic";
   const swFile = $('#askInputSwitch button[data-imode="file"]');
   if (swFile) swFile.innerHTML = icon("paperclip") + "File";
+  const hf = $("#hermesFolderBtn");
+  if (hf) hf.innerHTML = icon("folder");
   syncAskInputMode(false);
   const hc = $("#hermesCopy");
   if (hc) hc.innerHTML = icon("copy");
@@ -1861,6 +1863,7 @@ document.addEventListener("click", async (ev) => {
     return;
   }
   if (b.id === "hermesAttachMore") { $("#hermesFileInput")?.click(); return; }
+  if (b.id === "hermesAttachFolder" || b.id === "hermesFolderBtn") { $("#hermesFolderInput")?.click(); return; }
   if (b.dataset.rmAtt) {
     pendingAttachments = pendingAttachments.filter((a) => a.id !== b.dataset.rmAtt);
     renderPendingAttachments();
@@ -2507,13 +2510,14 @@ function showPanelSmooth(el) {
   }
 }
 
-const VN_BAR_HEIGHTS = [35, 65, 90, 50, 75, 100, 60, 45, 85, 70, 55, 95, 65, 40, 80, 55, 72, 48];
-function voicePlayerHtml(src) {
-  return `<div class="vn-player" data-src="${esc(src)}">` +
+const VN_BAR_HEIGHTS = [35, 65, 90, 50, 75, 100, 60, 45, 85, 70, 55, 95, 65, 40, 80, 55, 72, 48, 88, 62, 44, 78, 52, 38];
+function voicePlayerHtml(src, durSec = 0) {
+  const durHint = durSec > 0 ? durSec : 0;
+  return `<div class="vn-player" data-src="${esc(src)}"${durHint ? ` data-dur="${durHint}"` : ""}>` +
     `<button type="button" class="vn-play" aria-label="Putar / jeda">${icon("play")}</button>` +
     `<div class="vn-mid">` +
       `<div class="vn-track">${VN_BAR_HEIGHTS.map((h, bi) => `<span class="vn-bar" style="height:${h}%;animation-delay:${(bi % 5) * 90}ms"></span>`).join("")}</div>` +
-      `<div class="vn-sub"><span class="vn-time">0:00 / 0:00</span></div>` +
+      `<div class="vn-sub"><span class="vn-time">0:00 / ${fmtSecClock(durHint)}</span></div>` +
     `</div>` +
     `<button type="button" class="vn-spd">1x</button>` +
   `</div>`;
@@ -2578,7 +2582,8 @@ function bindVoicePlayers(root) {
 
     const paint = () => {
       const cur = audio.currentTime || 0;
-      const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+      const hintDur = Number(pl.dataset.dur || 0);
+      const dur = (Number.isFinite(audio.duration) && audio.duration > 0) ? audio.duration : hintDur;
       if (timeEl) timeEl.textContent = `${fmtSecClock(cur)} / ${fmtSecClock(dur)}`;
       const ratio = dur > 0 ? cur / dur : 0;
       const lit = Math.round(ratio * bars.length);
@@ -2770,7 +2775,7 @@ function syncVoiceUserBanner(voice, isCont = false) {
       if (vuPlayer.dataset.src !== voice.audio_data) {
         vuPlayer.querySelectorAll(".vn-player").forEach((pl) => { try { pl._audio?.pause(); } catch (_) {} });
         vuPlayer.dataset.src = voice.audio_data;
-        vuPlayer.innerHTML = voicePlayerHtml(voice.audio_data);
+        vuPlayer.innerHTML = voicePlayerHtml(voice.audio_data, ds);
         bindVoicePlayers(vuPlayer);
       }
       vuPlayer.hidden = false;
@@ -3007,11 +3012,20 @@ async function maybeResumeAskSession(s) {
 function syncAskInputMode(animate = false) {
   const sw = $("#askInputSwitch");
   const hm = $("#hermesMic");
+  const hf = $("#hermesFolderBtn");
   const qEl = $("#hermesQ");
   const isFile = askInputMode === "file";
   if (sw) {
     sw.classList.toggle("is-file", isFile);
     sw.querySelectorAll("button[data-imode]").forEach((btn) => btn.classList.toggle("on", btn.dataset.imode === askInputMode));
+  }
+  if (hf) {
+    hf.hidden = !isFile || !!recState;
+    if (animate && isFile) {
+      hf.classList.remove("mode-pop");
+      void hf.offsetWidth;
+      hf.classList.add("mode-pop");
+    }
   }
   if (hm && !recState) {
     hm.classList.toggle("is-file-mode", isFile);
@@ -3020,7 +3034,7 @@ function syncAskInputMode(animate = false) {
     hm.innerHTML = icon(isFile ? "paperclip" : "mic") + badge;
     hm.dataset.tip = isFile
       ? "Tambah gambar, video, audio, atau file (klik kanan = ganti ke Mic)"
-      : "Rekam voice note suara (klik kanan = ganti ke File)";
+      : "Rekam voice note suara (klik kanan = ganti ke File & Folder)";
     if (animate) {
       hm.classList.remove("mode-pop");
       void hm.offsetWidth;
@@ -3029,7 +3043,7 @@ function syncAskInputMode(animate = false) {
   }
   if (qEl) {
     qEl.placeholder = isFile
-      ? "Tanya soal file/gambar (bisa drag & drop atau Ctrl+V)…"
+      ? "Tanya soal file/folder/gambar (bisa drag & drop atau Ctrl+V)…"
       : "Tanya Gemini (bisa ke Hermes)…";
   }
 }
@@ -3059,12 +3073,233 @@ function renderPendingAttachments() {
   const chips = pendingAttachments.map((att) => {
     const isImg = String(att.mime || "").startsWith("image/");
     const ext = (att.name.split(".").pop() || "FILE").toUpperCase().slice(0, 4);
-    const thumb = isImg
-      ? `<img class="attach-thumb" src="${esc(att.data)}" alt="" />`
-      : `<span class="attach-ext">${esc(ext)}</span>`;
-    return `<div class="attach-chip">${thumb}<div class="attach-meta"><span class="attach-name">${esc(att.name)}</span><span class="attach-sz">${esc(fmtFileSize(att.size))}</span></div><button type="button" class="attach-x" data-rm-att="${esc(att.id)}" aria-label="Hapus lampiran">${icon("x")}</button></div>`;
+    const thumb = att.isFolder
+      ? `<span class="attach-ext">${icon("folder")}</span>`
+      : isImg
+        ? `<img class="attach-thumb" src="${esc(att.data)}" alt="" />`
+        : `<span class="attach-ext">${esc(ext)}</span>`;
+    const sub = att.metaText || fmtFileSize(att.size);
+    return `<div class="attach-chip${att.isFolder ? " is-folder" : ""}">${thumb}<div class="attach-meta"><span class="attach-name">${esc(att.name)}</span><span class="attach-sz">${esc(sub)}</span></div><button type="button" class="attach-x" data-rm-att="${esc(att.id)}" aria-label="Hapus lampiran">${icon("x")}</button></div>`;
   }).join("");
-  bar.innerHTML = chips + (pendingAttachments.length < 6 ? `<button type="button" class="attach-add-btn" id="hermesAttachMore">${icon("plus")}Tambah</button>` : "");
+  const addMore = pendingAttachments.length < 6
+    ? `<button type="button" class="attach-add-btn" id="hermesAttachMore">${icon("plus")}File</button>`
+      + `<button type="button" class="attach-add-btn" id="hermesAttachFolder">${icon("folder")}Folder</button>`
+    : "";
+  bar.innerHTML = chips + addMore;
+}
+
+const _ZIP_CRC_TBL = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function _crc32(u8) {
+  let c = 0xffffffff;
+  for (let i = 0; i < u8.length; i++) c = _ZIP_CRC_TBL[(c ^ u8[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function _dosTimeDate(ms) {
+  const d = new Date(ms || Date.now());
+  const time = ((d.getHours() & 0x1f) << 11) | ((d.getMinutes() & 0x3f) << 5) | ((d.getSeconds() >> 1) & 0x1f);
+  const yr = Math.max(1980, d.getFullYear()) - 1980;
+  const date = ((yr & 0x7f) << 9) | (((d.getMonth() + 1) & 0x0f) << 5) | (d.getDate() & 0x1f);
+  return { time, date };
+}
+
+async function _deflateRaw(u8) {
+  if (typeof CompressionStream === "undefined" || u8.length < 32) return null;
+  try {
+    const cs = new CompressionStream("deflate-raw");
+    const stream = new Blob([u8]).stream().pipeThrough(cs);
+    const out = new Uint8Array(await new Response(stream).arrayBuffer());
+    return out.length < u8.length ? out : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function _buildZipBytes(entries) {
+  const enc = new TextEncoder();
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const ent of entries) {
+    const nameBytes = enc.encode(ent.relPath);
+    const raw = ent.bytes;
+    const crc = _crc32(raw);
+    const deflated = await _deflateRaw(raw);
+    const method = deflated ? 8 : 0;
+    const body = deflated || raw;
+    const { time, date } = _dosTimeDate(ent.mtime);
+
+    const lh = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(lh.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true);
+    lv.setUint16(8, method, true);
+    lv.setUint16(10, time, true);
+    lv.setUint16(12, date, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, body.length, true);
+    lv.setUint32(22, raw.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    lv.setUint16(28, 0, true);
+    lh.set(nameBytes, 30);
+    locals.push(lh, body);
+
+    const ch = new Uint8Array(46 + nameBytes.length);
+    const cv = new DataView(ch.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, method, true);
+    cv.setUint16(12, time, true);
+    cv.setUint16(14, date, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, body.length, true);
+    cv.setUint32(24, raw.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, 0, true);
+    cv.setUint32(42, offset, true);
+    ch.set(nameBytes, 46);
+    centrals.push(ch);
+
+    offset += lh.length + body.length;
+  }
+  const cdSize = centrals.reduce((s, a) => s + a.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
+
+  const totalLen = offset + cdSize + eocd.length;
+  const out = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const part of locals) { out.set(part, pos); pos += part.length; }
+  for (const part of centrals) { out.set(part, pos); pos += part.length; }
+  out.set(eocd, pos);
+  return out;
+}
+
+const _SKIP_FOLDER_RE = /(?:^|\/)(?:node_modules|\.git|\.venv|venv|__pycache__|\.next|\.nuxt|dist|build|target|\.cache)(?:\/|$)/i;
+
+async function packFolderToAttachment(folderName, items) {
+  if (pendingAttachments.length >= 6) { toast("Maksimal 6 lampiran sekaligus"); return; }
+  const cleanName = (folderName || "folder").replace(/[\\/:*?"<>|]+/g, "_").trim() || "folder";
+  const all = (items || []).filter((x) => x && x.file);
+  if (!all.length) { toast(`Folder "${cleanName}" kosong`); return; }
+
+  let filtered = all.filter((x) => !_SKIP_FOLDER_RE.test(x.relPath || x.file.name || ""));
+  const skippedAuto = all.length - filtered.length;
+  if (!filtered.length) filtered = all; // if user explicitly selected e.g. a build/dist folder itself
+
+  const MAX_FILES = 200;
+  const MAX_ZIP_BYTES = 18 * 1024 * 1024;
+  let capped = false;
+  if (filtered.length > MAX_FILES) {
+    filtered = filtered.slice(0, MAX_FILES);
+    capped = true;
+  }
+
+  toast(`Mengemas folder "${cleanName}" (${filtered.length} file)…`);
+  const entries = [];
+  let rawSum = 0;
+  let skippedBig = 0;
+  for (const it of filtered) {
+    const f = it.file;
+    if (f.size > 15 * 1024 * 1024 || rawSum + f.size > 48 * 1024 * 1024) {
+      skippedBig++;
+      continue;
+    }
+    const rel = String(it.relPath || `${cleanName}/${f.name}`).replace(/^\/+/, "").replace(/\\/g, "/");
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    rawSum += bytes.length;
+    entries.push({ relPath: rel, bytes, mtime: f.lastModified || Date.now() });
+  }
+  if (!entries.length) {
+    toast(`Tidak ada file yang bisa dikemas di "${cleanName}" (> 15 MB)`);
+    return;
+  }
+
+  const zipBytes = await _buildZipBytes(entries);
+  if (zipBytes.length > MAX_ZIP_BYTES) {
+    toast(`Folder "${cleanName}" terlalu besar (${fmtFileSize(zipBytes.length)}, maks 18 MB)`);
+    return;
+  }
+  const data = await new Promise((resolve) => {
+    const rd = new FileReader();
+    rd.onload = () => resolve(String(rd.result || ""));
+    rd.onerror = () => resolve("");
+    rd.readAsDataURL(new Blob([zipBytes], { type: "application/zip" }));
+  });
+  if (!data) { toast("Gagal mengemas folder"); return; }
+
+  pendingAttachments.push({
+    id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    name: `${cleanName}.zip`,
+    mime: "application/zip",
+    size: zipBytes.length,
+    isFolder: true,
+    metaText: `${entries.length} file · ${fmtFileSize(zipBytes.length)}`,
+    data,
+  });
+  renderPendingAttachments();
+  syncAskInputMode(false);
+  const notes = [];
+  if (skippedAuto) notes.push(`${skippedAuto} file cache/deps dilewati`);
+  if (capped) notes.push(`dibatasi ${MAX_FILES} file`);
+  if (skippedBig) notes.push(`${skippedBig} file terlalu besar`);
+  toast(`Folder "${cleanName}" siap (${entries.length} file · ${fmtFileSize(zipBytes.length)})${notes.length ? ` — ${notes.join(", ")}` : ""}`);
+}
+
+async function addFolderFilesToAsk(fileList) {
+  const files = [...(fileList || [])].filter(Boolean);
+  if (!files.length) return;
+  const firstRel = String(files[0].webkitRelativePath || "").replace(/\\/g, "/");
+  const rootName = firstRel.includes("/") ? firstRel.split("/")[0] : "folder";
+  const items = files.map((f) => ({
+    file: f,
+    relPath: String(f.webkitRelativePath || `${rootName}/${f.name}`).replace(/\\/g, "/"),
+  }));
+  await packFolderToAttachment(rootName, items);
+}
+
+async function _readDirEntry(dirEntry, prefix) {
+  const out = [];
+  const reader = dirEntry.createReader();
+  while (true) {
+    const batch = await new Promise((resolve) => reader.readEntries(resolve, () => resolve([])));
+    if (!batch || !batch.length) break;
+    for (const ent of batch) {
+      if (ent.isFile) {
+        const file = await new Promise((resolve) => ent.file(resolve, () => resolve(null)));
+        if (file) out.push({ file, relPath: `${prefix}/${ent.name}` });
+      } else if (ent.isDirectory) {
+        if (_SKIP_FOLDER_RE.test(`${prefix}/${ent.name}/`)) continue;
+        const sub = await _readDirEntry(ent, `${prefix}/${ent.name}`);
+        out.push(...sub);
+      }
+    }
+  }
+  return out;
 }
 
 function addFilesToAsk(fileList) {
@@ -3099,6 +3334,9 @@ function addFilesToAsk(fileList) {
 document.addEventListener("change", (ev) => {
   if (ev.target?.id === "hermesFileInput") {
     addFilesToAsk(ev.target.files);
+    ev.target.value = "";
+  } else if (ev.target?.id === "hermesFolderInput") {
+    addFolderFilesToAsk(ev.target.files);
     ev.target.value = "";
   }
 });
@@ -3140,15 +3378,34 @@ document.addEventListener("paste", (ev) => {
     dragDepth = Math.max(0, dragDepth - 1);
     if (!dragDepth) card.classList.remove("drop-active");
   });
-  document.addEventListener("drop", (ev) => {
+  document.addEventListener("drop", async (ev) => {
     const card = $("#askHermesCard");
     dragDepth = 0;
     card?.classList.remove("drop-active");
     if (!ev.target?.closest?.("#askHermesCard")) return;
-    const files = [...(ev.dataTransfer?.files || [])];
-    if (!files.length) return;
+    // Capture entries synchronously before DataTransfer clears across awaits
+    const entries = [...(ev.dataTransfer?.items || [])]
+      .map((it) => it.webkitGetAsEntry?.())
+      .filter(Boolean);
+    const fallbackFiles = [...(ev.dataTransfer?.files || [])];
+    if (!entries.length && !fallbackFiles.length) return;
     ev.preventDefault();
-    addFilesToAsk(files);
+    if (!recState && askInputMode !== "file") setAskInputMode("file", false);
+    if (!entries.length) {
+      addFilesToAsk(fallbackFiles);
+      return;
+    }
+    const normalFiles = [];
+    for (const ent of entries) {
+      if (ent.isFile) {
+        const f = await new Promise((resolve) => ent.file(resolve, () => resolve(null)));
+        if (f) normalFiles.push(f);
+      } else if (ent.isDirectory) {
+        const sub = await _readDirEntry(ent, ent.name);
+        await packFolderToAttachment(ent.name, sub);
+      }
+    }
+    if (normalFiles.length) addFilesToAsk(normalFiles);
   });
 })();
 
