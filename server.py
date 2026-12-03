@@ -1138,18 +1138,20 @@ async def ext_register(req: Request):
         if t.get("email") and t.get("email") != prev.get("email"):
             log(f"akun u{i} terdeteksi: {t.get('email')}")
         S.accounts[i] = {"email": t.get("email") or prev.get("email"), "url": t.get("url"), "last_seen": time.time(),
+                         "tier": t.get("tier") or prev.get("tier") or "",
                          "quota": t.get("quota") or prev.get("quota")}
         q = t.get("quota")
         if q and q != prev.get("quota"):
             log(f"kuota u{i}:", json.dumps(q, ensure_ascii=False)[:600])
     if isinstance(data.get("google_accounts"), list) and data["google_accounts"]:
-        desc = [(g.get("index"), g.get("email"), g.get("key")) for g in data["google_accounts"] if isinstance(g, dict)]
+        desc = [(g.get("index"), g.get("email"), g.get("key"), g.get("tier")) for g in data["google_accounts"] if isinstance(g, dict)]
         if desc != getattr(S, "_last_gacc", None):
             S._last_gacc = desc
             log("akun Google di Brave:", desc)
         S.google_accounts = [{"index": int(g.get("index", 0)), "email": str(g.get("email", "")),
                               "name": str(g.get("name", "")), "photo": str(g.get("photo", "")),
-                              "tier": str(g.get("tier") or "")}
+                              "tier": str(g.get("tier") or ""),
+                              "tier_source": str(g.get("tier_source") or "html")}
                              for g in data["google_accounts"] if isinstance(g, dict)]
         for g in S.google_accounts:  # fill email for slots whose tab hasn't reported one
             a = S.accounts.get(g["index"])
@@ -1172,18 +1174,36 @@ async def ext_result(req: Request):
     return {"ok": True}
 
 
+TIER_RANK = {"ultra": 4, "pro": 3, "plus": 2, "free": 1, "": 0}
+
+
 def _infer_tier(acct_info: dict | None, g_info: dict | None) -> str:
-    """Resolve Gemini plan tier ('ultra' | 'pro' | 'free' | '') prioritizing Google HTML/DOM tier."""
-    for src in (acct_info, g_info):
-        t = str((src or {}).get("tier") or "").lower()
-        if t in ("ultra", "pro", "free"):
-            return t
+    """Resolve Gemini plan tier ('ultra' | 'pro' | 'plus' | 'free' | '') prioritizing live DOM tier and quota brackets."""
+    valid = ("ultra", "pro", "plus", "free")
+    acct_t = str((acct_info or {}).get("tier") or "").lower().strip()
+    if acct_t in valid:
+        return acct_t
+    g_t = str((g_info or {}).get("tier") or "").lower().strip()
+    g_src = str((g_info or {}).get("tier_source") or "").lower().strip()
+    if g_src == "dom" and g_t in valid:
+        return g_t
     q = (acct_info or {}).get("quota") or {}
+    q_tot = None
     for it in (q.get("items") or []):
         tot = it.get("total")
-        if isinstance(tot, (int, float)) and tot >= 1000:
-            # Never infer 'ultra' from quota total (Pro accounts can report 2400 or 48384)
+        if isinstance(tot, (int, float)) and tot > 0:
+            q_tot = max(q_tot or 0, float(tot))
+    if g_t in ("ultra", "plus", "free"):
+        return g_t
+    if q_tot is not None:
+        if 1000 <= q_tot < 2000:
+            return "plus"
+        if q_tot >= 2000:
             return "pro"
+        if 0 < q_tot < 1000 and not g_t:
+            return "free"
+    if g_t in valid:
+        return g_t
     return ""
 
 
@@ -1196,6 +1216,7 @@ async def status():
     for g in S.google_accounts:
         gi = dict(g)
         gi["tier"] = _infer_tier(S.accounts.get(g.get("index")), gi) or str(gi.get("tier") or "")
+        gi["tier_rank"] = TIER_RANK.get(gi["tier"], 0)
         glist.append(gi)
     for slot, i in enumerate(slots()):
         a = S.accounts.get(i, {})
@@ -1214,8 +1235,10 @@ async def status():
         else:
             state = "offline"
         g = gmap.get(i, {})
+        tier_val = _infer_tier(a, g)
         accts.append({"slot": slot, "index": i, "email": a.get("email") or g.get("email"), "name": g.get("name"),
-                      "photo": g.get("photo"), "tier": _infer_tier(a, g), "state": state, "enabled": acct_enabled(i), "quota": a.get("quota"),
+                      "photo": g.get("photo"), "tier": tier_val, "tier_rank": TIER_RANK.get(tier_val, 0),
+                      "state": state, "enabled": acct_enabled(i), "quota": a.get("quota"),
                       "cooldown_s": max(0, round(cd)), "busy_s": round(now - S.running[i]) if i in S.running else 0,
                       "progress": S.progress.get(i) if i in S.running else None,
                       "stats": S.stats.get(i, {"ok": 0, "fail": 0, "tools": 0, "chars_in": 0, "chars_out": 0})})
@@ -1621,8 +1644,9 @@ async def ext_memory_post(req: Request):
         return memory_bridge.add_entry(
             str(data.get("text") or ""),
             target=str(data.get("target") or "bridge"),
-            tag=str(data.get("tag") or "ui"),
+            tag=str(data.get("tag") or ""),
             sync_hermes=bool(data.get("sync_hermes", True)),
+            title=str(data.get("title") or ""),
         )
     if act == "remove":
         return memory_bridge.remove_entry(
@@ -1630,6 +1654,10 @@ async def ext_memory_post(req: Request):
             match=str(data.get("match") or ""),
             source=str(data.get("source") or "all"),
         )
+    if act == "read":
+        return memory_bridge.read_note(str(data.get("rel") or ""))
+    if act == "open":
+        return memory_bridge.open_in_obsidian(str(data.get("rel") or ""))
     return {"ok": False, "error": f"action memori tidak dikenal: {act}"}
 
 
@@ -3644,6 +3672,7 @@ def pick_account(model: str, sticky: int | None) -> list[int]:
     rr_rot = usable[S.rr:] + usable[:S.rr]
     rr_pos = {a: idx for idx, a in enumerate(rr_rot)}
     qscores = {a: _acct_quota_score(a, model) for a in usable}
+    gmap_pick = {g.get("index"): g for g in S.google_accounts}
     return sorted(
         usable,
         key=lambda a: (
@@ -3652,6 +3681,7 @@ def pick_account(model: str, sticky: int | None) -> list[int]:
             -qscores[a][0],
             -qscores[a][1],
             -qscores[a][2],
+            -TIER_RANK.get(_infer_tier(S.accounts.get(a), gmap_pick.get(a)), 0),
             sess_counts[a] + getattr(S, "inflight", {}).get(a, 0),
             last_used[a],
             rr_pos[a],

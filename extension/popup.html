@@ -343,14 +343,29 @@
       </div>
       <div class="brain-panel mem-panel" id="memPanel" aria-hidden="true">
         <div class="brain-panel-inner">
-          <div class="mem-add-row">
-            <input type="text" id="memInput" placeholder="Tambah fakta / preferensi untuk diingat…" autocomplete="off" />
-            <select id="memTarget" aria-label="Target memori">
-              <option value="bridge">Bridge &amp; Hermes</option>
-              <option value="user">Profil User</option>
-            </select>
-            <button type="button" class="mini-pill" id="memAddBtn">Simpan</button>
+          <div class="mem-editor">
+            <input type="text" id="memInput" placeholder="Tulis memori, [[Wikilink]], atau Judul: isi…" autocomplete="off" />
+            <div class="mem-toolbar">
+              <div class="mem-pills" role="group" aria-label="Target memori">
+                <button type="button" class="mem-pill on" data-memtgt="bridge" data-tip="Simpan ke Obsidian 00 Inbox + Hermes">Inbox</button>
+                <button type="button" class="mem-pill" data-memtgt="note" data-tip="Buat catatan .md baru di 00 Inbox Obsidian (Judul: isi)">Note</button>
+                <button type="button" class="mem-pill" data-memtgt="user" data-tip="Simpan ke Profil User + Obsidian">User</button>
+              </div>
+              <div class="mem-actions">
+                <button type="button" class="mini-pill" id="memVaultBtn" data-tip="Buka vault di aplikasi Obsidian" hidden>Obsidian</button>
+                <button type="button" class="mini-pill" id="memAddBtn">Simpan</button>
+              </div>
+            </div>
           </div>
+          <div class="mem-filter-row">
+            <input type="text" id="memSearch" placeholder="Cari catatan Obsidian / #tag / memori…" autocomplete="off" />
+            <div class="mem-pills">
+              <button type="button" class="mem-pill on" data-memflt="all">Semua</button>
+              <button type="button" class="mem-pill" data-memflt="obsidian">Obsidian</button>
+              <button type="button" class="mem-pill" data-memflt="hermes">Hermes</button>
+            </div>
+          </div>
+          <div class="mem-preview" id="memPreview" hidden></div>
           <div class="brain-list mem-list" id="memList"></div>
         </div>
       </div>

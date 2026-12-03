@@ -218,7 +218,7 @@ function openAddAccountMenu() {
   const card = $("#modeCard");
   if (!card) return;
   const activeSet = new Set((state?.accounts || []).map((a) => a.index));
-  const list = state?.google_accounts || [];
+  const list = [...(state?.google_accounts || [])].sort((a, b) => tierRank(b) - tierRank(a) || a.index - b.index);
   const unused = list.filter((g) => g.email && !activeSet.has(g.index));
   const canAddMore = activeSet.size < 5;
   addMenuOpen = true;
@@ -260,10 +260,15 @@ function openAddAccountMenu() {
 
 function tierOf(obj) {
   const t = String(obj?.tier || "").toLowerCase();
-  if (t === "ultra") return { id: "ultra", label: "ULTRA" };
-  if (t === "pro") return { id: "pro", label: "PRO" };
-  if (t === "free") return { id: "free", label: "FREE" };
+  if (t === "ultra") return { id: "ultra", label: "ULTRA", rank: 4 };
+  if (t === "pro") return { id: "pro", label: "PRO", rank: 3 };
+  if (t === "plus") return { id: "plus", label: "PLUS", rank: 2 };
+  if (t === "free") return { id: "free", label: "FREE", rank: 1 };
   return null;
+}
+
+function tierRank(obj) {
+  return tierOf(obj)?.rank || Number(obj?.tier_rank || 0);
 }
 
 function avatarContent(photo, fallbackTxt) {
@@ -278,7 +283,7 @@ function openMenu(slot, anchor) {
   menuSlot = slot;
   const cur = state.accounts[slot];
   const used = new Map(state.accounts.map((a) => [a.index, a]));
-  const list = state.google_accounts || [];
+  const list = [...(state.google_accounts || [])].sort((a, b) => tierRank(b) - tierRank(a) || a.index - b.index);
   const m = document.createElement("div");
   m.className = "acct-menu";
   const canRemove = state.accounts.length > 1;
@@ -711,6 +716,8 @@ let brainOpen = false;
 let lastBrainData = null;
 let memOpen = false;
 let lastMemData = null;
+let memTargetMode = "bridge";
+let memFilterScope = "all";
 
 function renderMemory(m) {
   if (m) lastMemData = m;
@@ -723,6 +730,8 @@ function renderMemory(m) {
   }
   const mb = $("#memoryBridge");
   if (mb && m) mb.checked = m.enabled !== false;
+  const vb = $("#memVaultBtn");
+  if (vb) vb.hidden = !(m && m.obsidian_detected);
   if (!m) { sub.textContent = "tidak aktif (backend lama)"; return; }
   const parts = [`${m.total || 0} memori`];
   if (m.obsidian_detected) parts.push(`Obsidian (${m.obsidian_count || 0} note)`);
@@ -730,17 +739,35 @@ function renderMemory(m) {
   sub.textContent = m.enabled === false ? "dimatikan — memori tidak disuntikkan" : parts.join(" · ");
   const list = $("#memList");
   if (!memOpen || !list) return;
-  const items = m.items || [];
+  const q = ($("#memSearch")?.value || "").trim().toLowerCase();
+  const toks = q ? q.replace(/^#/, "").split(/[\s,]+/).filter((t) => t.length >= 2) : [];
+  let items = m.items || [];
+  if (memFilterScope === "obsidian") items = items.filter((it) => it.source === "obsidian");
+  else if (memFilterScope === "hermes") items = items.filter((it) => it.source === "hermes" || it.source === "user" || it.source === "bridge");
+  if (toks.length) {
+    items = items.filter((it) => {
+      const hay = `${it.title || ""} ${it.rel || ""} ${it.tag || ""} ${it.text || ""}`.toLowerCase();
+      return toks.every((t) => hay.includes(t));
+    });
+  }
   if (!items.length) {
-    list.innerHTML = `<div class="brain-empty">Belum ada memori tersimpan. Tambahkan di atas atau katakan "ingat..." di chat.</div>`;
+    list.innerHTML = `<div class="brain-empty">${q ? "Tidak ada catatan yang cocok." : 'Belum ada memori tersimpan. Tulis di atas atau katakan "ingat..." di chat.'}</div>`;
     return;
   }
-  list.innerHTML = items.map((it) => {
+  list.innerHTML = items.slice(0, 45).map((it) => {
     const src = it.source || "bridge";
-    const lbl = src === "user" ? "USER" : (src === "hermes" ? "HERMES" : "BRIDGE");
-    return `<div class="mem-item"><span class="mem-tag ${esc(src)}">${lbl}</span>` +
-      `<span class="mem-txt">${esc(it.text || "")}</span>` +
-      `<button type="button" class="mem-del" data-memdel="${esc(it.id || "")}" data-memsrc="${esc(src)}" title="Hapus memori">&times;</button></div>`;
+    const isObs = src === "obsidian";
+    const lbl = isObs ? (it.tag || "Vault") : (src === "user" ? "USER" : (src === "hermes" ? "HERMES" : "INBOX"));
+    const linkCnt = (it.links || 0) + (it.backlinks || 0);
+    const titleHtml = it.title
+      ? `<div class="mem-title-row"><button type="button" class="mem-title-btn" data-memread="${esc(it.rel || "")}">[[${esc(it.title)}]]</button>${linkCnt ? `<span class="mem-links">↔ ${linkCnt}</span>` : ""}</div>`
+      : "";
+    const openBtn = it.rel ? `<button type="button" class="mem-open" data-memopen="${esc(it.rel)}" title="Buka di Obsidian">↗</button>` : "";
+    const canDel = !isObs || String(it.rel || "").startsWith("00 Inbox/");
+    const delBtn = canDel ? `<button type="button" class="mem-del" data-memdel="${esc(it.id || "")}" data-memsrc="${esc(src)}" title="Hapus memori">&times;</button>` : "";
+    return `<div class="mem-item"><span class="mem-tag ${esc(src)}">${esc(lbl)}</span>` +
+      `<div class="mem-main">${titleHtml}<span class="mem-txt">${esc(it.text || "")}</span></div>` +
+      `${openBtn}${delBtn}</div>`;
   }).join("");
 }
 const BRAIN_SRC = { resep: "resep", ingatan: "ingatan", "tanya Gemini": "tanya Gemini", satpam: "satpam hang", dicatat: "belum dikenal" };
@@ -1082,7 +1109,17 @@ async function doApplyUpdate() {
     updateRestartingDown = false;
     updateDoneHold = true;
     renderUpdate({ ...(state?.update || updateLocalStage || {}), progress: 100 });
-    setTimeout(() => location.reload(), 750);
+    setTimeout(async () => {
+      try { sessionStorage.setItem("gwb_soft_reload", "1"); } catch (_) {}
+      for (let w = 0; w < 8; w++) {
+        try {
+          const hr = await fetch(`${BASE}/health`, { cache: "no-store" });
+          if (hr.ok) break;
+        } catch (_) {}
+        await new Promise((r) => setTimeout(r, 350));
+      }
+      location.reload();
+    }, 650);
   };
   const poll = setInterval(async () => {
     tries++;
@@ -2216,16 +2253,67 @@ document.addEventListener("click", async (ev) => {
     if (memOpen) refresh();
     return;
   }
+  if (b.dataset.memtgt) {
+    memTargetMode = b.dataset.memtgt;
+    document.querySelectorAll("[data-memtgt]").forEach((x) => x.classList.toggle("on", x.dataset.memtgt === memTargetMode));
+    const inp = $("#memInput");
+    if (inp) inp.placeholder = memTargetMode === "note" ? "Judul: isi catatan Obsidian baru (otomatis [[Wikilink]])…" : (memTargetMode === "user" ? "Preferensi profil user…" : "Tulis fakta untuk 00 Inbox Obsidian + Hermes…");
+    return;
+  }
+  if (b.dataset.memflt) {
+    memFilterScope = b.dataset.memflt;
+    document.querySelectorAll("[data-memflt]").forEach((x) => x.classList.toggle("on", x.dataset.memflt === memFilterScope));
+    if (lastMemData) renderMemory(lastMemData);
+    return;
+  }
+  if (b.id === "memVaultBtn") {
+    api("/ext/memory", { action: "open", rel: "" }).catch(() => {});
+    return;
+  }
+  if (b.dataset.memread) {
+    const prev = $("#memPreview");
+    if (!prev) return;
+    try {
+      const r = await api("/ext/memory", { action: "read", rel: b.dataset.memread });
+      if (r?.ok) {
+        let raw = String(r.content || "");
+        const tags = [];
+        const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+        if (fm) {
+          for (const ln of fm[1].split(/\r?\n/)) {
+            const tm = ln.match(/^\s*-\s+([A-Za-z0-9_/-]+)/);
+            if (tm && !tm[1].includes(" ")) tags.push(tm[1]);
+          }
+          raw = raw.slice(fm[0].length).trimStart();
+        }
+        const tagsHtml = tags.length
+          ? `<div class="mem-preview-tags">${tags.slice(0, 8).map((t) => `<span class="mem-preview-tag">#${esc(t)}</span>`).join("")}</div>`
+          : "";
+        prev.hidden = false;
+        prev.innerHTML = `<div class="mem-preview-head"><span class="mem-preview-title">[[${esc(r.title)}]]</span><span class="mem-preview-acts"><button type="button" class="mem-open" data-memopen="${esc(r.rel)}">Buka ↗</button><button type="button" class="mem-del" id="memPrevClose">&times;</button></span></div>${tagsHtml}<div class="mem-preview-body">${esc(raw)}</div>`;
+      } else toast(r?.error || "Gagal membaca catatan");
+    } catch (_) { toast("Gagal membaca catatan"); }
+    return;
+  }
+  if (b.id === "memPrevClose") {
+    const prev = $("#memPreview");
+    if (prev) prev.hidden = true;
+    return;
+  }
+  if (b.dataset.memopen !== undefined) {
+    api("/ext/memory", { action: "open", rel: b.dataset.memopen }).catch(() => {});
+    return;
+  }
   if (b.id === "memAddBtn") {
-    const inp = $("#memInput"), sel = $("#memTarget");
+    const inp = $("#memInput");
     const txt = (inp?.value || "").trim();
     if (!txt) return toast("Isi memori dulu");
     try {
-      const r = await api("/ext/memory", { action: "add", text: txt, target: sel?.value || "bridge", sync_hermes: true });
+      const r = await api("/ext/memory", { action: "add", text: txt, target: memTargetMode || "bridge", sync_hermes: true });
       if (r?.ok) {
         if (inp) inp.value = "";
         if (r.status) renderMemory(r.status);
-        toast("Memori disimpan");
+        toast(r.obsidian ? `Tersimpan ke Obsidian (${r.obsidian.rel})` : "Memori disimpan");
       } else {
         toast(r?.error || "Gagal menyimpan memori");
       }
@@ -4111,6 +4199,10 @@ document.addEventListener("input", (ev) => {
   }
 });
 
+document.addEventListener("input", (ev) => {
+  if (ev.target?.id === "memSearch" && lastMemData) renderMemory(lastMemData);
+});
+
 document.addEventListener("keydown", (ev) => {
   if (ev.target?.id === "hermesQ" && ev.key === "Enter" && (ev.ctrlKey || !ev.shiftKey)) {
     ev.preventDefault();
@@ -4180,7 +4272,7 @@ function initSmoothScroll() {
       const max = list.scrollHeight - list.clientHeight;
       return max > 1 && ((dy > 0 && list.scrollTop < max - 1) || (dy < 0 && list.scrollTop > 1)) ? list : "block";
     }
-    let el = t ? t.closest("#log, .acct-menu, #hermesAnsText, #hermesQ, #hermesRecLive, .clarify-list, #brainList, #memList") : null;
+    let el = t ? t.closest("#log, .acct-menu, #hermesAnsText, #hermesQ, #hermesRecLive, .clarify-list, #brainList, #memList, #memPreview") : null;
     while (el) {
       const max = el.scrollHeight - el.clientHeight;
       if (max > 2 && ((dy > 0 && el.scrollTop < max - 1) || (dy < 0 && el.scrollTop > 1))) return el;
