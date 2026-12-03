@@ -310,6 +310,42 @@ class WebViewEngine:
                 pass
         threading.Thread(target=self._heartbeat_loop, daemon=True, name="gwb-wv-hb").start()
 
+    def _init_worker_webview(self, win: webview.Window, acct: int):
+        """Mute worker audio and hook CoreWebView2.ProcessFailed on the WinForms UI thread."""
+        try:
+            nat = getattr(win, "native", None)
+            if nat is None:
+                return
+
+            def _apply():
+                cw = getattr(getattr(nat, "webview", None), "CoreWebView2", None)
+                if cw is None:
+                    return
+                try:
+                    cw.IsMuted = True
+                except Exception:
+                    pass
+                if not getattr(nat, "_gwb_pf_hooked", False):
+                    def _on_pf(_sender, args):
+                        try:
+                            kind = str(getattr(args, "ProcessFailedKind", "unknown"))
+                            self.log(f"wvengine: CoreWebView2 worker u{acct} ProcessFailed: {kind}")
+                        except Exception:
+                            pass
+                    try:
+                        cw.ProcessFailed += _on_pf
+                        nat._gwb_pf_hooked = True
+                    except Exception:
+                        pass
+
+            if getattr(nat, "InvokeRequired", False):
+                from System import Action
+                nat.Invoke(Action(_apply))
+            else:
+                _apply()
+        except Exception as e:
+            self.log(f"wvengine: _init_worker_webview u{acct} error: {e!r}")
+
     def _inject(self, win: webview.Window) -> bool:
         try:
             src = _content_js_source(self.content_js_path)
@@ -428,13 +464,7 @@ class WebViewEngine:
 
             def _on_loaded(_a=acct, _w=w, _ev=ev):
                 apply_dark_chrome(_w, self.icon_ico, toolwindow=True)
-                try:
-                    nat = getattr(_w, "native", None)
-                    cw = getattr(getattr(nat, "webview", None), "CoreWebView2", None)
-                    if cw is not None:
-                        cw.IsMuted = True
-                except Exception:
-                    pass
+                self._init_worker_webview(_w, _a)
                 self._inject(_w)
                 _ev.set()
 

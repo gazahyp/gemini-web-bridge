@@ -16,19 +16,60 @@ from pathlib import Path
 import faulthandler as _fh
 try:
     _CRASH_F = open(Path(__file__).with_name("crash.log"), "a", buffering=1, encoding="utf-8")
-    _CRASH_F.write(f"\n==== start {time.strftime('%Y-%m-%d %H:%M:%S')} pid={os.getpid()}\n")
     _fh.enable(file=_CRASH_F, all_threads=True)
 except Exception:
     _CRASH_F = None
 
 
+def _crash_log(msg: str):
+    try:
+        if _CRASH_F:
+            _CRASH_F.write(msg)
+            _CRASH_F.flush()
+    except Exception:
+        pass
+
+
 def _exit_note(why: str):
     try:
         import traceback
-        if _CRASH_F:
-            _CRASH_F.write(f"[{time.strftime('%H:%M:%S')}] EXIT: {why}\n" + "".join(traceback.format_stack(limit=8)) + "\n")
+        _crash_log(f"[{time.strftime('%H:%M:%S')}] EXIT: {why}\n" + "".join(traceback.format_stack(limit=8)) + "\n")
     except Exception:
         pass
+
+
+def _install_exception_hooks():
+    """Record uncaught Python/threading exceptions into crash.log with immediate flush."""
+    import traceback
+
+    _orig_sys = sys.excepthook
+    _orig_thr = getattr(threading, "excepthook", None)
+
+    def _sys_hook(exc_type, exc_val, exc_tb):
+        try:
+            tb = "".join(traceback.format_exception(exc_type, exc_val, exc_tb))
+            _crash_log(f"[{time.strftime('%H:%M:%S')}] UNCAUGHT sys.excepthook:\n{tb}\n")
+        except Exception:
+            pass
+        if _orig_sys:
+            _orig_sys(exc_type, exc_val, exc_tb)
+
+    def _thr_hook(args):
+        try:
+            tname = getattr(getattr(args, "thread", None), "name", "?")
+            tb = "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback))
+            _crash_log(f"[{time.strftime('%H:%M:%S')}] UNCAUGHT thread '{tname}':\n{tb}\n")
+        except Exception:
+            pass
+        if _orig_thr:
+            _orig_thr(args)
+
+    sys.excepthook = _sys_hook
+    if hasattr(threading, "excepthook"):
+        threading.excepthook = _thr_hook
+
+
+_install_exception_hooks()
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -214,21 +255,56 @@ def _enable_dark_menus(*hwnds: int | None):
         pass
 
 
+_ICON_HANDLE_CACHE: dict[int, int] = {}
+
+
+def _get_icon_handle(size: int) -> int:
+    """Load and cache HICON handles for ICON_ICO so repeated styling never leaks GDI handles."""
+    h = _ICON_HANDLE_CACHE.get(size)
+    if h:
+        return h
+    if not ICON_ICO.exists():
+        return 0
+    try:
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        h = int(u32.LoadImageW(None, str(ICON_ICO), 1, size, size, 0x00000010) or 0)
+        if h:
+            _ICON_HANDLE_CACHE[size] = h
+        return h
+    except Exception:
+        return 0
+
+
+def _run_on_ui(win, fn):
+    """Run fn on the WinForms UI thread of win (or directly if already on it)."""
+    native = getattr(win, "native", None)
+    if native is None:
+        return
+    if getattr(native, "InvokeRequired", False):
+        from System import Action
+        native.Invoke(Action(fn))
+    else:
+        fn()
+
+
 def _prestyle_window(win: webview.Window):
     """Apply app icon before Show() so the taskbar/window button shows the Gemini Web Bridge icon."""
     try:
         native = getattr(win, "native", None)
         if native is None:
             return
-        hwnd = int(native.Handle.ToInt64())
-        u32 = ctypes.WinDLL("user32", use_last_error=True)
-        if ICON_ICO.exists():
-            hicon_sm = u32.LoadImageW(None, str(ICON_ICO), 1, 16, 16, 0x00000010)
-            hicon_lg = u32.LoadImageW(None, str(ICON_ICO), 1, 48, 48, 0x00000010)
+
+        def _apply():
+            hwnd = int(native.Handle.ToInt64())
+            u32 = ctypes.WinDLL("user32", use_last_error=True)
+            hicon_sm = _get_icon_handle(16)
+            hicon_lg = _get_icon_handle(48)
             if hicon_sm:
                 u32.SendMessageW(wt.HWND(hwnd), 0x0080, 0, hicon_sm)
             if hicon_lg:
                 u32.SendMessageW(wt.HWND(hwnd), 0x0080, 1, hicon_lg)
+
+        _run_on_ui(win, _apply)
     except Exception:
         pass
 
@@ -246,11 +322,12 @@ def _style_window(win: webview.Window):
             st = u32.GetWindowLongW(wt.HWND(hwnd), -16)  # GWL_STYLE
             # Keep WS_MINIMIZEBOX (0x00020000) & WS_SYSMENU (0x00080000) so clicking the taskbar icon minimizes/restores
             u32.SetWindowLongW(wt.HWND(hwnd), -16, (st & ~0x00C00000) | 0x000A0000)  # ~WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
-            if ICON_ICO.exists():
-                hicon = u32.LoadImageW(None, str(ICON_ICO), 1, 32, 32, 0x00000010)  # IMAGE_ICON, LR_LOADFROMFILE
-                if hicon:
-                    u32.SendMessageW(wt.HWND(hwnd), 0x0080, 0, hicon)  # WM_SETICON ICON_SMALL
-                    u32.SendMessageW(wt.HWND(hwnd), 0x0080, 1, hicon)  # WM_SETICON ICON_BIG
+            hicon_sm = _get_icon_handle(16)
+            hicon_lg = _get_icon_handle(32)
+            if hicon_sm:
+                u32.SendMessageW(wt.HWND(hwnd), 0x0080, 0, hicon_sm)  # WM_SETICON ICON_SMALL
+            if hicon_lg:
+                u32.SendMessageW(wt.HWND(hwnd), 0x0080, 1, hicon_lg)  # WM_SETICON ICON_BIG
             dwmapi = ctypes.WinDLL("dwmapi")
             dark = ctypes.c_int(1)
             dwmapi.DwmSetWindowAttribute(wt.HWND(hwnd), ctypes.c_uint(20), ctypes.byref(dark), ctypes.sizeof(dark))
@@ -272,7 +349,7 @@ def _style_window(win: webview.Window):
 
 
 def _allow_local_mic(win: webview.Window):
-    """Auto-grant Microphone permission to the local bridge UI so WebView2 never shows an Edge prompt."""
+    """Auto-grant Microphone permission & attach ProcessFailed recovery on the local bridge WebView2."""
     try:
         native = getattr(win, "native", None)
         wv = getattr(native, "webview", None)
@@ -280,33 +357,42 @@ def _allow_local_mic(win: webview.Window):
             return
 
         def _hook():
-            if getattr(native, "_gwb_mic_hooked", False):
-                return
             core = getattr(wv, "CoreWebView2", None)
             if core is None:
                 return
-            from Microsoft.Web.WebView2.Core import CoreWebView2PermissionKind, CoreWebView2PermissionState
+            if not getattr(native, "_gwb_mic_hooked", False):
+                from Microsoft.Web.WebView2.Core import CoreWebView2PermissionKind, CoreWebView2PermissionState
 
-            def _on_perm(_sender, args):
-                try:
-                    uri = str(args.Uri or "")
-                    if uri.startswith(("http://127.0.0.1", "http://localhost")) and (
-                        args.PermissionKind == CoreWebView2PermissionKind.Microphone
-                        or "microphone" in str(args.PermissionKind).lower()
-                    ):
-                        args.State = CoreWebView2PermissionState.Allow
-                        args.Handled = True
-                except Exception:
-                    pass
+                def _on_perm(_sender, args):
+                    try:
+                        uri = str(args.Uri or "")
+                        if uri.startswith(("http://127.0.0.1", "http://localhost")) and (
+                            args.PermissionKind == CoreWebView2PermissionKind.Microphone
+                            or "microphone" in str(args.PermissionKind).lower()
+                        ):
+                            args.State = CoreWebView2PermissionState.Allow
+                            args.Handled = True
+                    except Exception:
+                        pass
 
-            core.PermissionRequested += _on_perm
-            native._gwb_mic_hooked = True
+                core.PermissionRequested += _on_perm
+                native._gwb_mic_hooked = True
 
-        if getattr(native, "InvokeRequired", False):
-            from System import Action
-            native.Invoke(Action(_hook))
-        else:
-            _hook()
+            if not getattr(native, "_gwb_pf_hooked", False):
+                def _on_pf(_sender, args):
+                    try:
+                        kind = str(getattr(args, "ProcessFailedKind", "unknown"))
+                        _crash_log(f"[{time.strftime('%H:%M:%S')}] POPUP WebView2 ProcessFailed: {kind}\n")
+                        if "BrowserProcessExited" in kind:
+                            return
+                        core.Reload()
+                    except Exception as e:
+                        _crash_log(f"[{time.strftime('%H:%M:%S')}] POPUP ProcessFailed handler error: {e!r}\n")
+
+                core.ProcessFailed += _on_pf
+                native._gwb_pf_hooked = True
+
+        _run_on_ui(win, _hook)
     except Exception:
         pass
 
@@ -633,6 +719,43 @@ def _register_app_user_model_id():
         pass
 
 
+def _install_dotnet_exception_hooks():
+    """Catch & log .NET WinForms UI-thread and AppDomain exceptions instead of silent app death."""
+    try:
+        import clr
+        clr.AddReference("System.Windows.Forms")
+        import System
+        from System.Windows.Forms import Application, UnhandledExceptionMode
+
+        try:
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException)
+        except Exception:
+            pass
+
+        def _on_ui_exc(_sender, args):
+            try:
+                exc = getattr(args, "Exception", None)
+                _crash_log(f"[{time.strftime('%H:%M:%S')}] .NET WinForms ThreadException:\n{exc}\n\n")
+            except Exception:
+                pass
+
+        def _on_domain_exc(_sender, args):
+            try:
+                exc = getattr(args, "ExceptionObject", None)
+                term = getattr(args, "IsTerminating", None)
+                _crash_log(
+                    f"[{time.strftime('%H:%M:%S')}] .NET AppDomain UnhandledException "
+                    f"(terminating={term}):\n{exc}\n\n"
+                )
+            except Exception:
+                pass
+
+        Application.ThreadException += _on_ui_exc
+        System.AppDomain.CurrentDomain.UnhandledException += _on_domain_exc
+    except Exception as e:
+        _crash_log(f"[{time.strftime('%H:%M:%S')}] WARN: _install_dotnet_exception_hooks failed: {e!r}\n")
+
+
 def main():
     try:
         ctypes.WinDLL("shell32").SetCurrentProcessExplicitAppUserModelID("Gaza.GeminiWebBridge")
@@ -644,6 +767,8 @@ def main():
     handles = _single_instance_or_signal(start_hidden)
     if handles is None:
         return 3  # instance lain sudah jalan -> supervisor VBS tidak perlu restart
+    _crash_log(f"\n==== start {time.strftime('%Y-%m-%d %H:%M:%S')} pid={os.getpid()} tray={start_hidden}\n")
+    _install_dotnet_exception_hooks()
     _mutex, show_event = handles
 
     # crash guard: deteksi sesi lalu yang keluar mendadak + perbaiki file JSON rusak
@@ -710,12 +835,15 @@ def main():
         wvengine.set_wv_mem_state(w, low=False, suspend=False)
         _set_opacity(w, 0.0)
         try:
-            native = getattr(w, "native", None)
-            if native is not None:
-                hwnd = wt.HWND(int(native.Handle.ToInt64()))
-                u32 = ctypes.WinDLL("user32", use_last_error=True)
-                if u32.IsIconic(hwnd):
-                    u32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            def _restore_if_iconic():
+                native = getattr(w, "native", None)
+                if native is not None:
+                    hwnd = wt.HWND(int(native.Handle.ToInt64()))
+                    u32 = ctypes.WinDLL("user32", use_last_error=True)
+                    if u32.IsIconic(hwnd):
+                        u32.ShowWindow(hwnd, 9)  # SW_RESTORE
+
+            _run_on_ui(w, _restore_if_iconic)
         except Exception:
             pass
         px, py = _popup_pos()
@@ -726,10 +854,13 @@ def main():
         w.show()
         _style_window(w)
         try:
-            native = getattr(w, "native", None)
-            if native is not None:
-                hwnd = int(native.Handle.ToInt64())
-                ctypes.WinDLL("user32").SetForegroundWindow(wt.HWND(hwnd))
+            def _focus_hwnd():
+                native = getattr(w, "native", None)
+                if native is not None:
+                    hwnd = int(native.Handle.ToInt64())
+                    ctypes.WinDLL("user32").SetForegroundWindow(wt.HWND(hwnd))
+
+            _run_on_ui(w, _focus_hwnd)
         except Exception:
             pass
         try:
@@ -896,10 +1027,15 @@ def main():
         anim_seq[0] += 1
         visible_flag[0] = True
         wvengine.set_wv_mem_state(win, low=False, suspend=False)
-        _style_window(win)
+        _set_opacity(win, 1.0)
+
+    def on_closed():
+        if not quitting[0]:
+            _exit_note("main window closed while quitting=False")
 
     win.events.before_show += lambda: _prestyle_window(win)
     win.events.closing += on_closing
+    win.events.closed += on_closed
     win.events.loaded += on_loaded
     win.events.minimized += on_minimized
     win.events.restored += on_restored
@@ -1249,6 +1385,17 @@ def main():
     )
     try:
         webview.start(eng.start, gui="edgechromium", debug=False, storage_path=str(WEBVIEW_DATA), private_mode=False)
+        if not quitting[0]:
+            try:
+                from webview.platforms.winforms import BrowserView
+                inst_n = len(BrowserView.instances)
+            except Exception:
+                inst_n = -1
+            _exit_note(f"webview.start() returned unexpectedly while quitting=False (BrowserView.instances={inst_n})")
+    except Exception:
+        import traceback
+        _crash_log(f"[{time.strftime('%H:%M:%S')}] webview.start() raised:\n{traceback.format_exc()}\n")
+        raise
     finally:
         _cleanup_on_exit()
 
