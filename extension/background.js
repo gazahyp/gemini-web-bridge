@@ -330,7 +330,7 @@ async function runCmd(job) {
         res.ok = true;
         break;
       case "GWB_OPEN":
-        await openAccount(job.account, job.focus);
+        await openAccount(job.account, job.focus, true, job.url || null);
         res.ok = true;
         break;
       case "GWB_SWAP":
@@ -431,18 +431,22 @@ chrome.alarms.create("gwb-keepalive", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener(() => pollLoop());
 chrome.runtime.onStartup.addListener(() => pollLoop());
 chrome.runtime.onInstalled.addListener(() => pollLoop());
-async function openAccount(a, focus, pinned = true) {
+async function openAccount(a, focus, pinned = true, targetUrl = null) {
+  const desired = targetUrl && /gemini\.google\.com/i.test(targetUrl) ? targetUrl : appUrl(a);
+  const hasChatTarget = /\/app\/[0-9a-f]{8,}/i.test(desired);
   let tab = await findTab(a);
   if (!tab) {
     const all = await chrome.tabs.query({});
     const blank = all.find((t) => /^(about:blank|chrome:\/\/newtab\/?|brave:\/\/newtab\/?)$/i.test(tabUrl(t)));
     if (blank) {
-      tab = await chrome.tabs.update(blank.id, { url: appUrl(a), active: !!focus, pinned });
+      tab = await chrome.tabs.update(blank.id, { url: desired, active: !!focus, pinned });
     } else {
-      tab = await chrome.tabs.create({ url: appUrl(a), active: !!focus, pinned });
+      tab = await chrome.tabs.create({ url: desired, active: !!focus, pinned });
     }
   } else if (focus) {
-    await chrome.tabs.update(tab.id, { active: true });
+    const upd = { active: true };
+    if (hasChatTarget && tabUrl(tab).split("?")[0] !== desired.split("?")[0]) upd.url = desired;
+    await chrome.tabs.update(tab.id, upd);
     try {
       const win = await chrome.windows.get(tab.windowId);
       await chrome.windows.update(tab.windowId, {
@@ -462,7 +466,7 @@ async function openAccount(a, focus, pinned = true) {
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.type === "GWB_HELLO") { pollLoop(); }
   if (msg?.type === "GWB_REGISTER") { if (msg.fresh) chrome.storage.session.remove("acctCache").then(register); else register(); }
-  if (msg?.type === "GWB_OPEN") openAccount(msg.account, msg.focus);
+  if (msg?.type === "GWB_OPEN") openAccount(msg.account, msg.focus, true, msg.url || null);
   if (msg?.type === "GWB_SWAP") (async () => {
     if (msg.from !== undefined && msg.from !== null) await closeAccountTab(msg.from);
     await openAccount(msg.to, false);

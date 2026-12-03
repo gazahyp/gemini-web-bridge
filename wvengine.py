@@ -6,6 +6,7 @@ import ctypes
 import ctypes.wintypes as wt
 import gc
 import json
+import re
 import threading
 import time
 import urllib.parse
@@ -152,21 +153,25 @@ def set_wv_stealth(win: webview.Window | None, active: bool):
             return
 
         def _apply():
+            from System.Drawing import Point
             hwnd = int(native.Handle.ToInt64())
             u32 = ctypes.WinDLL("user32", use_last_error=True)
             ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)
             # Strip WS_EX_APPWINDOW (0x40000); ensure WS_EX_TOOLWINDOW (0x80)
             ex_tool = (ex & ~0x00040000) | 0x00000080
             if active:
-                u32.SetWindowLongW(wt.HWND(hwnd), -20, ex_tool | 0x08000000)  # + WS_EX_NOACTIVATE (never touch ShowInTaskbar -> RecreateHandle)
+                u32.SetWindowLongW(wt.HWND(hwnd), -20, ex_tool | 0x08000000 | 0x00000020)  # + WS_EX_NOACTIVATE + WS_EX_TRANSPARENT
                 native.Opacity = 0.0
-                # SWP_NOSIZE (0x01) | SWP_NOZORDER (0x04) | SWP_NOACTIVATE (0x10) | SWP_SHOWWINDOW (0x40)
-                u32.SetWindowPos(wt.HWND(hwnd), None, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0040)
+                native.Location = Point(-32000, -32000)
+                native.Visible = True
+                # Keep parked offscreen with SWP_NOACTIVATE (never steal foreground or appear onscreen)
+                u32.SetWindowPos(wt.HWND(hwnd), None, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010)
             else:
+                native.Visible = False
                 native.Hide()
                 # Park offscreen without SWP_SHOWWINDOW (0x01 | 0x04 | 0x10 | SWP_HIDEWINDOW 0x80)
                 u32.SetWindowPos(wt.HWND(hwnd), None, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0080)
-                u32.SetWindowLongW(wt.HWND(hwnd), -20, ex_tool & ~0x08000000)
+                u32.SetWindowLongW(wt.HWND(hwnd), -20, ex_tool & ~(0x08000000 | 0x00000020))
                 native.Opacity = 1.0
 
         if getattr(native, "InvokeRequired", False):
@@ -821,7 +826,10 @@ class WebViewEngine:
                 cur = (w.get_current_url() or "").split("?")[0]
             except Exception:
                 cur = ""
-            if reload_if_same or not cur or (key != "login" and f"/{key}/" not in cur):
+            cur_clean = cur.rstrip("/")
+            target_clean = url.split("?")[0].rstrip("/")
+            has_chat_target = bool(re.search(r"/app/[0-9a-f]{8,}", target_clean, re.I))
+            if reload_if_same or not cur_clean or (key != "login" and f"/{key}/" not in cur_clean) or (has_chat_target and cur_clean != target_clean):
                 w.load_url(url)
             try:
                 if x is not None and y is not None:
@@ -832,11 +840,30 @@ class WebViewEngine:
             except Exception:
                 pass
 
-    def open_account_win(self, acct: int, stagger_idx: int = 0):
-        """Open/focus a dedicated WebView2 window for slot account *acct*."""
+    def open_account_win(self, acct: int, stagger_idx: int = 0, url: str | None = None):
+        """Open/focus a dedicated WebView2 window for slot account *acct*, tracking its active/latest session."""
+        a = int(acct)
+        target = str(url or "").strip()
+        w_work = self.workers.get(a)
+        if w_work is not None:
+            try:
+                live = (w_work.get_current_url() or "").split("?")[0].strip()
+                if re.search(r"/app/[0-9a-f]{8,}", live, re.I):
+                    target = live
+            except Exception:
+                pass
+        if not re.search(r"/app/[0-9a-f]{8,}", target, re.I):
+            try:
+                fn = getattr(self.server, "latest_chat_url", None)
+                if callable(fn):
+                    target = fn(a)
+            except Exception:
+                pass
+        if not target:
+            target = f"https://gemini.google.com/u/{a}/app"
         x = 70 + (stagger_idx % 5) * 44
         y = 40 + (stagger_idx % 5) * 34
-        self._open_view_window(f"u{int(acct)}", f"https://gemini.google.com/u/{int(acct)}/app", x=x, y=y, reload_if_same=False)
+        self._open_view_window(f"u{a}", target, x=x, y=y, reload_if_same=False)
 
     def open_login(self, url: str | None = None):
         """Show the in-app Gemini / Account window inside the app (no Brave)."""
@@ -1209,7 +1236,7 @@ class WebViewEngine:
                 return {"id": job.get("id"), "ok": True}
             if cmd == "GWB_OPEN":
                 if job.get("focus"):
-                    self.open_account_win(acct)
+                    self.open_account_win(acct, url=job.get("url"))
                 else:
                     with self._lock_for(acct):
                         self._ensure_worker(acct, show=False)
@@ -1293,6 +1320,23 @@ class WebViewEngine:
                     self.server.set_progress(acct, "Mengunduh media hasil", "Menyimpan gambar / audio / file dari Gemini…", "media")
                     res["media"] = self._resolve_media_with_cookies(w, res["media"])
                 if kind == "run" and res.get("ok"):
+                    cu = str(res.get("chatUrl") or "").split("?")[0].strip()
+                    if cu:
+                        try:
+                            fn = getattr(self.server, "note_bridge_chat", None)
+                            if callable(fn):
+                                fn(acct, cu)
+                        except Exception:
+                            pass
+                        if re.search(r"/app/[0-9a-f]{8,}", cu, re.I) and self.view_visible.get(f"u{acct}"):
+                            vw = self.view_wins.get(f"u{acct}")
+                            if vw is not None:
+                                try:
+                                    vurl = (vw.get_current_url() or "").split("?")[0].strip()
+                                    if not re.search(r"/app/[0-9a-f]{8,}", vurl, re.I):
+                                        vw.load_url(cu)
+                                except Exception:
+                                    pass
                     try:
                         now_q = time.time()
                         c_q = self._quota_cache.get(acct)
@@ -1308,6 +1352,11 @@ class WebViewEngine:
                     except Exception:
                         pass
                 res["id"] = job.get("id")
+                if kind == "run" and not res.get("ok"):
+                    self.log(f"wvengine: reset worker u{acct} setelah gagal ({res.get('error', '')[:80]})")
+                    w_bad = self.workers.pop(acct, None)
+                    self.worker_loaded.pop(acct, None)
+                    self._destroy_win(w_bad)
                 return res
         except Exception as e:
             msg_err = str(e)

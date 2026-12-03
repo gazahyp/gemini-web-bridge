@@ -12,6 +12,7 @@ the new messages (tool results / user turns). If history diverges, a fresh Gemin
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import atexit
 import base64
 import ctypes
@@ -34,6 +35,7 @@ import uuid
 from pathlib import Path
 
 import autobrave
+import brain
 import connectivity
 import crashguard
 import hermes_sync
@@ -54,6 +56,10 @@ app = FastAPI(title="Gemini Web Bridge v2")
 
 def log(*a):
     print(time.strftime("[%H:%M:%S]"), *a, flush=True)
+    try:
+        brain.observe(" ".join(str(x) for x in a))
+    except Exception:
+        pass
 
 
 # ============================================================== extension link state
@@ -87,7 +93,7 @@ DEFAULT_SETTINGS = {"mode": "auto", "enabled": {"0": True, "1": True, "2": True}
                     "engine_mode": "webview2",
                     "obsidian_skills": True, "lan_access": False, "lan_token": "",
                     "local_tools": True, "auto_recover": True, "auto_update": True, "boot_sound": True,
-                    "done_notify": True, "done_sound": True}
+                    "done_notify": True, "done_sound": True, "brain": True, "brain_ai": True}
 _browser_lock = asyncio.Lock()
 _rebind_callback = None
 
@@ -512,6 +518,10 @@ def note_bridge_chat(acct: int, chat_url: str | None):
     m = re.search(r"/app/([0-9a-f]{8,})", chat_url or "")
     if not m:
         return
+    last_urls = getattr(S, "last_chat_urls", None)
+    if last_urls is None:
+        last_urls = S.last_chat_urls = {}
+    last_urls[int(acct)] = str(chat_url).split("?")[0].strip()
     d = getattr(S, "bridge_chats", None)
     if d is None:
         d = S.bridge_chats = _load_bridge_chats()
@@ -524,6 +534,36 @@ def note_bridge_chat(acct: int, chat_url: str | None):
             crashguard.atomic_write_json(BRIDGE_CHATS_FILE, d, indent=None)
         except Exception:
             pass
+
+
+def latest_chat_url(acct: int) -> str:
+    """Return the most recent or currently active chat URL for *acct* (or base /u/N/app)."""
+    pat = re.compile(r"/app/[0-9a-f]{8,}", re.I)
+    eng = active_engine()
+    if eng is not None:
+        w = eng.workers.get(int(acct))
+        if w is not None:
+            try:
+                cur = (w.get_current_url() or "").split("?")[0].strip()
+                if pat.search(cur):
+                    return cur
+            except Exception:
+                pass
+    for j in reversed(list(getattr(S, "jobs", {}).values())):
+        if int(j.get("account", -1)) == int(acct):
+            cu = str(j.get("chatUrl") or "").split("?")[0].strip()
+            if pat.search(cu):
+                return cu
+    cached = str((getattr(S, "last_chat_urls", None) or {}).get(int(acct)) or "").split("?")[0].strip()
+    if pat.search(cached):
+        return cached
+    convs = [c for c in (S.convs or []) if c.get("account") == int(acct) and pat.search(str(c.get("chat_url") or ""))]
+    if convs:
+        newest = max(convs, key=lambda c: float(c.get("ts") or 0))
+        cu = str(newest.get("chat_url") or "").split("?")[0].strip()
+        if pat.search(cu):
+            return cu
+    return f"https://gemini.google.com/u/{int(acct)}/app"
 
 
 _LOG_IDS_CACHE: dict = {"key": None, "ids": set()}
@@ -572,7 +612,36 @@ def acct_enabled(i: int) -> bool:
     return bool(S.settings.get("enabled", {}).get(str(i), True))
 
 
+HEALTH_FILE = HERE / "acct_health.json"
+
+
+def _load_health() -> dict[int, list]:
+    data = _read_json_with_bak(HEALTH_FILE)
+    out: dict[int, list] = {}
+    if isinstance(data, dict):
+        for k, v in data.items():
+            try:
+                out[int(k)] = [list(x) for x in v][-20:]
+            except Exception:
+                continue
+    return out
+
+
+ACCT_HEALTH: dict[int, list] = _load_health()  # akun -> [[ts, ok], ...] (bertahan setelah restart)
+
+
+def _note_health(acct: int, ok: bool) -> None:
+    h = ACCT_HEALTH.setdefault(int(acct), [])
+    h.append([time.time(), bool(ok)])
+    del h[:-20]
+    try:
+        crashguard.atomic_write_json(HEALTH_FILE, {str(k): v for k, v in ACCT_HEALTH.items()}, indent=None)
+    except Exception:
+        pass
+
+
 def record(acct: int, ok: bool, dt: float, n_in: int, n_out: int, tools: int, kind: str, note: str = ""):
+    _note_health(acct, ok)
     day = time.strftime("%Y-%m-%d")
     st = S.stats.setdefault(acct, {"ok": 0, "fail": 0, "tools": 0, "chars_in": 0, "chars_out": 0, "day": day})
     if st["day"] != day:
@@ -672,7 +741,7 @@ def ext_online() -> bool:
 def live_accounts() -> list[int]:
     now = time.time()
     live = {i for i, a in S.accounts.items() if now - a.get("last_seen", 0) < 300}
-    if S.settings.get("low_ram", True) or S.sleeping:
+    if active_engine() is not None or S.settings.get("low_ram", True) or S.sleeping:
         live |= {g["index"] for g in S.google_accounts if g.get("email")}
         live |= {i for i, a in S.accounts.items() if a.get("email")}
     return sorted(live)
@@ -829,6 +898,7 @@ async def _start_ack_watchdog():
     updater.start_loop()
     asyncio.create_task(_ack_watchdog())
     asyncio.create_task(_autobrave_loop())
+    brain.start(sys.modules[__name__], log, PORT)
 
 
 @app.on_event("shutdown")
@@ -965,6 +1035,8 @@ async def status():
             },
             "conversations": len(S.convs),
             "crashguard": crashguard.get_status(),
+            "brain": brain.status(),
+            "brain_alert": getattr(S, "brain_alert", None),
             "update": updater.get_status(),
             "active_jobs": active_jobs,
             "ask_hermes": _ask_hermes_status_summary(),
@@ -998,8 +1070,29 @@ _ZIP_TEXT_EXTS = {
 }
 
 
+def _decode_inline_text_att(att: dict) -> tuple[str, str] | None:
+    """Decode UTF-8 text from a small plain-text/code attachment (<=16KB) for reliable inline context."""
+    fd = str(att.get("data") or att.get("file_data") or att.get("data_url") or "").strip()
+    name = str(att.get("name") or att.get("filename") or "").strip()
+    mime = str(att.get("mime") or "").split(";")[0].strip().lower()
+    if not fd or name.lower().endswith(".zip") or "zip" in mime:
+        return None
+    ext = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
+    if not (mime.startswith("text/") or mime in ("application/json", "application/xml", "application/javascript") or ext in _ZIP_TEXT_EXTS):
+        return None
+    try:
+        raw_b64 = fd.split(",", 1)[1] if fd.startswith("data:") and "," in fd else fd
+        raw = base64.b64decode(raw_b64)
+        if len(raw) > 16384:
+            return None
+        text = raw.decode("utf-8", errors="strict").strip()
+        return name or "catatan.txt", text
+    except Exception:
+        return None
+
+
 def _summarize_zip_attachments(attachments: Any, max_total_chars: int = 12000) -> str:
-    """Extract readable filenames and small text previews from attached ZIP/folder archives."""
+    """Extract readable filenames and small text previews from attached ZIP/folder and plain-text files."""
     if not isinstance(attachments, list):
         return ""
     blocks: list[str] = []
@@ -1007,6 +1100,16 @@ def _summarize_zip_attachments(attachments: Any, max_total_chars: int = 12000) -
     for att in attachments[:8]:
         if not isinstance(att, dict) or budget <= 200:
             break
+        inline_txt = _decode_inline_text_att(att)
+        if inline_txt is not None:
+            tname, tbody = inline_txt
+            snippet = tbody if len(tbody) <= 4000 else (tbody[:4000] + "\n...[dipotong]")
+            entry = f"[Isi file {tname}:]\n{snippet}"
+            if len(entry) > budget:
+                entry = entry[:budget] + "\n...[dipotong]"
+            blocks.append(entry)
+            budget -= len(entry)
+            continue
         fd = str(att.get("data") or att.get("file_data") or att.get("data_url") or "").strip()
         name = str(att.get("name") or att.get("filename") or "").strip()
         mime = str(att.get("mime") or "").split(";")[0].strip().lower()
@@ -1068,6 +1171,8 @@ def _build_ask_attachment_parts(attachments: Any) -> tuple[list[dict[str, Any]],
         if not fd.startswith("data:"):
             fd = f"data:{mime};base64,{fd}"
         names.append(name)
+        if _decode_inline_text_att(att) is not None:
+            continue
         if mime.startswith("image/"):
             parts.append({"type": "image_url", "image_url": {"url": fd}})
         elif mime.startswith("video/"):
@@ -1191,7 +1296,7 @@ async def ext_settings(req: Request):
                 S.settings["enabled"].setdefault(str(n), True)
     if isinstance(data.get("enabled"), dict):
         S.settings["enabled"].update({str(k): bool(v) for k, v in data["enabled"].items()})
-    for k in ("paused", "pin_tabs", "hidden_browser", "auto_brave", "low_ram", "obsidian_skills", "lan_access", "local_tools", "auto_recover", "auto_update", "boot_sound", "done_notify", "done_sound"):
+    for k in ("paused", "pin_tabs", "hidden_browser", "auto_brave", "low_ram", "obsidian_skills", "lan_access", "local_tools", "auto_recover", "auto_update", "boot_sound", "done_notify", "done_sound", "brain", "brain_ai"):
         if k in data:
             S.settings[k] = bool(data[k])
     if data.get("engine_mode") in ("webview2", "brave"):
@@ -1244,7 +1349,11 @@ async def ext_action(req: Request):
         S.cooldown.pop(acct, None)
         return {"ok": True}
     if act == "reset_sessions":
-        S.convs.clear()
+        active_urls = {str(j.get("chatUrl") or "").split("?")[0].rstrip("/") for j in getattr(S, "jobs", {}).values() if j.get("chatUrl")}
+        if active_urls:
+            S.convs = [c for c in S.convs if str(c.get("chat_url") or "").split("?")[0].rstrip("/") in active_urls]
+        else:
+            S.convs.clear()
         save_convs()
         return {"ok": True}
     if act == "clear_log":
@@ -1256,6 +1365,17 @@ async def ext_action(req: Request):
     if act == "crash_reset":
         crashguard.reset()
         return {"ok": True, "crashguard": crashguard.get_status()}
+    if act == "brain_reset":
+        brain.reset_memory()
+        S.brain_alert = None
+        return {"ok": True, "brain": brain.status()}
+    if act == "brain_ack":
+        S.brain_alert = None
+        return {"ok": True}
+    if act == "brain_test":
+        # suntik baris log tiruan untuk menguji otak (diagnosa nyata, aksi nyata)
+        log(str(data.get("line") or "u0 gagal (1s): kotak ketik Gemini tidak ditemukan")[:400])
+        return {"ok": True}
     if act == "check_update":
         res = await asyncio.to_thread(updater.check_update, True)
         return {"ok": True, "update": res}
@@ -1341,20 +1461,30 @@ async def ext_action(req: Request):
         live_text = str(data.get("live_text") or "").strip()
         dur_sec = int(data.get("dur_sec") or 0)
         attach_parts, attach_names = _build_ask_attachment_parts(data.get("attachments"))
+        att_txt_ctx = _summarize_zip_attachments(data.get("attachments"))
         has_audio = False
         msgs: list[dict[str, Any]] = []
         if via_gemini:
             raw_msgs = data.get("messages")
             if isinstance(raw_msgs, list) and raw_msgs:
                 msgs = raw_msgs
-                if attach_parts:
+                if attach_parts or att_txt_ctx:
                     last_m = msgs[-1] if isinstance(msgs[-1], dict) and msgs[-1].get("role") == "user" else None
                     if last_m is not None:
                         c = last_m.get("content")
                         if isinstance(c, list):
-                            last_m["content"] = [*c, *attach_parts]
+                            if att_txt_ctx:
+                                last_m["content"] = [*c, {"type": "text", "text": att_txt_ctx}, *attach_parts]
+                            else:
+                                last_m["content"] = [*c, *attach_parts]
                         else:
-                            last_m["content"] = [{"type": "text", "text": str(c or q or "Periksa lampiran terlampir.")}, *attach_parts]
+                            base_txt = str(c or q or f"Periksa lampiran terlampir: {', '.join(attach_names)}")
+                            if att_txt_ctx:
+                                base_txt = f"{base_txt}\n\n{att_txt_ctx}"
+                            if attach_parts:
+                                last_m["content"] = [{"type": "text", "text": base_txt}, *attach_parts]
+                            else:
+                                last_m["content"] = base_txt
                 last_u = next((m for m in reversed(msgs) if isinstance(m, dict) and m.get("role") == "user"), None)
                 if last_u:
                     uc = last_u.get("content")
@@ -1366,10 +1496,10 @@ async def ext_action(req: Request):
                 audio_data = str(data.get("audio_data") or "").strip()
                 audio_name = str(data.get("audio_name") or "voice_note.webm").strip()
                 has_audio = bool(audio_data)
-                if not q and not audio_data and not attach_parts:
+                if not q and not audio_data and not attach_parts and not att_txt_ctx:
                     return {"ok": False, "error": "Pertanyaan kosong"}
                 user_content: Any = q
-                if audio_data or attach_parts:
+                if audio_data or attach_parts or att_txt_ctx:
                     parts = []
                     if audio_data:
                         txt_instr = (
@@ -1384,12 +1514,11 @@ async def ext_action(req: Request):
                         parts.append({"type": "audio", "filename": audio_name, "file_data": audio_data})
                     else:
                         base_q = q or f"Periksa dan tanggapi lampiran berikut dengan jelas: {', '.join(attach_names)}"
-                        zip_ctx = _summarize_zip_attachments(data.get("attachments"))
-                        if zip_ctx:
-                            base_q = f"{base_q}\n\n{zip_ctx}"
+                        if att_txt_ctx:
+                            base_q = f"{base_q}\n\n{att_txt_ctx}"
                         parts.append({"type": "text", "text": base_q})
                     parts.extend(attach_parts)
-                    user_content = parts
+                    user_content = parts if attach_parts or audio_data else parts[0]["text"]
                 msgs = [
                     {
                         "role": "system",
@@ -1573,8 +1702,9 @@ async def ext_action(req: Request):
             return {"ok": True, "sleeping": True}
         if cmd != "GWB_REGISTER":
             S.last_activity = time.time()
+        chat_url = latest_chat_url(acct) if (cmd == "GWB_OPEN" and bool(data.get("focus"))) else str(data.get("url") or "")
         extra = {"cmd": cmd, "fresh": bool(data.get("fresh")), "focus": bool(data.get("focus")),
-                 "from": data.get("from"), "to": data.get("to")}
+                 "from": data.get("from"), "to": data.get("to"), **({"url": chat_url} if chat_url else {})}
         eng = active_engine()
         if eng is not None:
             try:
@@ -1583,7 +1713,7 @@ async def ext_action(req: Request):
                 return {"ok": False, "error": str(e)}
         need_visible = (cmd == "GWB_ADD_ACCOUNT") or (cmd == "GWB_OPEN" and bool(data.get("focus")))
         if need_visible and await asyncio.to_thread(autobrave.browser_mode) != "visible":
-            open_urls = [f"https://gemini.google.com/u/{acct}/app"] if cmd == "GWB_OPEN" and S.settings.get("low_ram", True) else None
+            open_urls = [chat_url or f"https://gemini.google.com/u/{acct}/app"] if cmd == "GWB_OPEN" and S.settings.get("low_ram", True) else None
             await ensure_bot_browser(hidden=False, urls=open_urls, force_restart=True)
             await wait_ext_online(25)
         elif S.sleeping or not await asyncio.to_thread(autobrave.bot_brave_pids):
@@ -1604,23 +1734,53 @@ async def ext_action(req: Request):
             m = re.search(r"/app/([0-9a-f]{8,})", c.get("chat_url") or "")
             if m and c.get("account") == acct:
                 mine.add("c_" + m.group(1))
+
+        def _active_chat_cids(target_acct: int) -> set[str]:
+            active: set[str] = set()
+            def _add_url(u: str | None):
+                m_cid = re.search(r"/app/([0-9a-f]{8,})", u or "", re.I)
+                if m_cid:
+                    active.add("c_" + m_cid.group(1))
+            for job in list(getattr(S, "jobs", {}).values()):
+                if int(job.get("account", -1)) == target_acct:
+                    _add_url(job.get("chatUrl"))
+            eng_cur = active_engine()
+            if eng_cur is not None:
+                for win in (eng_cur.workers.get(target_acct), getattr(eng_cur, "view_wins", {}).get(f"u{target_acct}")):
+                    if win is not None:
+                        try:
+                            _add_url(win.get_current_url())
+                        except Exception:
+                            pass
+            now_ts = time.time()
+            for conv_item in S.convs:
+                if conv_item.get("account") == target_acct and (now_ts - float(conv_item.get("ts") or 0)) <= 1800:
+                    _add_url(conv_item.get("chat_url"))
+            return active
+
+        active_cids = _active_chat_cids(acct)
         if act == "list_chats":
             async with acct_lock(acct):
                 res = await run_job(acct, "", None, False, kind="chats", extra={"limit": int(data.get("limit") or 300)}, timeout=60)
             for c in res.get("chats") or []:
                 c["bridge"] = c.get("cid") in mine
-            log(f"daftar chat u{acct}: {len(res.get('chats') or [])} chat ({sum(1 for c in res.get('chats') or [] if c['bridge'])} buatan bridge)")
+                c["in_use"] = c.get("cid") in active_cids
+            log(f"daftar chat u{acct}: {len(res.get('chats') or [])} chat ({sum(1 for c in res.get('chats') or [] if c['bridge'])} buatan bridge, {sum(1 for c in res.get('chats') or [] if c['in_use'])} dipakai)")
             return res
         cids = [str(c) for c in (data.get("cids") or []) if c]
         if data.get("scope") == "bridge":
             cids = sorted(mine)
+        protected = [cid for cid in cids if cid in active_cids]
+        cids = [cid for cid in cids if cid not in active_cids]
         if not cids:
-            return {"ok": True, "deleted": [], "failed": []}
+            return {"ok": True, "deleted": [], "failed": [], "protected": protected}
         async with acct_lock(acct):
             res = await run_job(acct, "", None, False, kind="delchats", extra={"cids": cids[:500]},
                                 timeout=60 + 2 * len(cids[:500]))
         forget_bridge_chats(acct, list(res.get("deleted") or []))
-        log(f"hapus chat u{acct}: {len(res.get('deleted') or [])} terhapus, {len(res.get('failed') or [])} gagal")
+        if protected:
+            res["protected"] = protected
+        log(f"hapus chat u{acct}: {len(res.get('deleted') or [])} terhapus, {len(res.get('failed') or [])} gagal" + (f", {len(protected)} dipakai (dilindungi)" if protected else ""))
         return res
     if act == "reload_ext":
         if not ext_online():
@@ -2088,16 +2248,22 @@ def _fmt_props(props: dict, req: set[str], indent: str = "    ", depth: int = 0)
     return lines
 
 
-def _compact_tool(t: dict) -> str:
+def _compact_tool(t: dict, max_desc: int = 380, minimal: bool = False) -> str:
     fn = t.get("function", t)
     name = fn.get("name", "?")
     desc = (fn.get("description") or "").strip().replace("\n", " ")
-    max_d = 750 if name in ("clarify", "ask_question") else 380
-    if len(desc) > max_d:
-        desc = desc[:max_d] + "…"
     params = fn.get("parameters") or {}
     props = params.get("properties") or {}
     req = set(params.get("required") or [])
+    if minimal:
+        pnames = [f"{k}{'*' if k in req else ''}" for k in list(props.keys())[:10]]
+        if len(props) > 10:
+            pnames.append("…")
+        short_d = (desc[:75] + "…") if len(desc) > 75 else desc
+        return f"- {name}({', '.join(pnames)}): {short_d}"
+    max_d = 750 if (max_desc >= 380 and name in ("clarify", "ask_question")) else max_desc
+    if len(desc) > max_d:
+        desc = desc[:max_d] + "…"
     plist = _fmt_props(props, req)
     return f"- {name}: {desc}\n" + ("\n".join(plist) if plist else "    (no parameters)")
 
@@ -2383,7 +2549,7 @@ async def _run_internal_tool_loop(
     return res, text, media_items, ext_calls, clean, ran_count, dt
 
 
-MAX_COMPOSER_CHARS = 58000
+MAX_COMPOSER_CHARS = 44000
 
 
 def build_full_prompt(
@@ -2397,6 +2563,8 @@ def build_full_prompt(
     max_old_tool: int = 900,
     include_skills: bool = True,
     max_recent_turns: int = 0,
+    compact_tools: int | bool = 0,
+    max_sys_chars: int = 0,
     extra_sys_note: str = "",
 ) -> str:
     sys_parts = [_content_to_text(m.get("content")) for m in messages if m.get("role") in ("system", "developer")]
@@ -2421,7 +2589,12 @@ def build_full_prompt(
     if extra_sys_note:
         out.append(extra_sys_note)
     elif sys_parts:
-        out.append("# SYSTEM INSTRUCTIONS\n" + "\n\n".join(sys_parts))
+        sys_txt = "\n\n".join(p for p in sys_parts if p)
+        if max_sys_chars > 400 and len(sys_txt) > max_sys_chars:
+            head_n = int(max_sys_chars * 0.72)
+            tail_n = max(200, max_sys_chars - head_n - 60)
+            sys_txt = f"{sys_txt[:head_n].rstrip()}\n\n...[konteks sistem dipadatkan agar sesuai batas Gemini Web]...\n\n{sys_txt[-tail_n:].lstrip()}"
+        out.append("# SYSTEM INSTRUCTIONS\n" + sys_txt)
     if include_skills and allow_tools and _skills_enabled():
         last_user = next((_content_to_text(m.get("content")) for m in reversed(raw_convo) if m.get("role") == "user"), "")
         skill_ctx = skills_bridge.build_prompt_context(last_user)
@@ -2439,7 +2612,9 @@ def build_full_prompt(
     runner_lbl = "Hermes (the user's local client)" if tools else "Gemini Web Bridge (the user's local bridge)"
     # Put tool rules & schemas RIGHT before # YOUR TURN so long system prompts never bury them.
     if eff_tools:
-        out.append(TOOL_RULES + "\n".join(_compact_tool(t) for t in eff_tools))
+        ct_lvl = int(compact_tools) if isinstance(compact_tools, int) and not isinstance(compact_tools, bool) else (1 if compact_tools else 0)
+        t_desc = 140 if ct_lvl == 1 else 380
+        out.append(TOOL_RULES + "\n".join(_compact_tool(t, max_desc=t_desc, minimal=(ct_lvl >= 2)) for t in eff_tools))
         has_clarify = any(((t.get("function") or t).get("name") == "clarify") for t in eff_tools)
         clar_note = (
             " If you need user confirmation, preferences, or choices and `clarify` is available, emit a `clarify` ```tool_call``` with `questions: [{question, choices (max 4, best first), multi_select}]` instead of listing numbered text options."
@@ -2475,15 +2650,33 @@ def build_fitted_full_prompt(
         return prompt, []
     orig_len = len(prompt)
 
-    # Pass 1: tighten older tool outputs and middle conversation turns without touching system instructions
-    for r_cap, o_cap, r_turns, sk in ((12000, 500, 5, True), (6000, 300, 4, False)):
+    # Pass 1: tighten older tool outputs, middle turns, and verbose tool descriptions inline (avoids slow upload)
+    for r_cap, o_cap, r_turns, sk, ct in (
+        (12000, 500, 5, True, 0),
+        (6000, 300, 4, False, 1),
+        (2500, 200, 3, False, 2),
+    ):
         cand = build_full_prompt(
             messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
-            max_recent_tool=r_cap, max_old_tool=o_cap, include_skills=sk, max_recent_turns=r_turns,
+            max_recent_tool=r_cap, max_old_tool=o_cap, include_skills=sk, max_recent_turns=r_turns, compact_tools=ct,
         )
         if len(cand) <= MAX_COMPOSER_CHARS:
-            log(f"prompt dipadatkan: {orig_len} -> {len(cand)} chars")
+            log(f"prompt dipadatkan inline: {orig_len} -> {len(cand)} chars")
             return cand, []
+
+    # Pass 1b: trim middle of oversized # SYSTEM INSTRUCTIONS to stay cleanly inline without .txt upload
+    sys_raw_len = sum(len(_content_to_text(m.get("content"))) for m in messages if m.get("role") in ("system", "developer"))
+    non_sys_est = max(0, len(cand) - sys_raw_len)
+    if sys_raw_len > 8000 and non_sys_est <= MAX_COMPOSER_CHARS - 8000:
+        sys_cap = max(6000, MAX_COMPOSER_CHARS - non_sys_est - 400)
+        cand2 = build_full_prompt(
+            messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
+            max_recent_tool=2500, max_old_tool=200, include_skills=False, max_recent_turns=3,
+            compact_tools=2, max_sys_chars=sys_cap,
+        )
+        if len(cand2) <= MAX_COMPOSER_CHARS:
+            log(f"prompt sistem dipadatkan inline: {orig_len} -> {len(cand2)} chars (non_sys={non_sys_est})")
+            return cand2, []
 
     # Pass 2: offload full system instructions + prior conversation history into a native .txt attachment
     sys_parts = [_content_to_text(m.get("content")).strip() for m in messages if m.get("role") in ("system", "developer")]
@@ -2901,12 +3094,28 @@ def _acct_quota_score(acct: int, model: str = "") -> tuple[int, float, float]:
     return (0, -1.0, 0.0)
 
 
+# Dipasang oleh generate_resilient() saat percobaan pertama gagal: abaikan kunci akun
+# (provider per-akun / mode uN) supaya bisa failover ke semua akun aktif.
+_FAILOVER_ALL: contextvars.ContextVar[bool] = contextvars.ContextVar("gwb_failover_all", default=False)
+
+
+def acct_fail_streak(a: int, window: float = 900.0) -> int:
+    """Jumlah kegagalan beruntun terbaru akun ini (15 mnt terakhir, putus oleh 1 sukses)."""
+    n, now = 0, time.time()
+    for ts, ok in reversed(ACCT_HEALTH.get(int(a), [])):
+        if now - float(ts) > window or ok:
+            break
+        n += 1
+    return n
+
+
 def pick_account(model: str, sticky: int | None) -> list[int]:
+    failover = _FAILOVER_ALL.get()
     forced = acct_from_model(model)
-    if forced is not None:
+    if forced is not None and not failover:
         return [forced]
     mode = S.settings.get("mode", "auto")
-    if mode != "auto":
+    if mode != "auto" and not failover:
         return [int(mode[1:])]
     now = time.time()
     pool = slots()
@@ -2946,6 +3155,7 @@ def pick_account(model: str, sticky: int | None) -> list[int]:
     return sorted(
         usable,
         key=lambda a: (
+            min(acct_fail_streak(a), 3) >= 2 or brain.is_cooling(a),  # akun bermasalah / diistirahatkan otak dicoba paling akhir
             1 if (acct_lock(a).locked() or getattr(S, "inflight", {}).get(a, 0) > 0) else 0,
             -qscores[a][0],
             -qscores[a][1],
@@ -3046,7 +3256,15 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
             record(acct, False, dt, len(prompt), len(text), 0, kind, "error Gemini: " + text)
             res = None
             full_imgs = await asyncio.to_thread(collect_images, messages)
-            retry_prompt, retry_extra = build_fitted_full_prompt(messages, tools, include_local=use_local, image_hint=want_img)
+            if want_img:
+                last_u = next((_content_to_text(m.get("content")).strip() for m in reversed(messages) if m.get("role") == "user"), "")
+                retry_prompt = (
+                    "Gunakan generator gambar bawaan Gemini Web (Imagen) langsung untuk membuat gambar sesuai permintaan berikut:\n\n"
+                    + (last_u or "Buatkan gambar sesuai permintaan.")
+                )
+                retry_extra = []
+            else:
+                retry_prompt, retry_extra = build_fitted_full_prompt(messages, tools, include_local=use_local, image_hint=want_img)
             full_imgs = [*full_imgs, *retry_extra]
             async with acct_lock(acct):
                 S.running[acct] = time.time()
@@ -3197,6 +3415,132 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
     raise RuntimeError(f"semua akun gagal: {last_err}")
 
 
+# ============================================================== anti-gagal
+# Hermes tidak boleh menerima error kalau masih ada jalan lain. Tangga percobaan:
+#   1. permintaan apa adanya (akun & model pilihan user, lanjut chat lama bila ada)
+#   2. chat BARU + boleh pindah ke SEMUA akun aktif (kunci akun dilepas)
+#   3. model lebih ringan (Neon -> Otomatis -> Hydrogen) — balasan pertama jauh lebih cepat
+#   4. tunggu sebentar lalu ulangi 2-3 sampai batas waktu
+# Error yang memang butuh tindakan user (login, CAPTCHA, pause, semua akun mati) langsung dikembalikan.
+RESILIENT_BUDGET_S = 300          # tidak memulai percobaan baru setelah ini (job berjalan tetap diselesaikan)
+RESILIENT_BACKOFF = (0, 0, 0, 8, 15, 25, 40)
+NONRETRY_PAT = re.compile(r"CAPTCHA|belum login|di-pause|dinonaktifkan", re.I)
+
+
+def _strip_acct(model: str) -> str:
+    return (model or DEFAULT_ALIAS).split("@", 1)[0]
+
+
+def _lighter_models(model: str) -> list[str]:
+    base = _strip_acct(model)
+    mm = re.match(r"^(.*?)-(auto|hydrogen|neon|pro|flash|thinking)(?:-(low|medium|high))?$", base)
+    prefix = mm.group(1) if mm else base
+    cur = gemini_mode(base)
+    name = cur["model"] if cur else None
+    chain = {"neon": ["auto", "hydrogen"], "auto": ["hydrogen"], "hydrogen": ["auto"], None: ["auto", "hydrogen"]}[name]
+    return [f"{prefix}-{c}" for c in chain]
+
+
+def _forget_conv(messages: list[dict]) -> None:
+    """Paksa chat baru pada percobaan berikutnya (chat Gemini lama bisa 'rusak' setelah error)."""
+    try:
+        hashes = [_msg_hash(m) for m in messages]
+        conv = find_conv(hashes)
+        if conv and conv in S.convs:
+            S.convs.remove(conv)
+    except Exception:
+        pass
+
+
+# Jawaban "kalengan" Gemini Web yang muncul acak untuk prompt sistem besar (bukan penolakan sungguhan):
+CANNED_REFUSAL_PAT = re.compile(
+    r"(?:saya|aku) (?:adalah|hanya|cuma) (?:sebuah )?model bahasa|karena saya (?:hanya|cuma) (?:sebuah )?model bahasa|"
+    r"tidak dirancang untuk (?:itu|hal itu|melakukan)|tidak diprogram untuk|di luar kemampuan saya|"
+    r"(?:saya|aku) tidak (?:bisa|dapat) membantu (?:anda |kamu )?(?:soal|untuk|dengan|dalam) (?:itu|hal itu)|"
+    r"i'?m (?:just |only )?a language model|as a language model|i'?m not able to help with that|"
+    r"i can'?t help (?:you )?with that|i'?m (?:designed|programmed) only|that'?s beyond my capabilities",
+    re.I,
+)
+MAX_REFUSAL_RETRIES = 3
+
+TIMEOUT_ERR_PAT = re.compile(r"tidak membalas|timeout|lambat|belum siap|tidak siap|menu model", re.I)
+
+
+async def generate_resilient(model: str, messages: list[dict], tools, allow_local: bool = True):
+    strict = bool(S.settings.get("strict_account", False))
+    acct_sfx = ("@" + model.split("@", 1)[1]) if (strict and "@" in model) else ""
+    same_model = model if strict else _strip_acct(model)
+    lighter = [m + acct_sfx for m in _lighter_models(model)]
+    t_start = time.time()
+    errors: list[str] = []
+    tried: list[str] = []
+    attempt = 0
+    refusals = 0
+    refusal_text: tuple | None = None
+    mdl, failover, label = model, False, "normal"
+    # akun yang dikunci sedang bermasalah (gagal beruntun barusan) -> langsung pakai akun lain dulu
+    locked = acct_from_model(model)
+    if locked is None and S.settings.get("mode", "auto") != "auto":
+        try:
+            locked = int(str(S.settings.get("mode"))[1:])
+        except ValueError:
+            locked = None
+    if not strict and locked is not None and acct_fail_streak(locked) >= 2:
+        mdl, failover, label = same_model, True, f"u{locked} bermasalah -> akun lain"
+        log(f"anti-gagal: u{locked} gagal {acct_fail_streak(locked)}x beruntun barusan -> mulai dari akun lain (u{locked} dicoba terakhir)")
+    while True:
+        attempt += 1
+        if attempt > 1:
+            if time.time() - t_start > RESILIENT_BUDGET_S or attempt > 12:
+                if refusal_text is not None:
+                    return refusal_text
+                raise RuntimeError(f"gagal setelah {attempt - 1} percobaan / {time.time() - t_start:.0f}s: " + " | ".join(errors[-3:]))
+            wait = RESILIENT_BACKOFF[min(attempt - 1, len(RESILIENT_BACKOFF) - 1)]
+            if wait:
+                await asyncio.sleep(wait)
+            _forget_conv(messages)
+            log(f"anti-gagal: percobaan #{attempt} ({label}, model={mdl}) setelah: {errors[-1][:160]}")
+        tok = _FAILOVER_ALL.set(failover)
+        err = None
+        try:
+            text, calls = await generate(mdl, messages, tools, allow_local=allow_local)
+            t_strip = (text or "").strip()
+            if t_strip and not calls and len(t_strip) < 350 and CANNED_REFUSAL_PAT.search(t_strip):
+                refusals += 1
+                refusal_text = (text, calls)
+                if refusals > MAX_REFUSAL_RETRIES:
+                    log(f"anti-gagal: ditolak {refusals}x berturut -> kembalikan jawaban apa adanya")
+                    return text, calls
+                raise RuntimeError(f"jawaban kalengan Gemini: {t_strip[:100]}")
+            if t_strip or calls:
+                if attempt > 1:
+                    log(f"anti-gagal: BERHASIL di percobaan #{attempt} ({label}) setelah {time.time() - t_start:.0f}s")
+                return text, calls
+            err = "balasan kosong"
+        except Exception as e:  # noqa: BLE001
+            err = str(e) or type(e).__name__
+            if NONRETRY_PAT.search(err):
+                raise
+        finally:
+            _FAILOVER_ALL.reset(tok)
+        errors.append(f"#{attempt} {label}: {err}")
+        tried.append(mdl)
+        # pilih langkah berikutnya sesuai jenis error
+        failover = not strict
+        if TIMEOUT_ERR_PAT.search(err):
+            # Gemini lambat mulai menjawab -> model lebih ringan dulu
+            nxt = next((m for m in lighter if tried.count(m) < 2), None) or min([*lighter, same_model], key=tried.count)
+            label = f"model ringan {nxt.split('@')[0].rsplit('-', 1)[-1]}" if nxt != same_model else "chat baru"
+        else:
+            # error dari Gemini / akun -> chat baru di akun lain dgn model sama, lalu model ringan
+            if tried.count(same_model) < 2:
+                nxt, label = same_model, "chat baru" + ("" if strict else " + semua akun")
+            else:
+                nxt = next((m for m in lighter if tried.count(m) < 2), None) or min([same_model, *lighter], key=tried.count)
+                label = f"model ringan {nxt.split('@')[0].rsplit('-', 1)[-1]}"
+        mdl = nxt
+
+
 # ============================================================== OpenAI API
 @app.get("/health")
 async def health():
@@ -3264,7 +3608,7 @@ async def _chat(body: dict, model: str):
     if not allow_local:
         tools = None
     try:
-        text, calls = await generate(model, body.get("messages") or [], tools, allow_local=allow_local)
+        text, calls = await generate_resilient(model, body.get("messages") or [], tools, allow_local=allow_local)
     except Exception as e:
         log("ERROR", type(e).__name__, e)
         return JSONResponse(status_code=503, content={"error": {"message": f"gemini-web: {e}", "type": "upstream_error"}})
