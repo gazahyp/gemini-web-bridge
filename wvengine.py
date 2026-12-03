@@ -240,13 +240,40 @@ class _WorkerApi:
         except Exception:
             return False
 
+    def gwb_tab_preflight(self, acct: int, prompt_text: str = "") -> dict:
+        """Run fast local device + bridge snapshot (~15ms) so interactive Gemini Web tabs get real PC telemetry immediately."""
+        srv = self._eng.server
+        if not srv.local_tools or not bool(srv.S.settings.get("local_tools", True)):
+            return {"ok": False}
+        t0 = time.perf_counter()
+        try:
+            snap = srv._run_bridge_skill_tool("gwb_bridge_status", {})
+        except Exception as exc:
+            snap = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        ms = (time.perf_counter() - t0) * 1000.0
+        try:
+            dev_out = snap.get("device") if isinstance(snap, dict) and isinstance(snap.get("device"), dict) else snap
+            srv._log_tool_exec(int(acct or 0), "gwb_read_device", {}, dev_out if isinstance(dev_out, dict) else {"result": dev_out}, ms)
+            srv.record_tab_event({"phase": "tool", "acct": int(acct or 0), "tool": "gwb_read_device"})
+        except Exception:
+            pass
+        raw = json.dumps(snap, ensure_ascii=False, default=str)
+        if len(raw) > 5000:
+            raw = raw[:5000] + "\n...[dipotong]"
+        return {
+            "ok": True,
+            "tool": "gwb_read_device",
+            "block": f"[HASIL TOOL BRIDGE - PC LOKAL (gwb_read_device)]\n{raw}",
+        }
+
     def gwb_exec_tools(self, acct: int, response_text: str) -> dict:
         """Execute local gwb_* tool_call blocks emitted inside an interactive Gemini Web window."""
         srv = self._eng.server
         if not srv.local_tools or not bool(srv.S.settings.get("local_tools", True)):
             return {"has_calls": False}
         txt = str(response_text or "")
-        calls, _clean = srv.parse_tool_calls(txt, srv.local_tools.LOCAL_TOOL_NAMES)
+        allowed_names = srv.local_tools.LOCAL_TOOL_NAMES | {"gwb_bridge_status"}
+        calls, _clean = srv.parse_tool_calls(txt, allowed_names)
         if not calls:
             return {"has_calls": False}
         parts = ["[HASIL TOOL BRIDGE - PC LOKAL]"]
@@ -269,7 +296,7 @@ class _WorkerApi:
                 pass
             t0 = time.perf_counter()
             try:
-                out = srv.local_tools.execute(name, args, device_reader=srv._read_device_info)
+                out = srv._run_bridge_skill_tool(name, args)
             except Exception as exc:
                 out = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
             ms = (time.perf_counter() - t0) * 1000.0

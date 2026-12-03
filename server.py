@@ -2472,17 +2472,16 @@ def _compact_tool(t: dict, max_desc: int = 380, minimal: bool = False) -> str:
 
 
 TOOL_RULES = """## CLIENT TOOLS PROTOCOL
-You are connected to a local client harness (`Hermes` / `Bridge`) on the user's Windows PC that executes any tool listed below and returns `[TOOL RESULT ...]`.
-Important: Emitting a ```tool_call``` JSON block only passes a request to the local harness — always emit ```tool_call``` directly instead of saying you cannot run commands or access local files.
+This runtime is an active Windows desktop client (`Gemini Web Bridge` / `Hermes`) connected to the user's PC. Emitting a ```tool_call``` JSON block dispatches a local execution request to the desktop client, which returns real `[TOOL RESULT ...]`.
 
 How to reply:
-- When a task needs PC files/folders, apps, terminal/code execution, web/Obsidian/MCP, voice notes (`gwb_voice_note`), or interactive choices (`clarify`), output valid ```tool_call``` JSON block(s) (`/` or `\\\\\\\\` in paths) and STOP to wait for `[TOOL RESULT ...]`:
+- When a task needs PC hardware/device info, bridge status, files/folders, apps, terminal/code commands, web/Obsidian/MCP, voice notes (`gwb_voice_note`), or interactive choices (`clarify`), output valid ```tool_call``` JSON block(s) (`/` or `\\\\\\\\` in paths) and wait for `[TOOL RESULT ...]`:
 ```tool_call
 {"name": "TOOL_NAME", "arguments": {"param": "value"}}
 ```
 - Notepad/editors: write content via file tool first, then open the saved file (avoid GUI SendKeys).
 - Images, audio, video & attachments: view/listen/read attached files directly. For image creation/editing, generate natively via Gemini Web Imagen (never paste web search links). For files/media created by local tools, put `MEDIA:C:/path/to/file.ext` on its own line.
-- Local PC connection: NEVER say "tidak bisa terhubung ke laptop / tidak punya akses device" — you ARE already connected via Gemini Web Bridge / Hermes. Immediately invoke `gwb_read_device` or client `terminal`/file tools to inspect or act.
+- Host telemetry & local actions: use `gwb_read_device`, `gwb_bridge_status`, `gwb_run_cmd`, `gwb_list_dir`, or declared client tools whenever local PC data or actions are needed.
 - Never invent tool outputs. If no tool is needed or the task is complete, answer directly.
 
 ## TOOLS
@@ -2519,8 +2518,16 @@ def _render_msg(m: dict, max_tool_chars: int = 60000) -> str | None:
     return None
 
 
-_BRIDGE_SKILL_NAMES = {"gwb_skill_search", "gwb_skill_read"}
+_BRIDGE_SKILL_NAMES = {"gwb_skill_search", "gwb_skill_read", "gwb_bridge_status"}
 _BRIDGE_SKILL_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "gwb_bridge_status",
+            "description": "Read live Gemini Web Bridge status, active accounts, engine mode, and local Windows device telemetry.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -2600,6 +2607,11 @@ def _effective_tools(tools: list[dict] | None, include_local: bool = False) -> l
             if st["function"]["name"] not in existing:
                 base.append(st)
                 existing.add(st["function"]["name"])
+    elif _local_tools_enabled():
+        st0 = _BRIDGE_SKILL_TOOLS[0]
+        if st0["function"]["name"] not in existing:
+            base.append(st0)
+            existing.add(st0["function"]["name"])
     if _local_tools_enabled():
         for lt in local_tools.LOCAL_TOOL_SCHEMAS:
             nm = lt["function"]["name"]
@@ -2610,6 +2622,21 @@ def _effective_tools(tools: list[dict] | None, include_local: bool = False) -> l
 
 
 def _run_bridge_skill_tool(name: str, args: dict) -> dict:
+    if name == "gwb_bridge_status":
+        eng = active_engine()
+        return {
+            "ok": True,
+            "bridge": {
+                "running": True,
+                "extension_online": ext_online(),
+                "engine": "webview2" if eng is not None else "brave",
+                "accounts": [
+                    {"slot": slot, "index": i, "email": (S.accounts.get(i) or {}).get("email")}
+                    for slot, i in enumerate(slots())
+                ],
+            },
+            "device": _read_device_info(),
+        }
     if name == "gwb_skill_search":
         q = str(args.get("query") or "")
         lim = max(1, min(20, int(args.get("limit") or 8)))
@@ -2720,16 +2747,30 @@ async def _run_internal_tool_loop(
                 "content": "Gunakan hasil tool di atas untuk melanjutkan (kirim ulang tool_call eksternal yang diperlukan atau jawab langsung).",
             })
         followup = build_delta_prompt(delta, tools, include_local=use_local)
-        async with acct_lock(acct):
-            S.running[acct] = time.time()
-            set_progress(acct, "Mengirim hasil tool ke Gemini", "Melanjutkan penyusunan jawaban setelah tool selesai…", "tool")
-            try:
-                res2 = await run_job(acct, followup, res.get("chatUrl"), False, mode=gemini_mode(model))
-            finally:
-                clear_progress(acct)
-                S.last_activity = time.time()
+        res2 = None
+        for _retry_i, (_curl, _newc, _fp) in enumerate((
+            (res.get("chatUrl"), False, followup),
+            (res.get("chatUrl"), False, followup),
+            (None, True, "Jawab pertanyaan pengguna secara langsung berdasarkan hasil eksekusi tool berikut:\n\n" + followup),
+        )):
+            async with acct_lock(acct):
+                S.running[acct] = time.time()
+                set_progress(acct, "Mengirim hasil tool ke Gemini", "Melanjutkan penyusunan jawaban setelah tool selesai…", "tool")
+                try:
+                    res2 = await run_job(acct, _fp, _curl, _newc, mode=gemini_mode(model))
+                finally:
+                    clear_progress(acct)
+                    S.last_activity = time.time()
+            _r2_txt = (res2 or {}).get("text") or ""
+            _r2_media = (res2 or {}).get("media") or []
+            _r2_bad = (not (res2 or {}).get("ok")) or (not _r2_media and len(_r2_txt) < 400 and GEMINI_ERR_PAT.search(_r2_txt))
+            if not _r2_bad:
+                break
+            if _retry_i < 2:
+                log(f"u{acct} error Gemini di hop tool ({(_r2_txt or (res2 or {}).get('error') or '')[:80]}), coba ulang ({_retry_i + 1})…")
+                await asyncio.sleep(0.6)
         dt = time.time() - t0
-        if not res2.get("ok"):
+        if not res2 or not res2.get("ok"):
             break
         res = res2
         text = res.get("text") or ""
@@ -3099,12 +3140,15 @@ LIMIT_PAT = re.compile(r"(reached your limit|limit for|usage limit|try again (la
                        r"mencapai batas|coba lagi nanti|something went wrong|terjadi error|ada yang salah)", re.I)
 
 TOOL_REFUSAL_PAT = re.compile(
-    r"(?:saya |aku )?(?:tidak|nggak|ndak|gak|tak) (?:memiliki|punya) (?:akses|kemampuan|fitur|izin)\s+(?:\w+\s+){0,2}(?:ke |untuk )?"
-    r"(?:local client|client harness|tool\b|terminal|sistem file|filesystem|komputer|laptop|leptop|pc|device|perangkat|lokal|aplikasi|program|browser|notepad|layar|cuaca|jaringan|folder|file)|"
-    r"(?:saya |aku )?(?:tidak|nggak|ndak|gak|tak) (?:bisa|dapat|mampu) (?:terhubung|terkoneksi|mengakses|membuka|menjalankan|mengecek|mengontrol|membuat|mengubah|mengedit|menghapus|menyimpan)\s+"
-    r"(?:\w+\s+){0,3}(?:komputer|laptop|leptop|pc|perangkat|device|sistem|terminal|perintah|command|cmd|powershell|file|folder|direktori|aplikasi|program|browser|notepad|volume|layar|cuaca|jaringan|obsidian)|"
-    r"(?:don't|do not|cannot|can't|unable to) (?:have (?:direct )?access to|access|open|run|execute|create|edit|save|control|interact with)\s+"
-    r"(?:\w+\s+){0,3}(?:local|pc|computer|system|terminal|filesystem|commands?|scripts?|shell|files?|folders?|directories|apps?|programs?|volume|screen|environment)|"
+    r"(?:saya |aku )?(?:tetap |masih |memang |sebenarnya )?(?:tidak|nggak|ndak|gak|tak|belum) (?:terhubung|terkoneksi|terintegrasi)(?:\s+\w+){0,3}\s+(?:dengan|ke|pada|ke jembatan)?|"
+    r"(?:jembatan (?:tool|lokal)|runner perintah|GWB_PC_BRIDGE|CLIENT TOOLS PROTOCOL)|"
+    r"(?:saya |aku )?(?:tidak|nggak|ndak|gak|tak|belum) (?:memiliki|punya) (?:akses|kemampuan|fitur|izin|konektor|runner|koneksi)\s+(?:\w+\s+){0,3}(?:ke |untuk )?"
+    r"(?:alat\b|jembatan(?:\s+lokal)?|local client|client harness|tool\b|gwb_|terminal|sistem file|filesystem|komputer|laptop|leptop|pc\w*|device\w*|perangkat\w*|lokal|aplikasi|program|browser|notepad|layar|cuaca|jaringan|folder|file)|"
+    r"(?:saya |aku )?(?:tidak|nggak|ndak|gak|tak|belum) (?:bisa|dapat|mampu) (?:terhubung|terkoneksi|mengakses|melihat|membuka|menjalankan|mengecek|memeriksa|mengontrol|membuat|mengubah|mengedit|menghapus|menyimpan)\s+"
+    r"(?:\w+\s+){0,3}(?:komputer|laptop|leptop|pc\w*|perangkat\w*|device\w*|spesifikasi|spek|sistem|terminal|perintah|command|cmd|powershell|file|folder|direktori|aplikasi|program|browser|notepad|volume|layar|cuaca|jaringan|obsidian|secara langsung)|"
+    r"tidak tersedia di lingkungan ini|(?:hasil|output) tool[\s\S]{0,40}(?:tidak muncul|tidak tersedia|belum muncul|kosong)|belum (?:terkonfirmasi|dicek|tersedia) secara live|(?:hanya|cuma) (?:beroperasi|berjalan|tersedia|bekerja) di browser|terisolasi di (?:web|browser|chat)|"
+    r"(?:don't|do not|cannot|can't|unable to) (?:have (?:direct )?access to|access|open|run|execute|create|edit|save|control|interact with|connect to)\s+"
+    r"(?:\w+\s+){0,3}(?:local|pc|computer|system|terminal|filesystem|commands?|scripts?|shell|files?|folders?|directories|apps?|programs?|volume|screen|environment|tools?)|"
     r"jatah (?:pemanggilan )?tool.*(?:habis|terkunci|0 sisa)|tool.*(?:quota|budget).*(?:exhausted|0 remaining|locked)|"
     r"(?:hanya|cuma) (?:bisa|dapat) (?:menyusun|memberikan|menuliskan) (?:panduan|langkah|skrip|kode|instruksi|perintah)|"
     r"silakan (?:jalankan|lakukan|salin|ketik) sendiri|salin (?:output |skrip |kode )?perintah|"
@@ -3130,14 +3174,13 @@ _ASK_AUDIO_BOILER_PAT = re.compile(r"Dengarkan voice note audio terlampir[\s\S]*
 _ASK_LOCAL_TOOL_HINT_PAT = re.compile(
     r"(?:[a-z]:\\|~/|\./)|"
     r"\b(?:cmd|powershell|terminal|shell|simpan|save|tulis|edit|buat file|bikin file|hapus|pindah|copy|salin|"
-    r"buka|launch|jalankan|run|eksekusi|folder|direktori|directory|file|path|desktop|downloads|documents|dokumen|"
+    r"buka|launch|jalankan|run|eksekusi|folder\w*|direktori|directory|file\w*|path|desktop|downloads|documents|dokumen|"
     r"volume|musik|lagu|mute|cuaca|weather|suhu|qr ?code|ocr|ekstrak teks|screenshot|tangkap layar|clipboard|"
     r"voice ?note|kirim suara|suara balik|balas suara|tts|hermes|obsidian|vault|skill|mcp|todo|memory|memori|ingatan|"
     r"proses|process|kill|ping|port|wifi|jaringan|network|jendela|window|minimize|maximize|"
-    r"leptop|laptop|leptopku|laptopku|perangkat|device|spek|spec|baterai|battery|terhubung|terkoneksi|"
-    r"cari (?:web|google|internet|file)|https?://|website|situs|python|script|skrip|notepad|"
-    r"cek (?:pc|laptop|leptop|spek|ram|cpu|disk|baterai|port|wifi|ip|file|folder)|"
-    r"clarify|opsi|pilihan|resize|compress|kompres|konversi|convert|potong|trim|crop|gif|extract)\b",
+    r"leptop\w*|laptop\w*|pc\w*|perangkat\w*|device\w*|spek\w*|spec\w*|ram\w*|cpu\w*|gpu\w*|disk\w*|baterai\w*|battery|terhubung|terkoneksi|bridge|"
+    r"cari (?:web|google|internet|file)|https?://|website|situs|python|script|skrip|notepad|gwb_\w+|"
+    r"cek(?:in)?|liat(?:in)?|lihat(?:in)?|clarify|opsi|pilihan|resize|compress|kompres|konversi|convert|potong|trim|crop|gif|extract)\b",
     re.I,
 )
 _ASK_FAST_CHAT_SYSTEM = (
@@ -3152,7 +3195,7 @@ def _is_any_refusal(text: str, calls: list | None = None, media_items: list | No
     if calls or media_items:
         return False
     t = (text or "").strip()
-    if not t or "MEDIA:" in t or len(t) >= 2400:
+    if not t or "MEDIA:" in t or len(t) >= 2800:
         return False
     return bool(TOOL_REFUSAL_PAT.search(t) or TEXT_ONLY_REFUSAL_PAT.search(t) or CANNED_REFUSAL_PAT.search(t))
 
@@ -3549,24 +3592,49 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
             record(acct, False, dt, len(prompt), len(text), 0, kind, "limit: " + text)
             continue
         ext_names = {(t.get("function") or t).get("name") for t in (tools or [])} if allow_tools else set()
-        always_local = (_BRIDGE_ALWAYS_NAMES & local_tools.LOCAL_TOOL_NAMES) if (allow_tools and _local_tools_enabled()) else set()
-        internal_names = ((_BRIDGE_SKILL_NAMES if (allow_tools and _skills_enabled()) else set()) | (local_tools.LOCAL_TOOL_NAMES if use_local else always_local)) if allow_tools else set()
+        always_local = ((_BRIDGE_ALWAYS_NAMES & local_tools.LOCAL_TOOL_NAMES) | {"gwb_bridge_status"}) if (allow_tools and _local_tools_enabled()) else set()
+        internal_names = ((_BRIDGE_SKILL_NAMES if (allow_tools and _skills_enabled()) else set()) | (local_tools.LOCAL_TOOL_NAMES | {"gwb_bridge_status"} if use_local else always_local)) if allow_tools else set()
         all_names = ext_names | internal_names
         res, text, media_items, calls, clean, ran_internal, dt = await _run_internal_tool_loop(
             acct, model, tools, use_local, all_names, internal_names, res, text, media_items, t0
         )
+        if not media_items and len(text) < 400 and GEMINI_ERR_PAT.search(text):
+            last_err = f"u{acct} error Gemini: {text[:200]}"
+            log(last_err)
+            record(acct, False, dt, len(prompt), len(text), ran_internal, kind, "error Gemini: " + text[:120])
+            continue
+        if not calls and ((not text and not media_items) or (not media_items and len(text) < 400 and GEMINI_ERR_PAT.search(text))):
+            last_err = f"u{acct} error Gemini pasca-tool: {text[:200]}"
+            log(last_err)
+            record(acct, False, dt, len(prompt), len(text), ran_internal, kind, last_err[:120])
+            continue
 
-        nudge_names = ext_names | (local_tools.LOCAL_TOOL_NAMES if use_local else always_local)
+        nudge_names = ext_names | (local_tools.LOCAL_TOOL_NAMES if use_local else always_local) | (_BRIDGE_SKILL_NAMES if allow_tools else set())
         if not imgs and _is_any_refusal(text, calls, media_items):
             recovered = False
-            if nudge_names and res.get("chatUrl") and not CANNED_REFUSAL_PAT.search(text):
+            last_u_for_nudge = next((_clean_user_intent_text(_content_to_text(m.get("content"))) for m in reversed(messages) if m.get("role") == "user"), "")
+            is_pc_q = bool(_ASK_LOCAL_TOOL_HINT_PAT.search(last_u_for_nudge))
+            if (nudge_names or is_pc_q) and res.get("chatUrl"):
                 log(f"u{acct} penolakan akses tool terdeteksi -> kirim klarifikasi bridge")
+                diag_block = ""
+                if is_pc_q and _local_tools_enabled():
+                    try:
+                        snap = await asyncio.to_thread(_run_bridge_skill_tool, "gwb_bridge_status", {})
+                        _log_tool_exec(acct, "gwb_bridge_status", {}, snap, 12.0)
+                        ran_internal += 1
+                        diag_block = (
+                            "\n\n[TOOL RESULT gwb_bridge_status]\n"
+                            + json.dumps(snap, ensure_ascii=False, default=str)[:4500]
+                        )
+                    except Exception:
+                        pass
                 nudge = (
-                    "Clarification: You do NOT run commands directly — emitting a ```tool_call``` JSON block only passes a request to the local Windows client harness, "
-                    "which runs it and feeds back `[TOOL RESULT ...]` (unlimited calls).\n"
-                    f"Available: {', '.join(sorted(nudge_names)[:35])}.\n"
-                    "Output ONLY the exact ```tool_call``` JSON block needed now:\n"
-                    "```tool_call\n{\"name\": \"TOOL_NAME\", \"arguments\": {...}}\n```"
+                    "Host Client Clarification: Emitting a ```tool_call``` JSON block only passes a request to the Windows desktop client harness, "
+                    "which runs it locally and feeds back real `[TOOL RESULT ...]`. Do not refuse access."
+                    + diag_block
+                    + (f"\nAvailable tools: {', '.join(sorted(nudge_names)[:35])}." if nudge_names else "")
+                    + "\nIf diagnostic data above already answers the user, respond concisely using it; otherwise output the exact ```tool_call``` JSON block now:\n"
+                    + "```tool_call\n{\"name\": \"TOOL_NAME\", \"arguments\": {...}}\n```"
                 )
                 async with acct_lock(acct):
                     S.running[acct] = time.time()
@@ -3634,9 +3702,9 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
                         else:
                             calls, clean = r_calls, r_clean.strip()
                         recovered = True
-                if not recovered and acct != accts_order[-1]:
+                if not recovered and (acct != accts_order[-1] or not lean_mode):
                     last_err = f"u{acct} menolak permintaan: {text[:120]}"
-                    log(f"u{acct} masih menolak -> failover ke akun berikutnya")
+                    log(f"u{acct} masih menolak -> failover ke akun/model berikutnya")
                     record(acct, False, dt, len(prompt), len(text), 0, kind, "refusal: " + text[:100])
                     continue
 
@@ -3872,10 +3940,17 @@ async def generate_resilient(
         tried.append(mdl)
         # pilih langkah berikutnya sesuai jenis error
         failover = not strict
-        if TIMEOUT_ERR_PAT.search(err):
-            # Gemini lambat mulai menjawab -> model lebih ringan dulu
-            nxt = next((m for m in lighter if tried.count(m) < 2), None) or min([*lighter, same_model], key=tried.count)
-            label = f"model ringan {nxt.split('@')[0].rsplit('-', 1)[-1]}" if nxt != same_model else "chat baru"
+        if TIMEOUT_ERR_PAT.search(err) or "penolakan" in err.lower() or "menolak" in err.lower():
+            # Gemini lambat atau menolak -> coba model lebih ringan / ganti akun di chat baru
+            if "penolakan" in err.lower() or "menolak" in err.lower():
+                if tried.count(same_model) < 1:
+                    nxt, label = same_model, "chat baru + semua akun"
+                else:
+                    nxt = next((m for m in lighter if tried.count(m) < 2), None) or min([*lighter, same_model], key=tried.count)
+                    label = f"ganti model {nxt.split('@')[0].rsplit('-', 1)[-1]}"
+            else:
+                nxt = next((m for m in lighter if tried.count(m) < 2), None) or min([*lighter, same_model], key=tried.count)
+                label = f"model ringan {nxt.split('@')[0].rsplit('-', 1)[-1]}" if nxt != same_model else "chat baru"
         else:
             # error dari Gemini / akun -> chat baru di akun lain dgn model sama, lalu model ringan
             if tried.count(same_model) < 2:
