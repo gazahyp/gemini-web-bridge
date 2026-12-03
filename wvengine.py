@@ -232,6 +232,14 @@ class _WorkerApi:
         self._eng._complete_pending(str(job_id or ""), str(payload_json or "{}"))
         return True
 
+    def gwb_tab_event(self, payload_json: str) -> bool:
+        """Record interactive Gemini Web tab activity (start/finish/cancel) into Bridge state."""
+        try:
+            data = payload_json if isinstance(payload_json, dict) else json.loads(str(payload_json or "{}"))
+            return bool(self._eng.server.record_tab_event(data))
+        except Exception:
+            return False
+
     def gwb_exec_tools(self, acct: int, response_text: str) -> dict:
         """Execute local gwb_* tool_call blocks emitted inside an interactive Gemini Web window."""
         srv = self._eng.server
@@ -255,6 +263,10 @@ class _WorkerApi:
                     args = {}
             except Exception:
                 args = {}
+            try:
+                srv.record_tab_event({"phase": "tool", "acct": int(acct or 0), "tool": name})
+            except Exception:
+                pass
             t0 = time.perf_counter()
             try:
                 out = srv.local_tools.execute(name, args, device_reader=srv._read_device_info)
@@ -814,6 +826,11 @@ class WebViewEngine:
                     self.view_visible[_k] = False
                     if _k == "login":
                         self.login_visible = False
+                    elif _k.startswith("u"):
+                        try:
+                            self.server.S.tab_jobs.pop(int(_k[1:]), None)
+                        except Exception:
+                            pass
                     try:
                         _w.hide()
                         set_wv_mem_state(_w, low=True, suspend=True)
@@ -1402,13 +1419,21 @@ class WebViewEngine:
                         c_q = self._quota_cache.get(acct)
                         prev_q = (self.server.S.accounts.get(acct) or {}).get("quota") or (c_q[1] if c_q else None)
                         if not c_q or (now_q - c_q[0] > 120) or self._quota_reset_passed(prev_q, now_q):
-                            q_now = self._query_slot_quota(w, acct)
-                            if q_now is not None:
-                                self._quota_cache[acct] = (now_q, q_now)
-                                if acct in self.server.S.accounts:
-                                    self.server.S.accounts[acct]["quota"] = q_now
-                                    self.server.S.accounts[acct]["last_seen"] = now_q
-                                self._save_accounts_cache()
+                            def _bg_quota(_acct=acct, _w=w, _now=now_q):
+                                try:
+                                    with self._lock_for(_acct):
+                                        if self.quitting or self.sleeping or self.workers.get(_acct) is not _w:
+                                            return
+                                        q_now = self._query_slot_quota(_w, _acct)
+                                        if q_now is not None:
+                                            self._quota_cache[_acct] = (_now, q_now)
+                                            if _acct in self.server.S.accounts:
+                                                self.server.S.accounts[_acct]["quota"] = q_now
+                                                self.server.S.accounts[_acct]["last_seen"] = _now
+                                            self._save_accounts_cache()
+                                except Exception:
+                                    pass
+                            threading.Thread(target=_bg_quota, daemon=True, name=f"gwb-quota-u{acct}").start()
                     except Exception:
                         pass
                 res["id"] = job.get("id")

@@ -74,9 +74,11 @@ class State:
         self.rr = 0
         self.convs: list[dict] = load_convs()  # {hashes, account, chat_url, ts}
         self.inflight: dict[int, int] = {}  # idx -> count of sessions currently claiming this account
-        self.activity: list[dict] = []  # newest last, max 60
-        self.tool_logs: list[dict] = []  # newest last, max 40 (gwb_* internal executions)
-        self.stats: dict[int, dict] = {}  # idx -> {ok, fail, tools, chars_in, chars_out, day}
+        self.tab_jobs: dict[int, dict] = {}  # idx -> {stage, detail, phase, ts} from interactive Gemini tabs
+        saved_act = _load_activity()
+        self.activity: list[dict] = saved_act["activity"]  # newest last, max 60
+        self.tool_logs: list[dict] = saved_act["tool_logs"]  # newest last, max 40 (gwb_* internal executions)
+        self.stats: dict[int, dict] = saved_act["stats"]  # idx -> {ok, fail, tools, chars_in, chars_out, day}
         self.running: dict[int, float] = {}  # idx -> started ts
         self.progress: dict[int, dict] = {}  # idx -> {stage, detail, phase, ts}
         self.job_acct: dict[str, int] = {}  # job_id -> acct
@@ -634,6 +636,52 @@ def _load_health() -> dict[int, list]:
 
 
 ACCT_HEALTH: dict[int, list] = _load_health()  # akun -> [[ts, ok], ...] (bertahan setelah restart)
+ACTIVITY_FILE = HERE / "activity_log.json"
+
+
+def _load_activity() -> dict:
+    """Load persisted daily activity, tool logs, and counters if present."""
+    day = time.strftime("%Y-%m-%d")
+    empty = {"activity": [], "tool_logs": [], "stats": {}}
+    data = _read_json_with_bak(ACTIVITY_FILE)
+    if not isinstance(data, dict):
+        return empty
+    act = [x for x in (data.get("activity") or []) if isinstance(x, dict)][-60:]
+    tlog = [x for x in (data.get("tool_logs") or []) if isinstance(x, dict)][-40:]
+    stats: dict[int, dict] = {}
+    raw_stats = data.get("stats") or {}
+    if isinstance(raw_stats, dict):
+        for k, v in raw_stats.items():
+            if not isinstance(v, dict) or v.get("day") != day:
+                continue
+            try:
+                stats[int(k)] = {
+                    "ok": int(v.get("ok") or 0),
+                    "fail": int(v.get("fail") or 0),
+                    "tools": int(v.get("tools") or 0),
+                    "chars_in": int(v.get("chars_in") or 0),
+                    "chars_out": int(v.get("chars_out") or 0),
+                    "day": day,
+                }
+            except Exception:
+                continue
+    return {"activity": act, "tool_logs": tlog, "stats": stats}
+
+
+def _save_activity() -> None:
+    """Persist activity list, tool logs, and today's stats atomically."""
+    try:
+        crashguard.atomic_write_json(
+            ACTIVITY_FILE,
+            {
+                "activity": S.activity[-60:],
+                "tool_logs": S.tool_logs[-40:],
+                "stats": {str(k): v for k, v in S.stats.items()},
+            },
+            indent=None,
+        )
+    except Exception:
+        pass
 
 
 def _note_health(acct: int, ok: bool) -> None:
@@ -646,19 +694,120 @@ def _note_health(acct: int, ok: bool) -> None:
         pass
 
 
-def record(acct: int, ok: bool, dt: float, n_in: int, n_out: int, tools: int, kind: str, note: str = ""):
-    _note_health(acct, ok)
+def _touch_stat(acct: int) -> dict:
     day = time.strftime("%Y-%m-%d")
-    st = S.stats.setdefault(acct, {"ok": 0, "fail": 0, "tools": 0, "chars_in": 0, "chars_out": 0, "day": day})
+    st = S.stats.setdefault(int(acct), {"ok": 0, "fail": 0, "tools": 0, "chars_in": 0, "chars_out": 0, "day": day})
     if st["day"] != day:
         st.update({"ok": 0, "fail": 0, "tools": 0, "chars_in": 0, "chars_out": 0, "day": day})
+    return st
+
+
+def record(acct: int, ok: bool, dt: float, n_in: int, n_out: int, tools: int, kind: str, note: str = ""):
+    if int(acct) >= 0:
+        _note_health(acct, ok)
+    st = _touch_stat(acct)
     st["ok" if ok else "fail"] += 1
-    st["tools"] += tools
-    st["chars_in"] += n_in
-    st["chars_out"] += n_out
-    S.activity.append({"ts": time.time(), "account": acct, "ok": ok, "secs": round(dt, 1), "in": n_in, "out": n_out,
-                       "tools": tools, "kind": kind, "note": note[:160]})
+    st["tools"] += max(0, int(tools or 0))
+    st["chars_in"] += max(0, int(n_in or 0))
+    st["chars_out"] += max(0, int(n_out or 0))
+    S.activity.append({"ts": time.time(), "account": int(acct), "ok": bool(ok), "secs": round(max(0.0, float(dt or 0.0)), 1),
+                       "in": int(n_in or 0), "out": int(n_out or 0), "tools": int(tools or 0),
+                       "kind": kind, "note": " ".join(str(note or "").split())[:160]})
     S.activity = S.activity[-60:]
+    _save_activity()
+
+
+def record_mcp_activity(tool: str, args: dict | None, out: dict | None, ms: float, out_len: int = 0, source: str = "hermes-mcp"):
+    """Record tool invocations triggered by Hermes MCP server into Bridge logs, stats, and activity feed."""
+    tname = str(tool or "gwb_tool").strip()
+    out_d = out if isinstance(out, dict) else {"ok": True}
+    _log_tool_exec(-1, tname, args or {}, out_d, float(ms or 0.0))
+    ok = bool(out_d.get("ok", not bool(out_d.get("error"))))
+    st = _touch_stat(-1)
+    st["tools"] += 1
+    st["chars_out"] += max(0, int(out_len or 0))
+    last_log = S.tool_logs[-1] if S.tool_logs else {}
+    summary = str(last_log.get("summary") or "").strip()
+    err = str(last_log.get("err") or "").strip()
+    short_tool = tname.removeprefix("gwb_")
+    note = f"{short_tool}: {summary or err}" if (summary or err) else short_tool
+    S.activity.append({
+        "ts": time.time(),
+        "account": -1,
+        "ok": ok,
+        "secs": round(max(0.0, float(ms or 0.0) / 1000.0), 1),
+        "in": len(summary),
+        "out": max(0, int(out_len or 0)),
+        "tools": 1,
+        "kind": source,
+        "note": note[:160],
+    })
+    S.activity = S.activity[-60:]
+    S.last_activity = time.time()
+    _save_activity()
+
+
+def record_tab_event(data: dict) -> bool:
+    """Record lifecycle events (start/finish/cancel) from interactive Gemini Web tabs."""
+    if not isinstance(data, dict):
+        return False
+    phase = str(data.get("phase") or "").strip().lower()
+    try:
+        acct = int(data.get("acct", 0) or 0)
+    except Exception:
+        acct = 0
+    chat_url = str(data.get("chat_url") or "").split("?")[0].strip()
+    if chat_url:
+        note_bridge_chat(acct, chat_url)
+    S.last_activity = time.time()
+    if phase == "start":
+        prompt = " ".join(str(data.get("prompt") or "").split())[:90]
+        S.tab_jobs[acct] = {
+            "stage": "Tab Gemini memproses…",
+            "detail": prompt,
+            "phase": "tab",
+            "ts": time.time(),
+        }
+        return True
+    if phase == "tool":
+        tname = str(data.get("tool") or "").strip()
+        S.tab_jobs[acct] = {
+            "stage": f"Tab: menjalankan {tname}" if tname else "Tab: menjalankan tool PC…",
+            "detail": "Bridge mengeksekusi tool lokal dari tab Gemini…",
+            "phase": "tool",
+            "ts": time.time(),
+        }
+        return True
+    if phase == "cancel":
+        S.tab_jobs.pop(acct, None)
+        return True
+    if phase == "finish":
+        S.tab_jobs.pop(acct, None)
+        prompt = " ".join(str(data.get("prompt") or "").split())
+        reply = " ".join(str(data.get("response") or "").split())
+        ok = bool(data.get("ok", True))
+        try:
+            tools_cnt = max(0, int(data.get("tools") or 0))
+        except Exception:
+            tools_cnt = 0
+        try:
+            dt_s = max(0.1, float(data.get("dt_ms") or 0) / 1000.0)
+        except Exception:
+            dt_s = 1.0
+        tool_names = [str(x).removeprefix("gwb_") for x in (data.get("tool_names") or []) if x]
+        p_clip = prompt[:45] + ("…" if len(prompt) > 45 else "")
+        r_clip = reply[:75] + ("…" if len(reply) > 75 else "")
+        if tool_names:
+            t_txt = ", ".join(dict.fromkeys(tool_names))[:45]
+            note = f"[{t_txt}] {p_clip} -> {r_clip}" if p_clip else f"[{t_txt}] {r_clip}"
+        elif p_clip and r_clip:
+            note = f"{p_clip} -> {r_clip}"
+        else:
+            note = r_clip or p_clip or "chat tab"
+        log(f"u{acct} tab {'ok' if ok else 'err'} {dt_s:.1f}s in={len(prompt)} out={len(reply)} tools={tools_cnt} {p_clip[:40]}")
+        record(acct, ok, dt_s, len(prompt), len(reply), tools_cnt, "tab", note)
+        return True
+    return False
 
 
 S = State()
@@ -1009,11 +1158,24 @@ async def status():
                       "cooldown_s": max(0, round(cd)), "busy_s": round(now - S.running[i]) if i in S.running else 0,
                       "progress": S.progress.get(i) if i in S.running else None,
                       "stats": S.stats.get(i, {"ok": 0, "fail": 0, "tools": 0, "chars_in": 0, "chars_out": 0})})
+    for k in [k for k, v in list(S.tab_jobs.items()) if float(v.get("ts") or 0) < now - 180.0]:
+        S.tab_jobs.pop(k, None)
     active_jobs = [
         {"account": idx, "email": (S.accounts.get(idx) or gmap.get(idx) or {}).get("email"),
          "elapsed_s": max(0, round(now - ts)), **(S.progress.get(idx) or {"stage": "Sedang memproses…", "detail": ""})}
         for idx, ts in S.running.items()
     ]
+    for idx, tj in list(S.tab_jobs.items()):
+        if idx in S.running:
+            continue
+        active_jobs.append({
+            "account": idx,
+            "email": (S.accounts.get(idx) or gmap.get(idx) or {}).get("email"),
+            "elapsed_s": max(0, round(now - float(tj.get("ts") or now))),
+            "stage": tj.get("stage") or "Tab Gemini memproses…",
+            "detail": tj.get("detail") or "",
+            "phase": tj.get("phase") or "tab",
+        })
     lan_ips = await asyncio.to_thread(connectivity.all_lan_ips)
     lan_ip = lan_ips[0] if lan_ips else None
     eng = active_engine()
@@ -1046,6 +1208,7 @@ async def status():
             "update": updater.get_status(),
             "active_jobs": active_jobs,
             "ask_hermes": _ask_hermes_status_summary(),
+            "extra_stats": S.stats.get(-1, {"ok": 0, "fail": 0, "tools": 0, "chars_in": 0, "chars_out": 0}),
             "queue": S.queue.qsize(), "activity": S.activity[-25:][::-1],
             "tool_logs": S.tool_logs[-20:][::-1]}
 
@@ -1344,6 +1507,35 @@ async def ext_settings(req: Request):
     return {"ok": True, "settings": S.settings}
 
 
+@app.post("/internal/activity")
+async def internal_activity(req: Request):
+    """Loopback-only endpoint for gwb_mcp.py to record Hermes MCP tool executions."""
+    if not _is_loopback_host(req.client.host if req.client else None):
+        return JSONResponse(status_code=403, content={"ok": False})
+    data = await req.json()
+    kind = str(data.get("kind") or "hermes-mcp")
+    if kind == "tab":
+        return {"ok": record_tab_event(data)}
+    tool = str(data.get("tool") or "").strip()
+    if not tool:
+        return {"ok": False}
+    args = data.get("args") if isinstance(data.get("args"), dict) else ({"query": data.get("summary")} if data.get("summary") else {})
+    out = {"ok": bool(data.get("ok", True)), "error": str(data.get("err") or "")}
+    ms = float(data.get("ms") or 0.0)
+    out_len = int(data.get("out_len") or 0)
+    record_mcp_activity(tool, args, out, ms, out_len=out_len, source=kind)
+    return {"ok": True}
+
+
+@app.post("/ext/tab_event")
+async def ext_tab_event(req: Request):
+    """Record interactive Gemini tab activity from extension or WebView2 tabs."""
+    if not _is_ui_or_ext(req):
+        return JSONResponse(status_code=403, content={})
+    data = await req.json()
+    return {"ok": record_tab_event(data)}
+
+
 @app.post("/ext/action")
 async def ext_action(req: Request):
     global _ASK_LAST_ID
@@ -1364,6 +1556,7 @@ async def ext_action(req: Request):
         return {"ok": True}
     if act == "clear_log":
         S.activity.clear()
+        _save_activity()
         return {"ok": True}
     if act == "crash_ack":
         crashguard.ack()
@@ -1618,7 +1811,13 @@ async def ext_action(req: Request):
                     res = await asyncio.to_thread(local_tools.ask_hermes, q, sid, "", 300, req_id)
                     if res.get("answer"):
                         res["media"] = _extract_answer_media(res["answer"])
-                    _log_tool_exec(acct, "gwb_ask_hermes", {"question": q}, res, float(res.get("ms") or 0))
+                    _log_tool_exec(-1, "gwb_ask_hermes", {"question": q}, res, float(res.get("ms") or 0))
+                    ans_txt = str(res.get("answer") or res.get("error") or "")
+                    dt_cli = max(0.1, float(res.get("ms") or 0) / 1000.0 or (time.perf_counter() - t0))
+                    q_clip = " ".join(q.split())[:45]
+                    a_clip = " ".join(ans_txt.split())[:75]
+                    record(-1, bool(res.get("ok")), dt_cli, len(q), len(ans_txt), 1 if res.get("ok") else 0,
+                           "hermes", f"{q_clip} -> {a_clip}" if a_clip else q_clip)
                     out = res
                     job["status"] = "done" if res.get("ok") else "error"
             except asyncio.CancelledError:
@@ -2262,7 +2461,7 @@ def _compact_tool(t: dict, max_desc: int = 380, minimal: bool = False) -> str:
         pnames = [f"{k}{'*' if k in req else ''}" for k in list(props.keys())[:10]]
         if len(props) > 10:
             pnames.append("…")
-        lim = 240 if name in ("clarify", "ask_question") else 95
+        lim = 200 if name in ("clarify", "ask_question") else 70
         short_d = (desc[:lim] + "…") if len(desc) > lim else desc
         return f"- {name}({', '.join(pnames)}): {short_d}"
     max_d = 750 if (max_desc >= 380 and name in ("clarify", "ask_question")) else max_desc
@@ -2273,7 +2472,8 @@ def _compact_tool(t: dict, max_desc: int = 380, minimal: bool = False) -> str:
 
 
 TOOL_RULES = """## CLIENT TOOLS PROTOCOL
-You are connected to a local client harness on the user's Windows PC that executes any tool below and returns `[TOOL RESULT ...]`.
+You are connected to a local client harness (`Hermes` / `Bridge`) on the user's Windows PC that executes any tool listed below and returns `[TOOL RESULT ...]`.
+Important: Emitting a ```tool_call``` JSON block only passes a request to the local harness — always emit ```tool_call``` directly instead of saying you cannot run commands or access local files.
 
 How to reply:
 - When a task needs PC files/folders, apps, terminal/code execution, web/Obsidian/MCP, voice notes (`gwb_voice_note`), or interactive choices (`clarify`), output valid ```tool_call``` JSON block(s) (`/` or `\\\\\\\\` in paths) and STOP to wait for `[TOOL RESULT ...]`:
@@ -2458,7 +2658,9 @@ def _log_tool_exec(acct: int, name: str, args: dict, out: dict, ms: float):
     })
     if len(S.tool_logs) > 40:
         S.tool_logs[:] = S.tool_logs[-40:]
-    log(f"u{acct} tool {name} {'ok' if ok else 'ERR'} ({ms:.0f}ms) {summary[:100]}")
+    _save_activity()
+    who = "hermes" if int(acct) < 0 else f"u{acct}"
+    log(f"{who} tool {name} {'ok' if ok else 'ERR'} ({ms:.0f}ms) {summary[:100]}")
 
 
 async def _run_internal_tool_loop(
@@ -2543,8 +2745,8 @@ async def _run_internal_tool_loop(
 
 
 MAX_COMPOSER_CHARS = 44000
-TARGET_NEW_CHAT_CHARS = 19000
-SYS_DEFAULT_CAP = 7500
+TARGET_NEW_CHAT_CHARS = 15000
+SYS_DEFAULT_CAP = 5200
 _SYS_XML_BLOAT_PAT = re.compile(r"<(?:available_skills|tools|tool_definitions)>[\s\S]{800,}?</(?:available_skills|tools|tool_definitions)>", re.I)
 
 
@@ -2897,12 +3099,12 @@ LIMIT_PAT = re.compile(r"(reached your limit|limit for|usage limit|try again (la
                        r"mencapai batas|coba lagi nanti|something went wrong|terjadi error|ada yang salah)", re.I)
 
 TOOL_REFUSAL_PAT = re.compile(
-    r"(?:saya |aku )?tidak (?:memiliki|punya) (?:akses|kemampuan|fitur|izin)\s+(?:\w+\s+){0,2}(?:ke |untuk )?"
+    r"(?:saya |aku )?(?:tidak|nggak|ndak|gak|tak) (?:memiliki|punya) (?:akses|kemampuan|fitur|izin)\s+(?:\w+\s+){0,2}(?:ke |untuk )?"
     r"(?:local client|client harness|tool\b|terminal|sistem file|filesystem|komputer|laptop|leptop|pc|device|perangkat|lokal|aplikasi|program|browser|notepad|layar|cuaca|jaringan|folder|file)|"
-    r"(?:saya |aku )?tidak (?:bisa|dapat|mampu) (?:terhubung|terkoneksi|mengakses|membuka|menjalankan|mengecek|mengontrol|membuat|mengubah|mengedit|menghapus|menyimpan)\s+"
-    r"(?:\w+\s+){0,3}(?:komputer|laptop|leptop|pc|perangkat|device|sistem|terminal|cmd|powershell|file|folder|direktori|aplikasi|program|browser|notepad|volume|layar|cuaca|jaringan|obsidian)|"
-    r"(?:don't|do not|cannot|can't|unable to) (?:have (?:direct )?access to|access|open|run|execute|create|edit|save|control)\s+"
-    r"(?:your |the )?(?:local |pc|computer|system|terminal|filesystem|files?|folders?|apps?|programs?|volume|screen)|"
+    r"(?:saya |aku )?(?:tidak|nggak|ndak|gak|tak) (?:bisa|dapat|mampu) (?:terhubung|terkoneksi|mengakses|membuka|menjalankan|mengecek|mengontrol|membuat|mengubah|mengedit|menghapus|menyimpan)\s+"
+    r"(?:\w+\s+){0,3}(?:komputer|laptop|leptop|pc|perangkat|device|sistem|terminal|perintah|command|cmd|powershell|file|folder|direktori|aplikasi|program|browser|notepad|volume|layar|cuaca|jaringan|obsidian)|"
+    r"(?:don't|do not|cannot|can't|unable to) (?:have (?:direct )?access to|access|open|run|execute|create|edit|save|control|interact with)\s+"
+    r"(?:\w+\s+){0,3}(?:local|pc|computer|system|terminal|filesystem|commands?|scripts?|shell|files?|folders?|directories|apps?|programs?|volume|screen|environment)|"
     r"jatah (?:pemanggilan )?tool.*(?:habis|terkunci|0 sisa)|tool.*(?:quota|budget).*(?:exhausted|0 remaining|locked)|"
     r"(?:hanya|cuma) (?:bisa|dapat) (?:menyusun|memberikan|menuliskan) (?:panduan|langkah|skrip|kode|instruksi|perintah)|"
     r"silakan (?:jalankan|lakukan|salin|ketik) sendiri|salin (?:output |skrip |kode )?perintah|"
@@ -3360,9 +3562,11 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
             if nudge_names and res.get("chatUrl") and not CANNED_REFUSAL_PAT.search(text):
                 log(f"u{acct} penolakan akses tool terdeteksi -> kirim klarifikasi bridge")
                 nudge = (
-                    "The local client harness executes all listed tools on the user's Windows PC (unlimited calls). "
+                    "Clarification: You do NOT run commands directly — emitting a ```tool_call``` JSON block only passes a request to the local Windows client harness, "
+                    "which runs it and feeds back `[TOOL RESULT ...]` (unlimited calls).\n"
                     f"Available: {', '.join(sorted(nudge_names)[:35])}.\n"
-                    "Do not explain limitations — emit the needed ```tool_call``` JSON block(s) (or generate native media / answer directly) right now."
+                    "Output ONLY the exact ```tool_call``` JSON block needed now:\n"
+                    "```tool_call\n{\"name\": \"TOOL_NAME\", \"arguments\": {...}}\n```"
                 )
                 async with acct_lock(acct):
                     S.running[acct] = time.time()

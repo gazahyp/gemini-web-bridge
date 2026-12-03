@@ -18,6 +18,12 @@ bridge-chats.json
 bridge-chats.json.*
 crash_history.json
 crash_history.json.*
+brain.json
+brain.json.*
+acct_health.json
+acct_health.json.*
+activity_log.json
+activity_log.json.*
 runstate.json
 update_state.json
 todos.json

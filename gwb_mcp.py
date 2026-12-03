@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -64,7 +65,43 @@ def _mcp_tools() -> list[dict[str, Any]]:
     return tools
 
 
+def _report_activity(tool: str, args: dict[str, Any], out: dict[str, Any], ms: float, out_len: int) -> None:
+    """Best-effort loopback report so Hermes MCP tool usage appears in the Bridge UI."""
+    try:
+        err = ""
+        ok = True
+        if isinstance(out, dict):
+            if "ok" in out:
+                ok = bool(out.get("ok"))
+            elif out.get("error"):
+                ok = False
+            else:
+                ok = out.get("returncode", 0) == 0
+            if not ok:
+                err = str(out.get("error") or out.get("stderr") or f"rc={out.get('returncode')}")[:140]
+        payload = json.dumps({
+            "kind": "hermes-mcp",
+            "tool": tool,
+            "args": args if isinstance(args, dict) else {},
+            "ok": ok,
+            "err": err,
+            "ms": round(ms, 1),
+            "out_len": int(out_len),
+        }, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{PORT}/internal/activity",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=0.35):
+            pass
+    except Exception:
+        pass
+
+
 def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    t0 = time.perf_counter()
     if name == "gwb_bridge_status":
         res = _bridge_device_and_status(include_status=True)
     elif name in _EXCLUDED_TOOLS:
@@ -75,7 +112,9 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             args or {},
             device_reader=lambda: _bridge_device_and_status(include_status=False),
         )
+    ms = (time.perf_counter() - t0) * 1000.0
     text = json.dumps(res, ensure_ascii=False, indent=2, default=str)
+    _report_activity(name, args or {}, res if isinstance(res, dict) else {"ok": True}, ms, len(text))
     is_err = isinstance(res, dict) and (res.get("ok") is False or bool(res.get("error")))
     return {"content": [{"type": "text", "text": text}], "isError": bool(is_err)}
 

@@ -1,7 +1,7 @@
 // Gemini Web Bridge — content script on gemini.google.com: types a prompt, waits, returns the answer as markdown.
 (() => {
   // re-injection after an extension reload must win over the orphaned old script
-  const GWB_VER = "2.42";
+  const GWB_VER = "2.43";
   const HAS_EXT = typeof chrome !== "undefined" && !!chrome.runtime?.id;
   if (window.__gwbLoaded === GWB_VER) return;
   window.__gwbLoaded = GWB_VER;
@@ -605,7 +605,7 @@
     }
     const before = document.querySelectorAll(SEL.responses).length;
     setInput(input, text || " ");
-    await sleep(120);
+    await sleep(45);
     tr("prompt diketik len=" + (input.innerText || "").trim().length + "/" + (text || "").trim().length);
     if (images && images.length) {
       tr("lampirkan " + images.length + " gambar");
@@ -660,10 +660,10 @@
     const uqLast = uqAll.length ? uqAll[uqAll.length - 1] : null;
     tr(`postSend uq=${uqAll.length} uqImgs=${uqLast ? uqLast.querySelectorAll("img").length : -1} resp=${document.querySelectorAll(SEL.responses).length} inpLen=${(first(SEL.input)?.innerText || "").trim().length}`);
 
-    // wait for a new model-response to appear (generous budget so Neon/media thinking never times out prematurely)
+    // wait for a new model-response node to appear (fail over cleanly if stalled before streaming starts)
     const t0 = Date.now();
     const isHeavy = hasVideo || hasMedia || ["hydrogen", "neon", "pro", "thinking"].includes(mode?.model);
-    const respLimit = hasVideo ? 240000 : isHeavy ? 150000 : 75000;
+    const respLimit = hasVideo ? 150000 : isHeavy ? 75000 : 45000;
     while (document.querySelectorAll(SEL.responses).length <= before) {
       const elapsed = Date.now() - t0;
       if (elapsed > 3500) {
@@ -1038,22 +1038,22 @@
     }
     if (!isChecked(pick)) {
       realClick(pick);
-      await sleep(320);
+      await sleep(180);
     }
     if (want.effort) {
       // menu may have closed after picking the model -> reopen
       let opts = menuOptions(r.btn);
       if (!opts.some((o) => EFFORT_RE[want.effort].test(txt(o)))) {
-        closeMenu(); await sleep(140);
+        closeMenu(); await sleep(90);
         r = await openModeMenu();
         opts = r?.opts || [];
       }
       const ef = opts.find((o) => !o.getAttribute("data-mode-id") && EFFORT_RE[want.effort].test(txt(o)));
       if (!ef) { closeMenu(); return { ok: false, error: `tingkat penalaran '${want.effort}' tidak ada untuk model ini` }; }
-      if (!isChecked(ef)) { realClick(ef); await sleep(220); }
+      if (!isChecked(ef)) { realClick(ef); await sleep(140); }
     }
     closeMenu();
-    await sleep(80);
+    await sleep(40);
     lastMode = key;
     return { ok: true, label: txt(modeButton()) };
   }
@@ -1221,7 +1221,54 @@
   let lastStableAt = 0;
   let interactiveHooksInstalled = false;
   let interactiveTimer = 0;
-  const injectedPaths = new Set();
+  let activeTurn = null;
+  let lastSubmitStamp = 0;
+
+  function emitTabEvent(payload) {
+    try {
+      const fn = window.pywebview?.api?.gwb_tab_event;
+      if (fn) {
+        Promise.resolve(fn(JSON.stringify(payload))).catch(() => {});
+        return;
+      }
+    } catch (_) {}
+  }
+
+  function startInteractiveTurn(raw) {
+    const now = Date.now();
+    if (activeTurn && activeTurn.prompt === raw && now - lastSubmitStamp < 600) return;
+    lastSubmitStamp = now;
+    activeTurn = { prompt: raw, startMs: now, tools: 0, toolNames: [] };
+    emitTabEvent({
+      phase: "start",
+      acct: account(),
+      prompt: raw,
+      chat_url: location.href.split("?")[0],
+    });
+  }
+
+  function finishInteractiveTurn(responseTxt, ok = true) {
+    if (!activeTurn) return;
+    const t = activeTurn;
+    activeTurn = null;
+    emitTabEvent({
+      phase: "finish",
+      acct: account(),
+      prompt: t.prompt,
+      response: String(responseTxt || ""),
+      tools: t.tools,
+      tool_names: t.toolNames,
+      dt_ms: Math.max(100, Date.now() - t.startMs),
+      chat_url: location.href.split("?")[0],
+      ok: !!ok,
+    });
+  }
+
+  function cancelInteractiveTurn() {
+    if (!activeTurn) return;
+    activeTurn = null;
+    emitTabEvent({ phase: "cancel", acct: account(), chat_url: location.href.split("?")[0] });
+  }
 
   function markExistingResponsesDone() {
     for (const r of document.querySelectorAll(SEL.responses)) {
@@ -1231,21 +1278,17 @@
     lastStableKey = "";
   }
 
-  const PC_HINT_RE = /(?:[a-z]:\\|~\/|\b(?:leptop|laptop|komputer|pc|device|perangkat|spek|spec|ram|cpu|disk|ssd|hdd|baterai|battery|windows|os|terhubung|konek|connect|akses|lokal|local|file|folder|desktop|downloads|documents|dokumen|baca|tulis|buatkan file|edit|hapus|cmd|powershell|terminal|shell|aplikasi|app|buka|tutup|volume|suara|screenshot|layar|clipboard|wifi|jaringan|ip|ping|port|cuaca|weather|ocr|qr ?code|proses|process|python|obsidian|hermes|mcp|todo|memori|voice ?note)\b)/i;
+  const PC_HINT_RE = /(?:[a-z]:\\|~\/|\b(?:leptop|laptop|komputer|pc|device|perangkat|spek|spec|ram|cpu|disk|ssd|hdd|baterai|battery|windows|os|terhubung|konek|connect|koneksi|akses|lokal|local|file|folder|desktop|downloads|documents|dokumen|baca|tulis|buatkan file|edit|hapus|simpan|jalankan|periksa|cek|cmd|powershell|terminal|shell|aplikasi|app|buka|tutup|volume|suara|screenshot|layar|clipboard|wifi|jaringan|ip|ping|port|cuaca|weather|ocr|qr ?code|proses|process|python|obsidian|hermes|mcp|todo|memori|voice ?note|notif|notifikasi)\b)/i;
 
   const BRIDGE_FOOTER = [
     "[GWB_PC_BRIDGE AKTIF — JEMBATAN PC WINDOWS LOKAL]",
-    "Kamu SUDAH terhubung secara nyata ke laptop/PC Windows pengguna melalui Gemini Web Bridge lokal (bukan chat terisolasi!).",
-    "Setiap blok tool_call JSON yang kamu tulis di chat ini akan OTOMATIS dieksekusi di PC pengguna oleh Bridge dan hasilnya langsung dikirim balik ke sini.",
-    "Tool lokal tersedia (33 tool): gwb_read_device() [spek lengkap Windows OS, CPU, GPU, RAM, disk, baterai, hostname], gwb_list_dir(path), gwb_read_file(path), gwb_write_file(path,content), gwb_edit_file(path,old_text,new_text), gwb_manage_file(action,path,dest), gwb_search_files(pattern,root), gwb_run_cmd(command), gwb_python(code), gwb_screenshot(), gwb_clipboard(action,text), gwb_open(target), gwb_app_launch(app), gwb_window_control(action,title), gwb_volume(action), gwb_processes(action,filter), gwb_network_info(action,target), gwb_weather(location), gwb_ocr(image_path), gwb_qrcode(data), gwb_media_tools(action,path), gwb_voice_note(text), gwb_notify(title,message), gwb_web_search(query), gwb_web_fetch(url), gwb_memory(action,entry), gwb_todo(action,text), gwb_obsidian_search/read/write, gwb_mcp_list/call, gwb_ask_hermes(question).",
-    "ATURAN WAJIB: JANGAN pernah menjawab 'tidak bisa terhubung ke laptop/device' atau 'tidak memiliki akses'. Saat pengguna menanyakan koneksi ke laptop/device, spek hardware, file, atau aksi PC, LANGSUNG buktikan dengan mengeluarkan blok tool_call JSON ini sekarang:",
-    "```tool_call",
-    '{"name":"gwb_read_device","arguments":{}}',
-    "```",
-    "Jangan menulis teks penolakan.]",
+    "Catatan sistem klien: tab ini dilengkapi runner tool lokal Windows (Gemini Web Bridge). Setiap blok ```tool_call``` JSON di bawah akan dieksekusi oleh klien di PC pengguna dan hasilnya dikembalikan otomatis ke chat ini.",
+    "Tool tersedia (33): gwb_read_device(), gwb_list_dir(path), gwb_read_file(path), gwb_write_file(path,content), gwb_edit_file(path,old_text,new_text), gwb_manage_file(action,path,dest), gwb_search_files(pattern,root), gwb_run_cmd(command), gwb_python(code), gwb_screenshot(), gwb_clipboard(action,text), gwb_open(target), gwb_app_launch(app), gwb_window_control(action,title), gwb_volume(action), gwb_processes(action,filter), gwb_network_info(action,target), gwb_weather(location), gwb_ocr(image_path), gwb_qrcode(data), gwb_media_tools(action,path), gwb_voice_note(text), gwb_notify(title,message), gwb_web_search(query), gwb_web_fetch(url), gwb_memory(action,entry), gwb_todo(action,text), gwb_obsidian_search/read/write, gwb_mcp_list/call, gwb_ask_hermes(question).",
+    'Format: ```tool_call\n{"name":"TOOL_NAME","arguments":{...}}\n```',
+    "Bila pertanyaan membutuhkan info perangkat, file/folder, aplikasi, atau aksi di PC, langsung kirim blok ```tool_call``` JSON tersebut sekarang.]",
   ].join("\n");
 
-  const INTERACTIVE_REFUSAL_RE = /(?:tidak (?:bisa|dapat|mampu|memiliki|punya)\s+(?:\w+\s+){0,3}(?:terhubung|terkoneksi|akses|mengakses|mengecek|membaca|mengontrol)[\s\S]{0,60}(?:laptop|leptop|komputer|pc|perangkat|device|lokal|tool|local client|client harness)|tidak secara langsung|di luar kemampuan)/i;
+  const INTERACTIVE_REFUSAL_RE = /(?:tidak (?:bisa|dapat|mampu|memiliki|punya)\s+(?:\w+\s+){0,3}(?:terhubung|terkoneksi|menghubungkan|akses|mengakses|mengecek|membaca|menjalankan|mengontrol)[\s\S]{0,80}(?:laptop|leptop|komputer|pc|perangkat|device|lokal|file|perintah|tool_call|tool)|tidak menghubungkan saya|tidak secara langsung|di luar kemampuan)/i;
 
   function updateBridgePill(text = null) {
     let pill = document.getElementById("gwb-pc-pill");
@@ -1317,31 +1360,30 @@
     interactiveHooksInstalled = true;
 
     const shouldAugment = (raw) => {
+      if (bridgePaused) return false;
       if (!raw || raw.includes("[GWB_PC_BRIDGE") || raw.includes("[HASIL TOOL BRIDGE")) return false;
-      const key = location.pathname || "/app";
-      if (!injectedPaths.has(key)) return true;
       return PC_HINT_RE.test(raw);
     };
 
     const handleSubmitIntercept = (ev) => {
-      if (!interactiveEnabled || bridgePaused || bypassHook || bridgeBusy) return;
+      if (!interactiveEnabled || bypassHook || bridgeBusy) return;
       const inp = first(SEL.input);
       if (!inp) return;
       const raw = (inp.innerText || "").trim();
       if (!raw) return;
       interactiveArmed = true;
-      lastTurnHadPcHint = PC_HINT_RE.test(raw);
+      lastTurnHadPcHint = !bridgePaused && PC_HINT_RE.test(raw);
       refusalRetried = false;
+      startInteractiveTurn(raw);
       if (!shouldAugment(raw)) return;
       ev.preventDefault();
       ev.stopImmediatePropagation();
-      injectedPaths.add(location.pathname || "/app");
       bridgeHops = 0;
       void submitInteractiveText(`${raw}\n\n${BRIDGE_FOOTER}`);
     };
 
     document.addEventListener("keydown", (ev) => {
-      if (!interactiveEnabled || bridgePaused || bypassHook) return;
+      if (!interactiveEnabled || bypassHook) return;
       if (ev.key !== "Enter" || ev.shiftKey || ev.ctrlKey || ev.altKey || ev.metaKey || ev.isComposing) return;
       const inp = first(SEL.input);
       if (!inp || (ev.target !== inp && !inp.contains(ev.target))) return;
@@ -1350,7 +1392,7 @@
 
     const sendSel = SEL.send.join(", ");
     document.addEventListener("click", (ev) => {
-      if (!interactiveEnabled || bridgePaused || bypassHook) return;
+      if (!interactiveEnabled || bypassHook) return;
       const btn = ev.target?.closest?.(sendSel);
       if (!btn || btn.disabled || btn.getAttribute("aria-disabled") === "true") return;
       handleSubmitIntercept(ev);
@@ -1363,13 +1405,14 @@
     if (lastSeenPath && curPath !== lastSeenPath) {
       // Allow /app -> /app/<id> transition only right after we initiated a turn; disarm when browsing sidebar chats
       if (!interactiveArmed) {
+        cancelInteractiveTurn();
         markExistingResponsesDone();
         bridgeHops = 0;
       }
       lastSeenPath = curPath;
     }
     collapseBridgeUserBubbles();
-    if (!interactiveArmed || bridgePaused || bridgeBusy || streaming()) return;
+    if (!interactiveArmed || bridgeBusy || streaming()) return;
     const lr = lastResponse();
     if (!lr || lr.dataset.gwbDone === "1") return;
     const txt = responseText(lr);
@@ -1382,8 +1425,8 @@
       return;
     }
     if (Date.now() - lastStableAt < 450) return;
-    if (!txt.includes("gwb_") || !txt.includes("{") || !window.pywebview?.api?.gwb_exec_tools) {
-      if (lastTurnHadPcHint && !refusalRetried && INTERACTIVE_REFUSAL_RE.test(txt)) {
+    if (bridgePaused || !txt.includes("gwb_") || !txt.includes("{") || !window.pywebview?.api?.gwb_exec_tools) {
+      if (!bridgePaused && (lastTurnHadPcHint || txt.includes("GWB_PC_BRIDGE")) && !refusalRetried && INTERACTIVE_REFUSAL_RE.test(txt)) {
         refusalRetried = true;
         lr.dataset.gwbDone = "1";
         updateBridgePill("Bridge PC: Mengarahkan akses PC…");
@@ -1398,12 +1441,15 @@
       lr.dataset.gwbDone = "1";
       bridgeHops = 0;
       interactiveArmed = false;
+      finishInteractiveTurn(txt, true);
       updateBridgePill();
       return;
     }
     if (bridgeHops >= 6) {
       lr.dataset.gwbDone = "1";
       bridgeHops = 0;
+      interactiveArmed = false;
+      finishInteractiveTurn(txt, true);
       updateBridgePill();
       return;
     }
@@ -1414,16 +1460,22 @@
       lr.dataset.gwbDone = "1";
       if (res && res.has_calls && res.followup) {
         bridgeHops++;
+        if (activeTurn) {
+          activeTurn.tools += Number(res.count || (res.names || []).length || 1);
+          if (Array.isArray(res.names)) activeTurn.toolNames.push(...res.names);
+        }
         updateBridgePill(`Bridge PC: ${(res.names || []).join(", ")} ✓`);
         await submitInteractiveText(res.followup);
       } else {
         bridgeHops = 0;
         interactiveArmed = false;
+        finishInteractiveTurn(txt, true);
         updateBridgePill();
       }
     } catch (_) {
       lr.dataset.gwbDone = "1";
       interactiveArmed = false;
+      finishInteractiveTurn(txt, false);
       updateBridgePill();
     } finally {
       bridgeBusy = false;
@@ -1440,6 +1492,7 @@
       if (!interactiveTimer) interactiveTimer = setInterval(pollInteractiveTools, 350);
     } else {
       interactiveArmed = false;
+      cancelInteractiveTurn();
       if (interactiveTimer) { clearInterval(interactiveTimer); interactiveTimer = 0; }
       updateBridgePill();
     }

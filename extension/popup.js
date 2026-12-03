@@ -140,6 +140,7 @@ function acctByIndex(i) {
   return state?.accounts.find((a) => a.index === i) || (state?.google_accounts || []).find((g) => g.index === i);
 }
 function labelOf(i) {
+  if (i === -1 || i === "hermes") return "Hermes";
   const a = acctByIndex(i);
   return a ? shortName(a.email, a.name) : "akun";
 }
@@ -647,6 +648,44 @@ function syncCrashAutoTimer() {
 
 document.addEventListener("visibilitychange", syncCrashAutoTimer);
 
+let brainOpen = false;
+let lastBrainData = null;
+const BRAIN_SRC = { resep: "resep", ingatan: "ingatan", "tanya Gemini": "tanya Gemini", satpam: "satpam hang", dicatat: "belum dikenal" };
+function renderBrain(b) {
+  if (b) lastBrainData = b;
+  const sub = $("#brainSub"), row = sub?.closest(".brain-row"), btn = $("#brainLogBtn");
+  if (!sub) return;
+  if (btn && !btn.innerHTML) btn.innerHTML = icon("activity") + "Riwayat";
+  if (btn) {
+    btn.classList.toggle("on", brainOpen);
+    btn.setAttribute("aria-expanded", String(brainOpen));
+  }
+  if (!b) { sub.textContent = "tidak aktif (backend lama)"; return; }
+  $("#brainOn").checked = !!b.enabled;
+  $("#brainAi").checked = !!b.ai;
+  const t = b.totals || {};
+  const cool = Object.entries(b.cooldown || {}).map(([a, s]) => `${a} istirahat ${Math.ceil(s / 60)}m`);
+  const parts = b.enabled
+    ? [`${t.healed || 0} diperbaiki`, `${b.learned || 0} dipelajari`, ...(t.failed ? [`${t.failed} kambuh`] : []), ...(b.evaluating ? [`${b.evaluating} dinilai`] : []), ...cool]
+    : ["mati — error tidak ditangani otomatis"];
+  sub.textContent = parts.join(" · ");
+  row.dataset.tip = `Otak memantau log & kesehatan bridge, mencocokkan error dengan ${b.recipes} resep, memilih obat yang paling sering berhasil, dan bertanya ke Gemini untuk error baru (lalu diingat). Aksinya hanya yang aman: reset tab, istirahatkan akun, chat baru, perbaiki JSON, hemat RAM, pulihkan browser, restart app.`;
+  row.classList.toggle("is-working", !!b.evaluating);
+  const list = $("#brainList");
+  if (!brainOpen || !list) return;
+  const ev = b.events || [];
+  if (!ev.length) { list.innerHTML = `<div class="brain-empty">Belum ada masalah yang perlu diobati. Aman.</div>`; return; }
+  const cls = { sembuh: "ok", kambuh: "bad", dinilai: "wait", "perlu kamu": "user", restart: "wait", ditunggu: "", dilewati: "" };
+  list.innerHTML = ev.map((e) => {
+    const res = e.result || "";
+    return `<div class="brain-ev ${cls[res] || ""}"><span class="dot"></span>` +
+      `<span><b>${esc(e.why || e.issue)}</b>${e.acct != null ? ` · u${e.acct}` : ""}</span>` +
+      `<time>${fmtWhen(e.ts)}</time>` +
+      `<span class="act">${esc(e.action_text || e.action)} — ${esc(e.result_now || "")}` +
+      ` · <i>${esc(res)}</i> · ${esc(BRAIN_SRC[e.source] || e.source || "")}</span></div>`;
+  }).join("");
+}
+
 function renderCrash(cg) {
   const sub = $("#crashSub"), ban = $("#crashBanner");
   if (!ban.dataset.boundAuto) {
@@ -663,6 +702,7 @@ function renderCrash(cg) {
   if (cg.total) parts.push(`laptop ${cg.power} · crash ${cg.crash}`);
   if (cg.restarts) parts.push(`restart otomatis ${cg.restarts}`);
   if (cg.update_restarts) parts.push(`restart update ${cg.update_restarts}`);
+  if (cg.doctor_restarts) parts.push(`restart oleh otak ${cg.doctor_restarts}`);
   sub.textContent = parts.join(" · ");
   const last = cg.last;
   sub.parentElement.dataset.tip = last
@@ -1151,6 +1191,11 @@ function render() {
     }
   }
   renderCrash(s.crashguard);
+  renderBrain(s.brain);
+  if (s.brain_alert && s.brain_alert.ts !== window.__brainAlertTs) {
+    window.__brainAlertTs = s.brain_alert.ts;
+    toast("Otak: " + s.brain_alert.text + " — perlu kamu cek", 6000);
+  }
   renderUpdate(s.update);
   const au = $("#autoUpdate");
   if (au) au.checked = s.settings.auto_update !== false;
@@ -1454,7 +1499,11 @@ function render() {
     syncAcctLockRing(rebuiltAccts);
   }
 
-  const tot = s.accounts.reduce((o, a) => ({ ok: o.ok + a.stats.ok, fail: o.fail + a.stats.fail, tools: o.tools + a.stats.tools, out: o.out + a.stats.chars_out }), { ok: 0, fail: 0, tools: 0, out: 0 });
+  const ex = s.extra_stats || {};
+  const tot = s.accounts.reduce(
+    (o, a) => ({ ok: o.ok + a.stats.ok, fail: o.fail + a.stats.fail, tools: o.tools + a.stats.tools, out: o.out + a.stats.chars_out }),
+    { ok: ex.ok || 0, fail: ex.fail || 0, tools: ex.tools || 0, out: ex.chars_out || 0 }
+  );
   const statsEl = $("#stats");
   const statVals = [String(tot.ok), String(tot.fail), String(tot.tools), fmtK(tot.out)];
   if (statsEl.dataset.init !== "1") {
@@ -2022,6 +2071,22 @@ document.addEventListener("click", async (ev) => {
   if (b.id === "resetSessions") { await api("/ext/action", { action: "reset_sessions" }); toast("Sesi chat direset"); refresh(); }
   if (b.id === "crashAck") {
     dismissCrashBanner(); return;
+  }
+  if (b.id === "brainLogBtn") {
+    brainOpen = !brainOpen;
+    if (brainOpen && lastBrainData) renderBrain(lastBrainData);
+    const panel = $("#brainPanel");
+    if (panel) {
+      panel.classList.toggle("is-open", brainOpen);
+      panel.setAttribute("aria-hidden", String(!brainOpen));
+    }
+    b.classList.toggle("on", brainOpen);
+    b.setAttribute("aria-expanded", String(brainOpen));
+    if (brainOpen) refresh();
+    return;
+  }
+  if (b.id === "brainReset") {
+    await api("/ext/action", { action: "brain_reset" }); toast("Pelajaran otak dihapus"); return refresh();
   }
   if (b.id === "crashReset") {
     await api("/ext/action", { action: "crash_reset" }); toast("Penghitung mati mendadak direset"); return refresh();
@@ -3924,6 +3989,8 @@ document.addEventListener("change", (ev) => {
     else stopBootSound();
     return setSettings({ boot_sound: t.checked }, t.checked ? "Suara animasi awal aktif" : "Suara animasi awal dimatikan");
   }
+  if (t.id === "brainOn") return setSettings({ brain: t.checked }, t.checked ? "Otak perbaikan otomatis aktif" : "Otak perbaikan otomatis mati");
+  if (t.id === "brainAi") return setSettings({ brain_ai: t.checked }, t.checked ? "Otak boleh tanya Gemini untuk error baru" : "Otak hanya pakai resep & ingatan");
   if (t.id === "autoUpdate") return setSettings({ auto_update: t.checked }, t.checked ? "Cek update otomatis aktif" : "Cek update otomatis mati");
   if (t.id === "doneNotify") return setSettings({ done_notify: t.checked }, t.checked ? "Notifikasi selesai aktif" : "Notifikasi selesai mati");
   if (t.id === "doneSound") {
@@ -3953,7 +4020,7 @@ function initSmoothScroll() {
       const max = list.scrollHeight - list.clientHeight;
       return max > 1 && ((dy > 0 && list.scrollTop < max - 1) || (dy < 0 && list.scrollTop > 1)) ? list : "block";
     }
-    let el = t ? t.closest("#log, .acct-menu, #hermesAnsText, #hermesQ, #hermesRecLive, .clarify-list") : null;
+    let el = t ? t.closest("#log, .acct-menu, #hermesAnsText, #hermesQ, #hermesRecLive, .clarify-list, #brainList") : null;
     while (el) {
       const max = el.scrollHeight - el.clientHeight;
       if (max > 2 && ((dy > 0 && el.scrollTop < max - 1) || (dy < 0 && el.scrollTop > 1))) return el;
@@ -4132,7 +4199,7 @@ setInterval(refresh, 1500);
 
 
 // ---------- Gemini chat sessions (list + delete) — its own sheet, independent of render()
-const chatSheet = { acct: null, chats: [], sel: new Set(), q: "", busy: false, confirm: null, err: "", del: null };
+const chatSheet = { acct: null, chats: [], sel: new Set(), unlocked: new Set(), q: "", busy: false, confirm: null, err: "", del: null };
 
 function fmtAgo(ts) {
   if (!ts) return "";
@@ -4145,7 +4212,7 @@ function fmtAgo(ts) {
 }
 
 async function openChats(i) {
-  Object.assign(chatSheet, { acct: i, chats: [], sel: new Set(), q: "", busy: true, confirm: null, err: "" });
+  Object.assign(chatSheet, { acct: i, chats: [], sel: new Set(), unlocked: new Set(), q: "", busy: true, confirm: null, err: "" });
   drawChats();
   try {
     const r = await api("/ext/action", { action: "list_chats", account: i });
@@ -4191,10 +4258,18 @@ function drawChats() {
   }
   const i = chatSheet.acct;
   const name = typeof labelOf === "function" ? labelOf(i) : `akun ${i}`;
+  const isLocked = (c) => !!c?.in_use && !chatSheet.unlocked?.has(c.cid);
+  const isDeletable = (c) => !isLocked(c);
+  chatSheet.chats.forEach((c) => { if (isLocked(c)) chatSheet.sel.delete(c.cid); });
   const list = visibleChats();
-  const nBridge = chatSheet.chats.filter((c) => c.bridge).length;
+  const delList = list.filter(isDeletable);
+  const inUseList = chatSheet.chats.filter((c) => c.in_use);
+  const nInUse = inUseList.length;
+  const nUnlocked = inUseList.filter((c) => chatSheet.unlocked.has(c.cid)).length;
+  const allInUseUnlocked = nInUse > 0 && nUnlocked === nInUse;
+  const nBridge = chatSheet.chats.filter((c) => c.bridge && isDeletable(c)).length;
   const nSel = chatSheet.sel.size;
-  const allVis = list.length && list.every((c) => chatSheet.sel.has(c.cid));
+  const allVis = delList.length && delList.every((c) => chatSheet.sel.has(c.cid));
   const loading = chatSheet.busy && !chatSheet.chats.length;
   const focusSearch = document.activeElement?.id === "csSearch";
   const caret = focusSearch ? document.activeElement.selectionStart : null;
@@ -4204,7 +4279,7 @@ function drawChats() {
     : `<button class="cs-danger ${cls}" data-cs="ask-${key}" ${!n || chatSheet.busy ? "disabled" : ""}>${icon("trash")}${label}${n ? ` (${n})` : ""}</button>`;
   el.querySelector(".cs-panel").innerHTML = `
     <div class="cs-head">
-      <div class="cs-title"><span class="cs-badge">${icon("chat")}</span><div><b>Sesi Gemini</b><small>${esc(name)} · ${loading ? "memuat…" : `${chatSheet.chats.length} chat`}</small></div></div>
+      <div class="cs-title"><span class="cs-badge">${icon("chat")}</span><div><b>Sesi Gemini</b><small>${esc(name)} · ${loading ? "memuat…" : `${chatSheet.chats.length} chat${nInUse ? ` · ${nInUse} dipakai` : ""}`}</small></div></div>
       <button class="cs-x" data-cs="close" data-tip="Tutup">${icon("x")}</button>
     </div>
     <div class="cs-tools">
@@ -4212,17 +4287,26 @@ function drawChats() {
       <button class="cs-ghost" data-cs="refresh" data-tip="Muat ulang" ${chatSheet.busy ? "disabled" : ""}>${icon("refresh", chatSheet.busy ? "spin" : "")}</button>
     </div>
     <div class="cs-sel">
-      <label><input type="checkbox" data-cs="all" ${allVis ? "checked" : ""} ${!list.length ? "disabled" : ""}/> Pilih ${chatSheet.q ? "hasil cari" : "semua"}</label>
-      <button class="cs-link" data-cs="pick-bridge" ${!nBridge ? "disabled" : ""}>Pilih buatan bridge (${nBridge})</button>
+      <label><input type="checkbox" data-cs="all" ${allVis ? "checked" : ""} ${!delList.length ? "disabled" : ""}/> Pilih ${chatSheet.q ? "hasil cari" : "semua"}</label>
+      <div class="cs-sel-acts">
+        ${nInUse ? `<button class="cs-link" data-cs="unlock-toggle">${allInUseUnlocked ? `Kunci lagi (${nInUse})` : `Buka kunci (${nInUse - nUnlocked})`}</button>` : ""}
+        <button class="cs-link" data-cs="pick-bridge" ${!nBridge ? "disabled" : ""}>Buatan bridge (${nBridge})</button>
+      </div>
     </div>
     <div class="cs-list">
       ${chatSheet.err ? `<div class="cs-empty err">${icon("alert")} ${esc(chatSheet.err)}</div>` : ""}
       ${loading ? `<div class="cs-empty">${icon("loader", "spin")} Membaca riwayat chat…</div>` : ""}
       ${!chatSheet.busy && !chatSheet.err && !list.length ? `<div class="cs-empty">${chatSheet.q ? "Tidak ada yang cocok" : "Belum ada chat"}</div>` : ""}
-      ${list.map((c) => `
-        <label class="cs-item ${chatSheet.sel.has(c.cid) ? "on" : ""} ${chatSheet.del?.pending.has(c.cid) ? "deleting" : ""}">
+      ${list.map((c) => isLocked(c) ? `
+        <div class="cs-item locked" data-cs="unlock" data-ucid="${esc(c.cid)}" data-tip="Sesi sedang dipakai — klik untuk buka kunci agar bisa dipilih">
+          <span class="cs-lock">${icon("lock")}</span>
+          <span class="cs-t"><b>${esc(c.title)}</b><small>${c.pinned ? `${icon("pin")} disematkan · ` : ""}${fmtAgo(c.ts)}${c.bridge ? ` <em>bridge</em>` : ""}<em class="live">sedang dipakai</em></small></span>
+          <span class="cs-unlock-pill">${icon("unlock")}Buka</span>
+        </div>` : `
+        <label class="cs-item ${chatSheet.sel.has(c.cid) ? "on" : ""} ${c.in_use ? "unlocked-live" : ""} ${chatSheet.del?.pending.has(c.cid) ? "deleting" : ""}">
           ${chatSheet.del?.pending.has(c.cid) ? `<span class="cs-spin">${icon("loader", "spin")}</span>` : `<input type="checkbox" data-cid="${esc(c.cid)}" ${chatSheet.sel.has(c.cid) ? "checked" : ""} ${chatSheet.busy ? "disabled" : ""}/>`}
-          <span class="cs-t"><b>${esc(c.title)}</b><small>${c.pinned ? `${icon("pin")} disematkan · ` : ""}${fmtAgo(c.ts)}${c.bridge ? ` <em>bridge</em>` : ""}</small></span>
+          <span class="cs-t"><b>${esc(c.title)}</b><small>${c.pinned ? `${icon("pin")} disematkan · ` : ""}${fmtAgo(c.ts)}${c.bridge ? ` <em>bridge</em>` : ""}${c.in_use ? `<em class="live">sedang dipakai</em>` : ""}</small></span>
+          ${c.in_use ? `<button type="button" class="cs-relock" data-cs="relock" data-ucid="${esc(c.cid)}" data-tip="Kunci kembali sesi ini" aria-label="Kunci kembali">${icon("unlock")}</button>` : ""}
         </label>`).join("")}
     </div>
     <div class="cs-foot">
@@ -4250,15 +4334,38 @@ async function onChatsClick(ev) {
   const a = t.dataset.cs;
   if (a === "close") return closeChats();
   if (a === "refresh") return openChats(chatSheet.acct);
+  const isLocked = (c) => !!c?.in_use && !chatSheet.unlocked?.has(c.cid);
+  if (a === "unlock") {
+    const ucid = t.dataset.ucid;
+    if (ucid) { chatSheet.unlocked.add(ucid); chatSheet.confirm = null; drawChats(); }
+    return;
+  }
+  if (a === "relock") {
+    ev.preventDefault();
+    const ucid = t.dataset.ucid;
+    if (ucid) { chatSheet.unlocked.delete(ucid); chatSheet.sel.delete(ucid); chatSheet.confirm = null; drawChats(); }
+    return;
+  }
+  if (a === "unlock-toggle") {
+    const inUse = chatSheet.chats.filter((c) => c.in_use);
+    const allOpen = inUse.length && inUse.every((c) => chatSheet.unlocked.has(c.cid));
+    if (allOpen) {
+      inUse.forEach((c) => { chatSheet.unlocked.delete(c.cid); chatSheet.sel.delete(c.cid); });
+    } else {
+      inUse.forEach((c) => chatSheet.unlocked.add(c.cid));
+    }
+    chatSheet.confirm = null;
+    return drawChats();
+  }
   if (a === "all") {
-    const list = visibleChats();
-    const on = list.every((c) => chatSheet.sel.has(c.cid));
+    const list = visibleChats().filter((c) => !isLocked(c));
+    const on = list.length && list.every((c) => chatSheet.sel.has(c.cid));
     list.forEach((c) => (on ? chatSheet.sel.delete(c.cid) : chatSheet.sel.add(c.cid)));
     chatSheet.confirm = null;
     return drawChats();
   }
   if (a === "pick-bridge") {
-    chatSheet.sel = new Set(chatSheet.chats.filter((c) => c.bridge).map((c) => c.cid));
+    chatSheet.sel = new Set(chatSheet.chats.filter((c) => c.bridge && !isLocked(c)).map((c) => c.cid));
     chatSheet.confirm = null;
     return drawChats();
   }
@@ -4270,24 +4377,31 @@ async function onChatsClick(ev) {
     return;
   }
   if (a.startsWith("do-")) {
-    const cids = a === "do-bridge" ? chatSheet.chats.filter((c) => c.bridge).map((c) => c.cid) : [...chatSheet.sel];
-    if (!cids.length) return;
+    const cids = a === "do-bridge"
+      ? chatSheet.chats.filter((c) => c.bridge && !isLocked(c)).map((c) => c.cid)
+      : [...chatSheet.sel].filter((cid) => !isLocked(chatSheet.chats.find((c) => c.cid === cid)));
+    if (!cids.length) { toast("Buka kunci atau pilih sesi dulu untuk dihapus"); return; }
     const acct = chatSheet.acct;
+    const forceCids = cids.filter((cid) => chatSheet.unlocked.has(cid));
     chatSheet.busy = true;
     chatSheet.confirm = null;
-    chatSheet.del = { total: cids.length, done: 0, fail: 0, pending: new Set(cids) };
+    chatSheet.del = { total: cids.length, done: 0, fail: 0, protected: 0, pending: new Set(cids) };
     drawChats();
     const CH = 8;
     let serverDown = false;
     for (let k = 0; k < cids.length && chatSheet.acct === acct; k += CH) {
       const part = cids.slice(k, k + CH);
+      const partForce = part.filter((cid) => forceCids.includes(cid));
       try {
-        const r = await api("/ext/action", { action: "delete_chats", account: acct, cids: part });
+        const r = await api("/ext/action", { action: "delete_chats", account: acct, cids: part, ...(partForce.length ? { force_cids: partForce } : {}) });
         const gone = new Set(r.deleted || []);
-        chatSheet.chats = chatSheet.chats.filter((c) => !gone.has(c.cid));
-        gone.forEach((c) => chatSheet.sel.delete(c));
+        const prot = new Set(r.protected || []);
+        chatSheet.chats = chatSheet.chats.filter((c) => !gone.has(c.cid)).map((c) => prot.has(c.cid) ? { ...c, in_use: true } : c);
+        gone.forEach((c) => { chatSheet.sel.delete(c); chatSheet.unlocked.delete(c); });
+        prot.forEach((c) => { chatSheet.sel.delete(c); chatSheet.unlocked.delete(c); });
         chatSheet.del.done += gone.size;
-        chatSheet.del.fail += part.length - gone.size;
+        chatSheet.del.protected += prot.size;
+        chatSheet.del.fail += Math.max(0, part.length - gone.size - prot.size);
       } catch (_) {
         chatSheet.del.fail += part.length;
         serverDown = true;
@@ -4297,7 +4411,10 @@ async function onChatsClick(ev) {
       if (serverDown) break;
     }
     const d = chatSheet.del;
-    toast(serverDown ? "Gagal: server bridge mati" : d.fail ? `${d.done} terhapus, ${d.fail} gagal` : `${d.done} chat terhapus dari Gemini`);
+    toast(serverDown ? "Gagal: server bridge mati"
+      : d.fail ? `${d.done} terhapus, ${d.fail} gagal`
+      : d.protected ? `${d.done} terhapus, ${d.protected} sedang dipakai dilindungi`
+      : `${d.done} chat terhapus dari Gemini`);
     chatSheet.del = null;
     chatSheet.busy = false;
     if (chatSheet.acct === acct) drawChats();
