@@ -1836,15 +1836,6 @@ document.addEventListener("click", async (ev) => {
     $("#updateBanner").hidden = true;
     return;
   }
-  if (b.dataset.hmode) {
-    hermesMode = b.dataset.hmode;
-    const seg = $("#hermesModeSeg");
-    if (seg) seg.classList.toggle("is-direct", hermesMode === "direct");
-    document.querySelectorAll("#hermesModeSeg button").forEach((x) => x.classList.toggle("on", x === b));
-    const qEl = $("#hermesQ");
-    if (qEl) qEl.placeholder = hermesMode === "direct" ? "Kirim langsung ke Hermes…" : "Tanya Gemini (bisa ke Hermes)…";
-    return;
-  }
   if (b.id === "hermesSend") return hermesBusy ? stopAskHermes() : sendAskHermes();
   if (b.id === "hermesStopBtn") return stopAskHermes();
   if (b.id === "hermesMic" || b.id === "hermesRecSend") return toggleVoiceRecord();
@@ -1893,7 +1884,6 @@ document.addEventListener("click", async (ev) => {
   if (b.id === "clearLog") { await api("/ext/action", { action: "clear_log" }); refresh(); }
 });
 
-let hermesMode = "gemini";
 let hermesSessionId = "";
 let hermesConvoMsgs = [];
 let hermesBusy = false;
@@ -2449,8 +2439,8 @@ async function sendAskHermes(contMessages = null, voiceAttach = null) {
     box.classList.add("is-loading");
   }
   if (mediaEl) { mediaEl.innerHTML = ""; mediaEl.hidden = true; }
-  const viaGem = isCont || hasAudio || hermesMode === "gemini";
-  if (meta) meta.textContent = hasAudio ? "Mengirim voice note ke Gemini…" : (viaGem ? "Gemini → Hermes memproses…" : "Hermes memproses…");
+  const viaGem = true;
+  if (meta) meta.textContent = hasAudio ? "Mengirim voice note ke Gemini…" : "Gemini → Hermes memproses…";
   if (body) {
     body.classList.remove("typing");
     body.innerHTML = `<div class="ask-think-skel"><span></span><span></span></div>`;

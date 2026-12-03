@@ -156,11 +156,6 @@
   <section class="card ask-hermes" id="askHermesCard">
     <div class="row head">
       <div class="label">Tanya Hermes</div>
-      <div class="hermes-mode" id="hermesModeSeg" role="group" aria-label="Jalur tanya Hermes">
-        <span class="hermes-mode-thumb" aria-hidden="true"></span>
-        <button type="button" class="on" data-hmode="gemini" data-tip="Lewat Gemini lalu diteruskan ke Hermes">Gemini</button>
-        <button type="button" data-hmode="direct" data-tip="Kirim langsung ke Hermes CLI">Langsung</button>
-      </div>
     </div>
     <div class="ask-row">
       <textarea id="hermesQ" rows="2" placeholder="Tanya Gemini (bisa ke Hermes)…"></textarea>
@@ -169,8 +164,11 @@
     </div>
     <div class="rec-bar" id="hermesRecBar" hidden>
       <i class="rec-dot" aria-hidden="true"></i>
-      <div class="rec-wave" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
-      <span class="rec-txt">Merekam <b id="hermesRecSec">0:00</b></span>
+      <div class="rec-wave" id="hermesRecWave" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+      <div class="rec-info">
+        <span class="rec-txt"><span id="hermesRecStatus">Menunggu suara…</span> <b id="hermesRecSec">0:00</b></span>
+        <span class="rec-voice-pill" id="hermesRecBadge">Senyap</span>
+      </div>
       <button type="button" class="mini-pill" id="hermesRecCancel">Batal</button>
       <button type="button" class="mini-btn primary rec-send" id="hermesRecSend">Kirim</button>
     </div>
@@ -195,8 +193,10 @@
       <div class="ask-ans-head">
         <span class="ask-ans-meta-wrap"><i class="ask-orb" aria-hidden="true"></i><span class="ask-ans-meta" id="hermesAnsMeta"></span></span>
         <div class="ask-ans-acts">
+          <button type="button" class="mini-pill stop-pill" id="hermesStopBtn" hidden data-tip="Hentikan proses sekarang"></button>
+          <button type="button" class="mini-pill end-pill" id="hermesEndSess" hidden data-tip="Hentikan &amp; reset sesi percakapan">Akhiri Sesi</button>
           <button class="mini-pill" id="hermesCopy" data-tip="Salin jawaban"></button>
-          <button class="mini-pill" id="hermesClear" data-tip="Tutup / reset sesi"></button>
+          <button class="mini-pill" id="hermesClear" data-tip="Tutup / akhiri sesi"></button>
         </div>
       </div>
       <div class="ask-ans-body" id="hermesAnsText"></div>
