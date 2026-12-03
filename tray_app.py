@@ -307,10 +307,11 @@ def _call_action(action: str, body: dict | None = None):
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=20):
-            pass
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw = resp.read().decode("utf-8", errors="ignore")
+            return json.loads(raw) if raw else None
     except Exception:
-        pass
+        return None
 
 
 def _call_settings(patch: dict):
@@ -400,6 +401,14 @@ def _make_tray_menu_renderer():
             p.CloseFigure()
             g.DrawPath(pen, p)
             p.Dispose()
+        elif kind == "update":
+            # download/update arrow into tray
+            g.DrawLine(pen, cx, cy - 5, cx, cy + 2)
+            g.DrawLine(pen, cx - 3, cy - 1, cx, cy + 2)
+            g.DrawLine(pen, cx + 3, cy - 1, cx, cy + 2)
+            g.DrawLine(pen, cx - 5, cy + 2, cx - 5, cy + 5)
+            g.DrawLine(pen, cx - 5, cy + 5, cx + 5, cy + 5)
+            g.DrawLine(pen, cx + 5, cy + 5, cx + 5, cy + 2)
         elif kind == "folder":
             g.DrawPolygon(pen, [
                 sd.Point(cx - 6, cy - 4), sd.Point(cx - 2, cy - 4), sd.Point(cx, cy - 2),
@@ -812,7 +821,11 @@ def main():
                 show_popup()
 
     def do_show_browser(_icon=None, _item=None):
-        threading.Thread(target=_call_action, args=("show_browser",), daemon=True).start()
+        threading.Thread(
+            target=_call_action,
+            args=("show_browser", {"url": "https://accounts.google.com/AddSession?continue=https%3A%2F%2Fgemini.google.com%2Fapp"}),
+            daemon=True,
+        ).start()
 
     def do_hide_browser(_icon=None, _item=None):
         threading.Thread(target=_call_action, args=("hide_browser",), daemon=True).start()

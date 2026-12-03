@@ -716,7 +716,7 @@ class WebViewEngine:
 
     def open_login(self, url: str | None = None):
         """Show the in-app Gemini / Account window inside the app (no Brave)."""
-        target = url or "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fgemini.google.com%2Fapp"
+        target = url or "https://accounts.google.com/AddSession?continue=https%3A%2F%2Fgemini.google.com%2Fapp"
         self._open_view_window("login", target, reload_if_same=True)
 
     def set_hidden_mode(self, hidden: bool):

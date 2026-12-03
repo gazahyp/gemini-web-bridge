@@ -1131,10 +1131,10 @@ body.app-reloading { animation: winReloadOut .24s cubic-bezier(.4, 0, 1, 1) forw
 
 @keyframes askExpandIn {
   from { opacity: 0; transform: translateY(-7px) scale(.97); max-height: 0; margin-top: 0; padding-top: 0; padding-bottom: 0; }
-  to { opacity: 1; transform: none; max-height: 360px; }
+  to { opacity: 1; transform: none; max-height: 580px; }
 }
 @keyframes askCollapseOut {
-  from { opacity: 1; transform: none; max-height: 280px; }
+  from { opacity: 1; transform: none; max-height: 580px; }
   to { opacity: 0; transform: translateY(-6px) scale(.96); max-height: 0; margin-top: 0; padding-top: 0; padding-bottom: 0; border-width: 0; }
 }
 @keyframes askBorderPulse {
@@ -1207,6 +1207,37 @@ body.app-reloading { animation: winReloadOut .24s cubic-bezier(.4, 0, 1, 1) forw
 .ask-think-skel span:nth-child(2) { width: 64%; animation-delay: .15s; }
 .ask-ans.is-err .ask-ans-meta { color: #ff8fa3; }
 .ask-ans.is-err .ask-ans-body { color: #ffb3c0; }
+
+.ask-media { display: flex; flex-direction: column; gap: 6px; margin-top: 7px; }
+.ask-media[hidden] { display: none; }
+@keyframes mediaPopIn {
+  from { opacity: 0; transform: translateY(6px) scale(.96); }
+  to { opacity: 1; transform: none; }
+}
+.ask-media-item {
+  position: relative; overflow: hidden; border-radius: 10px;
+  border: 1px solid rgba(255,255,255,.1); background: rgba(0,0,0,.32);
+  animation: mediaPopIn .34s cubic-bezier(.22, 1.12, .36, 1) both;
+}
+.ask-media-img {
+  display: block; width: 100%; max-height: 230px; object-fit: cover; cursor: pointer;
+  transition: transform .24s ease, filter .24s ease;
+}
+.ask-media-item:hover .ask-media-img { transform: scale(1.025); filter: brightness(1.06); }
+.ask-media-video { display: block; width: 100%; max-height: 210px; background: #000; }
+.ask-media-audio { display: block; width: 100%; height: 34px; }
+.ask-media-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 5px 8px; font-size: 10.5px; color: var(--muted);
+  background: rgba(15,17,23,.82); border-top: 1px solid rgba(255,255,255,.06);
+}
+.ask-media-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; color: var(--fg); }
+.ask-media-open {
+  border: 0; border-radius: 99px; background: rgba(99,102,241,.22); color: #c7d2fe;
+  font: inherit; font-size: 10px; font-weight: 650; padding: 2px 8px; cursor: pointer;
+  transition: background .15s ease, color .15s ease;
+}
+.ask-media-open:hover { background: var(--grad); color: #fff; }
 
 /* ---- Antigravity-style interactive Clarify card ---- */
 @keyframes clarifyOptIn {

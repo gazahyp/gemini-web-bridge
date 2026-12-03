@@ -393,6 +393,43 @@ async def media_asset(name: str):
     return FileResponse(p, headers={"Cache-Control": "no-store"})
 
 
+@app.get("/media-local")
+async def media_local_asset(req: Request, path: str = ""):
+    if not _is_ui_or_ext(req):
+        return JSONResponse(status_code=403, content={})
+    raw = (path or "").strip().strip('"')
+    if not raw:
+        return JSONResponse(status_code=404, content={})
+    p = Path(raw)
+    allowed = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".mp4", ".webm", ".mov", ".mp3", ".wav", ".ogg", ".m4a", ".pdf", ".txt"}
+    if not p.is_file() or p.suffix.lower() not in allowed:
+        return JSONResponse(status_code=404, content={})
+    return FileResponse(p, headers={"Cache-Control": "no-store"})
+
+
+def _extract_answer_media(text: str) -> list[dict]:
+    out = []
+    seen = set()
+    img_ext = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
+    vid_ext = {".mp4", ".webm", ".mov"}
+    aud_ext = {".mp3", ".wav", ".ogg", ".m4a"}
+    for mm in _MEDIA_LINE_RE.finditer(text or ""):
+        raw = mm.group(1).strip()
+        if not raw or raw in seen:
+            continue
+        seen.add(raw)
+        p = Path(raw)
+        ext = p.suffix.lower()
+        kind = "image" if ext in img_ext else "video" if ext in vid_ext else "audio" if ext in aud_ext else "file"
+        try:
+            in_media = p.resolve().parent == MEDIA_DIR.resolve() and re.fullmatch(r"[A-Za-z0-9_.-]+", p.name)
+        except Exception:
+            in_media = False
+        url = f"/media/{p.name}" if in_media else f"/media-local?path={urllib.parse.quote(raw)}"
+        out.append({"name": p.name, "path": raw.replace("\\", "/"), "url": url, "kind": kind})
+    return out
+
+
 def slots() -> list[int]:
     return list(S.settings.get("slots") or [0])
 
@@ -1078,6 +1115,7 @@ async def ext_action(req: Request):
                     "ok": True,
                     "via_gemini": True,
                     "answer": text,
+                    "media": _extract_answer_media(text),
                     "messages": msgs,
                     "ms": ms,
                 }
@@ -1087,8 +1125,13 @@ async def ext_action(req: Request):
         if not q:
             return {"ok": False, "error": "Pertanyaan kosong"}
         res = await asyncio.to_thread(local_tools.ask_hermes, q, sid)
+        if res.get("answer"):
+            res["media"] = _extract_answer_media(res["answer"])
         _log_tool_exec(acct, "gwb_ask_hermes", {"question": q}, res, float(res.get("ms") or 0))
         return res
+    if act == "open_path":
+        p = str(data.get("path") or "").strip()
+        return await asyncio.to_thread(local_tools.execute, "gwb_open", {"target": p})
     if act == "sync_skills":
         res = await asyncio.to_thread(skills_bridge.reload, True)
         return {"ok": True, "skills": res}
@@ -2243,6 +2286,35 @@ def acct_from_model(model: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def _acct_quota_score(acct: int, model: str = "") -> tuple[int, float, float]:
+    """Return (known_flag, pct_left, remaining_raw) so Auto prioritizes highest remaining quota."""
+    q = (S.accounts.get(acct) or {}).get("quota") or {}
+    items = q.get("items") or []
+    if not items:
+        return (0, -1.0, 0.0)
+    by = {str(it.get("kind") or "").lower(): it for it in items if isinstance(it, dict) and it.get("kind")}
+    gm = gemini_mode(model or "") or {}
+    mname = str(gm.get("model") or "").lower()
+    pref = "thinking" if (mname == "neon" and gm.get("effort") == "high") else (
+        "pro" if mname == "neon" else ("flash" if mname == "hydrogen" else "pro")
+    )
+    main = by.get(pref) or by.get("pro") or by.get("thinking") or by.get("flash") or items[0]
+    if not isinstance(main, dict):
+        return (0, -1.0, 0.0)
+    tot = main.get("total")
+    rem = main.get("remaining")
+    usage = main.get("usage")
+    if tot == 0 and rem == 0:
+        return (1, 100.0, 999999.0)
+    if isinstance(tot, (int, float)) and tot > 0 and isinstance(rem, (int, float)):
+        pct = max(0.0, min(100.0, (float(rem) / float(tot)) * 100.0))
+        return (1, round(pct, 2), float(rem))
+    if isinstance(usage, (int, float)):
+        pct = max(0.0, min(100.0, 100.0 - float(usage)))
+        return (1, round(pct, 2), pct)
+    return (0, -1.0, 0.0)
+
+
 def pick_account(model: str, sticky: int | None) -> list[int]:
     forced = acct_from_model(model)
     if forced is not None:
@@ -2261,8 +2333,8 @@ def pick_account(model: str, sticky: int | None) -> list[int]:
         busy_others = [i for i in usable if i != sticky and acct_lock(i).locked()]
         return [sticky] + idle_others + busy_others
 
-    # New Hermes session in Auto mode: spread distinct sessions across different accounts.
-    # Count recent distinct sessions per account (last 6h) + active in-flight claims.
+    # New session in Auto mode: prefer idle accounts with the highest remaining quota,
+    # then balance across recent sessions & least recently used accounts.
     recent_cutoff = now - 6 * 3600
     sess_counts: dict[int, int] = {i: 0 for i in usable}
     last_used: dict[int, float] = {i: 0.0 for i in usable}
@@ -2284,10 +2356,14 @@ def pick_account(model: str, sticky: int | None) -> list[int]:
     S.rr = (S.rr + 1) % max(1, len(usable))
     rr_rot = usable[S.rr:] + usable[:S.rr]
     rr_pos = {a: idx for idx, a in enumerate(rr_rot)}
+    qscores = {a: _acct_quota_score(a, model) for a in usable}
     return sorted(
         usable,
         key=lambda a: (
             1 if (acct_lock(a).locked() or getattr(S, "inflight", {}).get(a, 0) > 0) else 0,
+            -qscores[a][0],
+            -qscores[a][1],
+            -qscores[a][2],
             sess_counts[a] + getattr(S, "inflight", {}).get(a, 0),
             last_used[a],
             rr_pos[a],

@@ -916,8 +916,8 @@ function render() {
   syncModeThumb(rebuiltSeg);
   const lockedAcct = s.accounts.find((a) => `u${a.index}` === s.settings.mode);
   $("#modeHint").textContent = s.settings.mode === "auto"
-    ? "Rotasi semua akun aktif + pindah otomatis kalau kena limit"
-    : `Semua job Hermes dikunci ke ${lockedAcct?.email || "satu akun"}`;
+    ? "Otomatis pilih akun dengan kuota terbanyak + pindah kalau kena limit"
+    : `Semua job Hermes dikunci ke ${displayEmail(lockedAcct?.email) || "satu akun"}`;
   if (menuSlot !== null) return; // keep the open menu stable
   $("#pinTabs").checked = !!s.settings.pin_tabs;
   $("#cooldown").value = String(s.settings.cooldown_min);
@@ -1654,8 +1654,13 @@ document.addEventListener("click", async (ev) => {
     hidePanelSmooth($("#hermesAnsBox"), () => {
       hermesFullAnswer = "";
       if ($("#hermesAnsText")) $("#hermesAnsText").textContent = "";
+      if ($("#hermesAnsMedia")) { $("#hermesAnsMedia").innerHTML = ""; $("#hermesAnsMedia").hidden = true; }
     });
     toast("Sesi Hermes ditutup");
+    return;
+  }
+  if (b.dataset.openMedia) {
+    api("/ext/action", { action: "open_path", path: b.dataset.openMedia }).catch(() => {});
     return;
   }
   if (b.id === "clarifyPrev" && clarifyState) {
@@ -1722,11 +1727,48 @@ function showPanelSmooth(el) {
   }
 }
 
+function renderAnswerMedia(mediaBox, rawText, serverMedia) {
+  if (!mediaBox) return;
+  let items = Array.isArray(serverMedia) ? serverMedia.slice() : [];
+  if (!items.length && rawText) {
+    const re = /(?:^|\n)[ \t]*MEDIA:[ \t]*"?([^\n"]+)"?/g;
+    let m;
+    while ((m = re.exec(rawText)) !== null) {
+      const p = m[1].trim();
+      if (!p) continue;
+      const name = p.split(/[\\/]/).pop() || "file";
+      const ext = (name.includes(".") ? name.split(".").pop() : "").toLowerCase();
+      const kind = ["png", "jpg", "jpeg", "webp", "gif", "svg"].includes(ext) ? "image"
+        : ["mp4", "webm", "mov"].includes(ext) ? "video"
+        : ["mp3", "wav", "ogg", "m4a"].includes(ext) ? "audio" : "file";
+      items.push({ name, path: p, url: `/media-local?path=${encodeURIComponent(p)}`, kind });
+    }
+  }
+  if (!items.length) {
+    mediaBox.innerHTML = "";
+    mediaBox.hidden = true;
+    return;
+  }
+  mediaBox.hidden = false;
+  mediaBox.innerHTML = items.map((it) => {
+    const src = BRIDGE + (it.url || "");
+    const preview = it.kind === "image"
+      ? `<img class="ask-media-img" src="${esc(src)}" alt="${esc(it.name)}" data-open-media="${esc(it.path)}" />`
+      : it.kind === "video"
+        ? `<video class="ask-media-video" controls playsinline src="${esc(src)}"></video>`
+        : it.kind === "audio"
+          ? `<audio class="ask-media-audio" controls src="${esc(src)}"></audio>`
+          : "";
+    return `<div class="ask-media-item">${preview}<div class="ask-media-bar"><span class="ask-media-name" title="${esc(it.path)}">${esc(it.name)}</span><button type="button" class="ask-media-open" data-open-media="${esc(it.path)}">Buka</button></div></div>`;
+  }).join("");
+}
+
 function streamAnswerText(el, fullText) {
   if (!el) return;
   clearTimeout(hermesTypeTimer);
   hermesFullAnswer = fullText || "";
-  const txt = hermesFullAnswer;
+  const cleaned = hermesFullAnswer.replace(/(?:^|\n)[ \t]*MEDIA:[ \t]*"?[^\n"]+"?/g, "").trim();
+  const txt = cleaned || (hermesFullAnswer ? "Media siap ditampilkan:" : "");
   if (!txt || txt.length < 4) {
     el.classList.remove("typing");
     el.textContent = txt;
@@ -1844,7 +1886,7 @@ async function sendAskHermes(contMessages = null) {
   const isCont = Array.isArray(contMessages) && contMessages.length > 0;
   const q = isCont ? "" : (qEl?.value || "").trim();
   if (!isCont && !q) { toast("Tulis pertanyaan dulu"); qEl?.focus(); return; }
-  const btn = $("#hermesSend"), box = $("#hermesAnsBox"), meta = $("#hermesAnsMeta"), body = $("#hermesAnsText");
+  const btn = $("#hermesSend"), box = $("#hermesAnsBox"), meta = $("#hermesAnsMeta"), body = $("#hermesAnsText"), mediaEl = $("#hermesAnsMedia");
   clearTimeout(hermesTypeTimer);
   hermesBusy = true;
   if (!isCont) { clarifyState = null; hidePanelSmooth($("#clarifyBox")); }
@@ -1855,6 +1897,7 @@ async function sendAskHermes(contMessages = null) {
     box.classList.remove("is-err", "is-arriving");
     box.classList.add("is-loading");
   }
+  if (mediaEl) { mediaEl.innerHTML = ""; mediaEl.hidden = true; }
   const viaGem = isCont || hermesMode === "gemini";
   if (meta) meta.textContent = viaGem ? "Gemini → Hermes memproses…" : "Hermes memproses…";
   if (body) {
@@ -1887,6 +1930,7 @@ async function sendAskHermes(contMessages = null) {
         box.classList.add("is-arriving");
       }
       streamAnswerText(body, r.answer || "(kosong)");
+      renderAnswerMedia(mediaEl, r.answer || "", r.media);
       if (qEl && !isCont) qEl.value = "";
       refresh();
     }
