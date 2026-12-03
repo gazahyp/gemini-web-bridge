@@ -897,7 +897,7 @@ function render() {
   }
   $("#idleSleep").value = String(s.settings.idle_sleep_min ?? 5);
 
-  // mode segment: Auto + one button per account (by name, not index) + tier badge
+  // mode segment: Auto + one button per account (by name, not index)
   const seg = $("#mode");
   const segKey = s.accounts.map((a) => `${a.index}:${a.email}:${tierOf(a)?.id || ""}`).join(",");
   const rebuiltSeg = seg.dataset.key !== segKey;
@@ -906,9 +906,8 @@ function render() {
     seg.innerHTML = `<span class="seg-thumb"></span><button data-mode="auto">${icon("sparkles")}<span>Auto</span></button>` +
       s.accounts.map((a) => {
         const tier = tierOf(a);
-        const tierBadge = tier ? `<span class="tier-pill seg-tier tier-${tier.id}">${tier.label}</span>` : "";
         const tipTxt = a.email ? `${a.email}${tier ? ` (${tier.label})` : ""}` : "";
-        return `<button data-mode="u${a.index}"${tipTxt ? ` data-tip="${esc(tipTxt)}"` : ""}><span class="seg-name">${esc(shortName(a.email, a.name))}</span>${tierBadge}</button>`;
+        return `<button data-mode="u${a.index}"${tipTxt ? ` data-tip="${esc(tipTxt)}"` : ""}><span>${esc(shortName(a.email, a.name))}</span></button>`;
       }).join("");
     seg.classList.add("has-thumb");
     seg.style.gridTemplateColumns = `1.1fr ${"1fr ".repeat(s.accounts.length)}`;
@@ -966,7 +965,7 @@ function render() {
         <div class="avatar">${loadingAcct ? icon("loader", "spin") : esc(a.email ? a.email[0].toUpperCase() : "?")}<i></i></div>
         <div class="acct-main">
           <div class="name-row">
-            <div class="email ${loadingAcct ? "acct-loading" : ""}"${a.email ? ` data-tip="${esc(a.email)}"` : ""}><span class="mq">${a.email && !loadingAcct ? `<span class="acct-name-fx ${tier ? `t-${tier.id}` : ""}">${esc(shownName)}</span>` : esc(loadingAcct ? "Memuat akun…" : "Belum terdeteksi")}</span></div>
+            <div class="email ${loadingAcct ? "acct-loading" : ""}"${a.email ? ` data-tip="${esc(a.email)}"` : ""}><span class="mq">${a.email && !loadingAcct ? `<span class="acct-name-fx ${tier ? `t-${tier.id}` : ""}" data-text="${esc(shownName)}">${esc(shownName)}</span>` : esc(loadingAcct ? "Memuat akun…" : "Belum terdeteksi")}</span></div>
             ${ring(a.quota)}
             ${s.needs_captcha ? `<button class="swap verify" data-act="verify" data-i="${a.index}" data-tip="Google minta verifikasi CAPTCHA, klik untuk menyelesaikan">${icon("alert")}</button>` : ""}
             <button class="swap" data-act="menu" data-slot="${a.slot}" data-tip="Ganti ke akun Google lain">${icon("swap")}</button>
@@ -1629,6 +1628,8 @@ document.addEventListener("click", async (ev) => {
   }
   if (b.dataset.hmode) {
     hermesMode = b.dataset.hmode;
+    const seg = $("#hermesModeSeg");
+    if (seg) seg.classList.toggle("is-direct", hermesMode === "direct");
     document.querySelectorAll("#hermesModeSeg button").forEach((x) => x.classList.toggle("on", x === b));
     const qEl = $("#hermesQ");
     if (qEl) qEl.placeholder = hermesMode === "direct" ? "Kirim langsung ke Hermes…" : "Tanya Gemini (bisa ke Hermes)…";
@@ -1636,9 +1637,12 @@ document.addEventListener("click", async (ev) => {
   }
   if (b.id === "hermesSend") return sendAskHermes();
   if (b.id === "hermesCopy") {
-    const txt = $("#hermesAnsText")?.textContent || "";
+    const txt = hermesFullAnswer || $("#hermesAnsText")?.textContent || "";
     if (txt) {
       navigator.clipboard?.writeText(txt).catch(() => {});
+      b.innerHTML = icon("check");
+      b.classList.add("copied");
+      setTimeout(() => { b.innerHTML = icon("copy"); b.classList.remove("copied"); }, 1200);
       toast("Jawaban disalin");
     }
     return;
@@ -1646,11 +1650,12 @@ document.addEventListener("click", async (ev) => {
   if (b.id === "hermesClear") {
     hermesSessionId = "";
     clarifyState = null;
-    if ($("#clarifyBox")) $("#clarifyBox").hidden = true;
-    const box = $("#hermesAnsBox");
-    if (box) box.hidden = true;
-    if ($("#hermesAnsText")) $("#hermesAnsText").textContent = "";
-    toast("Sesi Hermes direset");
+    hidePanelSmooth($("#clarifyBox"));
+    hidePanelSmooth($("#hermesAnsBox"), () => {
+      hermesFullAnswer = "";
+      if ($("#hermesAnsText")) $("#hermesAnsText").textContent = "";
+    });
+    toast("Sesi Hermes ditutup");
     return;
   }
   if (b.id === "clarifyPrev" && clarifyState) {
@@ -1684,7 +1689,67 @@ document.addEventListener("click", async (ev) => {
 let hermesMode = "gemini";
 let hermesSessionId = "";
 let hermesBusy = false;
+let hermesFullAnswer = "";
+let hermesTypeTimer = null;
 let clarifyState = null;
+
+function hidePanelSmooth(el, afterFn = null) {
+  if (!el || el.hidden) {
+    if (afterFn) afterFn();
+    return;
+  }
+  clearTimeout(el._hideT);
+  el.classList.remove("is-loading", "is-arriving", "leaving");
+  void el.offsetWidth;
+  el.classList.add("leaving");
+  el._hideT = setTimeout(() => {
+    el.hidden = true;
+    el.classList.remove("leaving");
+    if (afterFn) afterFn();
+  }, 230);
+}
+
+function showPanelSmooth(el) {
+  if (!el) return;
+  clearTimeout(el._hideT);
+  el.classList.remove("leaving");
+  if (el.hidden) {
+    el.hidden = false;
+  } else {
+    el.style.animation = "none";
+    void el.offsetWidth;
+    el.style.animation = "";
+  }
+}
+
+function streamAnswerText(el, fullText) {
+  if (!el) return;
+  clearTimeout(hermesTypeTimer);
+  hermesFullAnswer = fullText || "";
+  const txt = hermesFullAnswer;
+  if (!txt || txt.length < 4) {
+    el.classList.remove("typing");
+    el.textContent = txt;
+    return;
+  }
+  const tokens = txt.match(/\S+\s*|\n+/g) || [txt];
+  const steps = Math.min(26, Math.max(8, Math.ceil(tokens.length / 2)));
+  const perTick = Math.max(1, Math.ceil(tokens.length / steps));
+  let idx = 0;
+  el.textContent = "";
+  el.classList.add("typing");
+  const tick = () => {
+    idx = Math.min(tokens.length, idx + perTick);
+    el.textContent = tokens.slice(0, idx).join("");
+    el.scrollTop = el.scrollHeight;
+    if (idx < tokens.length) {
+      hermesTypeTimer = setTimeout(tick, 22);
+    } else {
+      el.classList.remove("typing");
+    }
+  };
+  tick();
+}
 
 function openClarify(r) {
   const c = r.clarify || {};
@@ -1700,8 +1765,8 @@ function openClarify(r) {
     selected: qs.map(() => new Set()),
     otherText: qs.map(() => ""),
   };
-  if ($("#clarifyBox")) $("#clarifyBox").hidden = false;
-  if ($("#hermesAnsBox")) $("#hermesAnsBox").hidden = true;
+  hidePanelSmooth($("#hermesAnsBox"));
+  showPanelSmooth($("#clarifyBox"));
   renderClarify();
 }
 
@@ -1725,13 +1790,13 @@ function renderClarify() {
   const otherVal = clarifyState.otherText[i] || "";
   let html = choices.map((ch, ci) => {
     const label = (choices.length >= 2 && ci === 0 && !/\(Recommended\)/i.test(ch)) ? `${ch} (Recommended)` : ch;
-    return `<button type="button" class="clarify-opt${sel.has(ci) ? " on" : ""}" data-cidx="${ci}">` +
+    return `<button type="button" class="clarify-opt${sel.has(ci) ? " on" : ""}" style="animation-delay:${ci * 42}ms" data-cidx="${ci}">` +
       `<span class="clarify-num">${ci + 1}</span>` +
       `<span class="clarify-opt-txt">${esc(label)}</span>` +
       `</button>`;
   }).join("");
   const otherNum = choices.length + 1;
-  html += `<div class="clarify-other-wrap${otherVal.trim() ? " on" : ""}">` +
+  html += `<div class="clarify-other-wrap${otherVal.trim() ? " on" : ""}" style="animation-delay:${choices.length * 42}ms">` +
     `<span class="clarify-num">${otherNum}</span>` +
     `<input type="text" id="clarifyOtherInput" placeholder="Other (write your answer)" value="${esc(otherVal)}" />` +
     `</div>`;
@@ -1769,7 +1834,7 @@ async function submitClarify(skipped) {
     { role: "tool", tool_call_id: st.call_id, name: "clarify", content: JSON.stringify(toolResult) },
   ];
   clarifyState = null;
-  if ($("#clarifyBox")) $("#clarifyBox").hidden = true;
+  hidePanelSmooth($("#clarifyBox"));
   await sendAskHermes(msgs);
 }
 
@@ -1780,21 +1845,31 @@ async function sendAskHermes(contMessages = null) {
   const q = isCont ? "" : (qEl?.value || "").trim();
   if (!isCont && !q) { toast("Tulis pertanyaan dulu"); qEl?.focus(); return; }
   const btn = $("#hermesSend"), box = $("#hermesAnsBox"), meta = $("#hermesAnsMeta"), body = $("#hermesAnsText");
+  clearTimeout(hermesTypeTimer);
   hermesBusy = true;
-  if (!isCont && $("#clarifyBox")) { clarifyState = null; $("#clarifyBox").hidden = true; }
+  if (!isCont) { clarifyState = null; hidePanelSmooth($("#clarifyBox")); }
   if (btn) { btn.disabled = true; btn.innerHTML = icon("loader", "spin") + "Kirim"; }
   if (qEl) qEl.disabled = true;
-  if (box) { box.hidden = false; box.classList.remove("is-err"); }
+  showPanelSmooth(box);
+  if (box) {
+    box.classList.remove("is-err", "is-arriving");
+    box.classList.add("is-loading");
+  }
   const viaGem = isCont || hermesMode === "gemini";
   if (meta) meta.textContent = viaGem ? "Gemini → Hermes memproses…" : "Hermes memproses…";
-  if (body) body.textContent = "Menunggu balasan…";
+  if (body) {
+    body.classList.remove("typing");
+    body.innerHTML = `<div class="ask-think-skel"><span></span><span></span></div>`;
+  }
+  syncSpinners($("#askHermesCard"));
   try {
     const payload = isCont
       ? { action: "ask_hermes", via_gemini: true, messages: contMessages }
       : { action: "ask_hermes", question: q, via_gemini: viaGem, session_id: viaGem ? "" : hermesSessionId };
     const r = await api("/ext/action", payload);
+    if (box) box.classList.remove("is-loading");
     if (!r || !r.ok) {
-      if (box) box.classList.add("is-err");
+      if (box) box.classList.add("is-err", "is-arriving");
       if (meta) meta.textContent = viaGem ? "Gagal lewat Gemini → Hermes" : "Hermes gagal menjawab";
       if (body) body.textContent = r?.error || "Tidak ada respons";
     } else if (r.clarify && Array.isArray(r.clarify.questions) && r.clarify.questions.length) {
@@ -1806,12 +1881,20 @@ async function sendAskHermes(contMessages = null) {
       const secs = r.ms ? ` (${(r.ms / 1000).toFixed(1).replace(".", ",")}d)` : "";
       const sess = (!viaGem && hermesSessionId) ? " · sesi aktif" : "";
       if (meta) meta.textContent = (viaGem ? "Gemini → Hermes" : "Hermes") + secs + sess;
-      if (body) body.textContent = r.answer || "(kosong)";
+      if (box) {
+        box.classList.remove("is-arriving");
+        void box.offsetWidth;
+        box.classList.add("is-arriving");
+      }
+      streamAnswerText(body, r.answer || "(kosong)");
       if (qEl && !isCont) qEl.value = "";
       refresh();
     }
   } catch (e) {
-    if (box) box.classList.add("is-err");
+    if (box) {
+      box.classList.remove("is-loading");
+      box.classList.add("is-err", "is-arriving");
+    }
     if (meta) meta.textContent = "Gagal menghubungi server";
     if (body) body.textContent = String(e || "error");
   } finally {
