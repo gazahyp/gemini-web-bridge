@@ -165,7 +165,11 @@ function quotaView(q) {
     const unl = it.total === 0 && it.remaining === 0;
     const val = unl ? "tanpa batas" : (typeof it.remaining === "number" && it.total > 0
       ? `${pctLeft(it)}% sisa (${it.remaining}/${it.total} kredit)` : `${pctLeft(it)}% sisa`);
-    const rs = it.reset ? ` · reset ${new Date(it.reset * 1000).toLocaleString("id-ID", { weekday: "short", hour: "2-digit", minute: "2-digit" })}` : "";
+    const rs = it.reset
+      ? (it.reset * 1000 <= Date.now() - 15000
+        ? " · waktu reset lewat (memperbarui…)"
+        : ` · reset ${new Date(it.reset * 1000).toLocaleString("id-ID", { weekday: "short", hour: "2-digit", minute: "2-digit" })}`)
+      : "";
     return `${k}: ${val}${rs}`;
   };
   const tip = ["Kuota Gemini", line("Pro", by.pro), line("Thinking", by.thinking), line("Flash", by.flash)].filter(Boolean).join("\n");
@@ -1154,7 +1158,8 @@ function render() {
         : `<span class="badge b-${a.state}" data-role="state-badge">${STATE_TXT[a.state]}<span data-role="state-extra">${extra}</span></span>`;
       const tr = testResults[a.index];
       const testSig = tr ? `${tr._shownAt}:${tr.ok}:${tr.secs}:${tr.tools}:${tr.text}:${tr.error}` : "";
-      const coreSig = JSON.stringify([a.index, a.slot, a.email, tier?.id || "", loadingAcct, a.state, a.enabled, locked, s.extension_online, s.needs_captcha, !!testing[a.index], a.stats.ok, a.stats.fail, a.quota, testSig]);
+      const qExpired = (a.quota?.items || []).some((it) => it?.reset && it.reset * 1000 <= Date.now() - 15000);
+      const coreSig = JSON.stringify([a.index, a.slot, a.email, tier?.id || "", loadingAcct, a.state, a.enabled, locked, s.extension_online, s.needs_captcha, !!testing[a.index], a.stats.ok, a.stats.fail, a.quota, qExpired, testSig]);
       if (el.dataset.sig !== coreSig && !tr?._leaving) {
         const shownName = displayEmail(a.email);
         const html = `
@@ -1292,12 +1297,21 @@ async function loadQrSvg() {
 }
 
 let fastPollTimer = 0;
+let lastExpiredQuotaKick = 0;
 async function refresh() {
   clearTimeout(fastPollTimer);
   fastPollTimer = 0;
   try { state = await api("/status"); } catch (_) { state = null; }
   render();
   maybeResumeAskSession(state);
+  if (
+    state?.extension_online && !state?.browser_sleeping && !state?.needs_captcha && !state?.active_jobs?.length
+    && Date.now() - lastExpiredQuotaKick > 75000
+    && (state.accounts || []).some((a) => (a.quota?.items || []).some((it) => it?.reset && it.reset * 1000 <= Date.now() - 10000))
+  ) {
+    lastExpiredQuotaKick = Date.now();
+    sendExt({ type: "GWB_REGISTER", fresh: true });
+  }
   if (state?.active_jobs?.length || state?.ask_hermes?.status === "running" || Object.values(testing).some(Boolean) || state?.update?.applying || updatingNow) {
     fastPollTimer = setTimeout(refresh, (state?.update?.applying || updatingNow) ? 450 : 750);
   }
@@ -3110,7 +3124,7 @@ document.addEventListener("change", (ev) => {
 function initSmoothScroll() {
   const anims = new WeakMap();
   const pickScroller = (target, dy) => {
-    const t = target && target.nodeType === 1 ? target : null;
+    const t = target && target.nodeType === 1 ? target : target?.parentElement || null;
     // sessions sheet open: only its list may scroll, never the page behind it
     const sheet = document.getElementById("chatSheet");
     if (sheet) {
@@ -3119,7 +3133,7 @@ function initSmoothScroll() {
       const max = list.scrollHeight - list.clientHeight;
       return max > 1 && ((dy > 0 && list.scrollTop < max - 1) || (dy < 0 && list.scrollTop > 1)) ? list : "block";
     }
-    let el = t ? t.closest("#log, .acct-menu") : null;
+    let el = t ? t.closest("#log, .acct-menu, #hermesAnsText, #hermesQ, #hermesRecLive, .clarify-list") : null;
     while (el) {
       const max = el.scrollHeight - el.clientHeight;
       if (max > 2 && ((dy > 0 && el.scrollTop < max - 1) || (dy < 0 && el.scrollTop > 1))) return el;
