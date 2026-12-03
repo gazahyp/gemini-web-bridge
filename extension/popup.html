@@ -335,6 +335,25 @@
         </div>
         <button class="mini-pill" id="crashReset" data-tip="Reset penghitung" aria-label="Reset penghitung"></button>
       </div>
+      <div class="row set brain-row">
+        <div class="set-lbl">
+          <span class="brain-title">Otak perbaikan otomatis</span>
+          <small class="set-sub" id="brainSub">memuat…</small>
+        </div>
+        <div class="set-right">
+          <button class="mini-pill" id="brainLogBtn" data-tip="Riwayat perbaikan" aria-label="Riwayat perbaikan"></button>
+          <label class="switch sm" data-tip="Nyalakan/matikan otak"><input type="checkbox" id="brainOn" /><span></span></label>
+        </div>
+      </div>
+      <div class="brain-panel" id="brainPanel" aria-hidden="true">
+        <div class="brain-panel-inner">
+          <div class="brain-opts">
+            <label class="brain-opt"><input type="checkbox" id="brainAi" /><span>Tanya Gemini untuk error baru</span></label>
+            <button class="mini-pill" id="brainReset" data-tip="Lupakan semua pelajaran otak">Lupakan</button>
+          </div>
+          <div class="brain-list" id="brainList"></div>
+        </div>
+      </div>
       <div class="row set">
         <span>Cek update otomatis</span>
         <label class="switch sm"><input type="checkbox" id="autoUpdate" /><span></span></label>

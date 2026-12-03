@@ -456,6 +456,7 @@ def _run_cmd(command: str, cwd: str = "", timeout_s: int = 30, shell: str = "pow
             wrapped = f'chcp 65001>nul & ({cmd_text}) & set "__GWB_EC=%ERRORLEVEL%" & echo {marker}%CD% & exit /b %__GWB_EC%'
             shell_cmd = ["cmd.exe", "/d", "/s", "/c", wrapped]
         else:
+            import base64
             sh = "powershell"
             wrapped = (
                 "$OutputEncoding = [System.Text.Encoding]::UTF8; "
@@ -465,7 +466,8 @@ def _run_cmd(command: str, cwd: str = "", timeout_s: int = 30, shell: str = "pow
                 f"Write-Output ('{marker}' + (Get-Location).Path)\n"
                 "exit $__gwb_ec"
             )
-            shell_cmd = ["powershell", "-NoProfile", "-Command", wrapped]
+            enc = base64.b64encode(wrapped.encode("utf-16le")).decode("ascii")
+            shell_cmd = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc]
     else:
         sh = "sh"
         wrapped = f"{cmd_text}\n__gwb_ec=$?\nprintf '\\n{marker}%s\\n' \"$PWD\"\nexit $__gwb_ec"
@@ -476,6 +478,7 @@ def _run_cmd(command: str, cwd: str = "", timeout_s: int = 30, shell: str = "pow
         res = subprocess.run(
             shell_cmd,
             cwd=workdir,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -700,8 +703,9 @@ _HERMES_PC_HINT_RE = re.compile(
     re.I,
 )
 _HERMES_REFUSAL_RE = re.compile(
-    r"(?:tidak (?:bisa|dapat|mampu|memiliki|punya)\s+(?:\w+\s+){0,3}(?:terhubung|terkoneksi|akses|mengakses|mengecek|membaca|mengontrol)[\s\S]{0,60}(?:laptop|leptop|komputer|pc|perangkat|device|lokal|tool)|"
-    r"tidak secara langsung|can't access your (?:local )?(?:pc|laptop|device))",
+    r"(?:(?:tidak|nggak|ndak|gak|tak|belum) (?:bisa|dapat|mampu|memiliki|punya|terhubung|terkoneksi|tersambung)\s+(?:\w+\s+){0,5}(?:terhubung|terkoneksi|akses|mengakses|mengecek|memeriksa|membaca|mengontrol|menjalankan|laptop|leptop|komputer|pc|perangkat|device|lokal|tool|spek|spesifikasi|baterai|file|folder)[\s\S]{0,70}|"
+    r"tidak secara langsung|di luar kemampuan|tidak (?:dirancang|diprogram) untuk|silakan (?:jalankan|cek) sendiri|"
+    r"can't access your (?:local )?(?:pc|laptop|device)|cannot (?:access|check|run).{0,50}(?:pc|laptop|device|local|system))",
     re.I,
 )
 
@@ -806,9 +810,12 @@ def ask_hermes(question: str, session_id: str = "", cwd: str = "", timeout_s: in
         is_pc = bool(_HERMES_PC_HINT_RE.search(q))
         prompt = (
             "[Konteks Gemini Web Bridge · PC Windows Lokal]: Kamu terhubung langsung ke Windows PC lokal pengguna dengan akses tool PC (`terminal`, `read_file`, serta MCP `gemini_web_bridge` seperti `gwb_read_device`). "
-            "Jangan pernah menjawab 'tidak bisa terhubung ke laptop/device' — langsung periksa perangkat dan jawab dengan data nyata.\n\n"
+            "Langsung eksekusi pemeriksaan/tugas memakai tool yang ada tanpa banyak bertanya atau minta konfirmasi, lalu jawab ringkas dengan data nyata.\n\n"
             + q
-        ) if (is_pc and not sid) else q
+        ) if (is_pc and not sid) else (
+            f"[Aturan Kerja]: Langsung eksekusi tugas yang jelas memakai tool yang tersedia tanpa banyak bertanya/konfirmasi.\n\n{q}"
+            if not sid else q
+        )
 
         res, _ = _run_hermes_once(exe, work_dir, prompt, sid, timeout, key)
         if res.get("ok") and is_pc and _HERMES_REFUSAL_RE.search(str(res.get("answer") or "")) and len(str(res.get("answer") or "")) < 2200:
@@ -1772,7 +1779,7 @@ LOCAL_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "gwb_run_cmd",
-            "description": "Run a terminal command (PowerShell or CMD) on this Windows PC with persistent working directory across calls. Never use SendKeys to type into Notepad; write a .txt file with gwb_write_file and open it instead.",
+            "description": "Run a terminal command (PowerShell/CMD) on Windows with persistent cwd. Pass raw script/command directly (do NOT wrap in `powershell -Command`). Never use SendKeys on Notepad.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1797,7 +1804,7 @@ LOCAL_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "gwb_obsidian_search",
-            "description": "Search notes in the user's Obsidian vault (Hermes Memmory).",
+            "description": "Search notes in the user's local Obsidian vault (if configured).",
             "parameters": {
                 "type": "object",
                 "properties": {

@@ -706,6 +706,72 @@ body.app-mode .pywebview-drag-region:active { cursor: grabbing; }
 .sync-btn .ic { width: 12px; height: 12px; }
 .set-lbl { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .set-lbl > span, .row.set > span:first-child { font-size: 12px; color: var(--fg); line-height: 1.3; }
+.brain-title { display: inline-flex; align-items: center; }
+@keyframes brainPulse { 0%,100% { opacity: 1; filter: drop-shadow(0 0 0 transparent); } 50% { opacity: .65; filter: drop-shadow(0 0 4px #60a5fa); } }
+.brain-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  margin: 0;
+  border-radius: 12px;
+  background: rgba(255,255,255,.03);
+  border: 0 solid transparent;
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+  transition:
+    grid-template-rows .32s cubic-bezier(.22, 1, .36, 1),
+    margin .32s cubic-bezier(.22, 1, .36, 1),
+    opacity .22s ease,
+    border-color .22s ease,
+    border-width .22s ease,
+    visibility 0s linear .32s;
+}
+.brain-panel.is-open {
+  grid-template-rows: 1fr;
+  margin: 2px 0 8px;
+  border-width: 1px;
+  border-color: rgba(255,255,255,.06);
+  opacity: 1;
+  pointer-events: auto;
+  visibility: visible;
+  transition:
+    grid-template-rows .34s cubic-bezier(.22, 1, .36, 1),
+    margin .34s cubic-bezier(.22, 1, .36, 1),
+    opacity .26s ease .04s,
+    border-color .26s ease,
+    visibility 0s;
+}
+.brain-panel-inner {
+  overflow: hidden;
+  min-height: 0;
+  padding: 0 8px;
+  opacity: .55;
+  transform: translateY(-6px) scale(.985);
+  transform-origin: top center;
+  transition:
+    padding .32s cubic-bezier(.22, 1, .36, 1),
+    transform .32s cubic-bezier(.22, 1, .36, 1),
+    opacity .24s ease;
+}
+.brain-panel.is-open > .brain-panel-inner {
+  padding: 8px;
+  opacity: 1;
+  transform: none;
+}
+.brain-opts { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.brain-opt { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); cursor: pointer; }
+.brain-opt input { accent-color: #8b5cf6; }
+.brain-list { display: flex; flex-direction: column; gap: 5px; max-height: 210px; overflow-y: auto; overscroll-behavior: contain; }
+.brain-ev { display: grid; grid-template-columns: 8px 1fr auto; gap: 4px 8px; align-items: start; padding: 6px 8px; border-radius: 10px; background: rgba(255,255,255,.035); font-size: 11px; line-height: 1.35; }
+.brain-ev .dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 4px; background: #64748b; }
+.brain-ev.ok .dot { background: #34d399; box-shadow: 0 0 6px #34d39988; }
+.brain-ev.bad .dot { background: #f87171; }
+.brain-ev.wait .dot { background: #60a5fa; animation: brainPulse 1.4s ease-in-out infinite; }
+.brain-ev.user .dot { background: #fbbf24; }
+.brain-ev b { color: var(--fg); font-weight: 600; }
+.brain-ev .act { grid-column: 2 / 4; color: var(--muted); }
+.brain-ev time { color: var(--muted); font-size: 10px; white-space: nowrap; }
+.brain-empty { font-size: 11px; color: var(--muted); padding: 6px 2px; }
 .set-sub { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .set-right { display: flex; align-items: center; gap: 6px; flex: none; }
 .set-group {
@@ -1850,8 +1916,9 @@ body.app-reloading { animation: winReloadOut .26s cubic-bezier(.4, 0, .2, 1) for
 .cs-tools { display: flex; gap: 6px; margin-bottom: 8px; }
 .cs-tools input { flex: 1; min-width: 0; background: var(--card2); border: 1px solid var(--line); color: var(--fg); border-radius: 99px; padding: 7px 13px; font: inherit; outline: none; }
 .cs-tools input:focus { border-color: var(--violet); }
-.cs-sel { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--muted); padding: 0 4px 6px; }
+.cs-sel { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--muted); padding: 0 4px 6px; }
 .cs-sel label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.cs-sel-acts { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
 .cs-link { border: 0; background: none; color: var(--blue); font: inherit; cursor: pointer; padding: 0; }
 .cs-link:disabled { color: var(--muted); opacity: .5; cursor: default; }
 .cs-list { flex: 1; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
@@ -1860,12 +1927,27 @@ body.app-reloading { animation: winReloadOut .26s cubic-bezier(.4, 0, .2, 1) for
 .cs-item { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border-radius: 14px; cursor: pointer; transition: background .15s; }
 .cs-item:hover { background: var(--card2); }
 .cs-item.on { background: rgba(155,114,203,.14); }
-.cs-item.locked { opacity: .82; cursor: not-allowed; border: 1px solid rgba(52,211,153,.22); background: rgba(52,211,153,.06); }
-.cs-item.locked:hover { background: rgba(52,211,153,.09); }
+.cs-item.locked { opacity: .88; cursor: pointer; border: 1px solid rgba(52,211,153,.24); background: rgba(52,211,153,.06); }
+.cs-item.locked:hover { background: rgba(52,211,153,.11); border-color: rgba(52,211,153,.4); }
+.cs-item.unlocked-live { border: 1px dashed rgba(247,185,85,.38); background: rgba(247,185,85,.05); }
+.cs-item.unlocked-live.on { background: rgba(247,185,85,.12); border-color: rgba(247,185,85,.58); }
 .cs-lock { width: 15px; height: 15px; flex: none; display: grid; place-items: center; color: #34d399; }
 .cs-lock svg { width: 14px; height: 14px; }
-.cs-item input, .cs-sel input { accent-color: var(--violet); width: 15px; height: 15px; margin: 0; flex: none; }
-.cs-t { min-width: 0; }
+.cs-unlock-pill, .cs-relock {
+  margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 4px;
+  border-radius: 99px; font: inherit; font-size: 10.5px; font-weight: 600; cursor: pointer;
+  padding: 3px 8px; transition: background .15s, border-color .15s, color .15s, transform .12s;
+}
+.cs-unlock-pill {
+  background: rgba(52,211,153,.14); border: 1px solid rgba(52,211,153,.32); color: #6ee7b7;
+}
+.cs-item.locked:hover .cs-unlock-pill { background: rgba(52,211,153,.22); border-color: rgba(52,211,153,.52); color: #a7f3d0; }
+.cs-relock {
+  background: rgba(247,185,85,.12); border: 1px solid rgba(247,185,85,.32); color: var(--amber); padding: 4px 6px;
+}
+.cs-relock:hover { background: rgba(247,185,85,.22); border-color: rgba(247,185,85,.55); }
+.cs-unlock-pill svg, .cs-relock svg { width: 12px; height: 12px; }
+.cs-t { min-width: 0; flex: 1; }
 .cs-t b { display: block; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cs-t small { color: var(--muted); font-size: 11px; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .cs-t small svg { width: 11px; height: 11px; }

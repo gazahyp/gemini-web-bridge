@@ -354,11 +354,22 @@ def _public(s: dict) -> dict:
     }
 
 
-def build_prompt_context(user_text: str) -> str:
+def build_prompt_context(user_text: str, compact: bool = False) -> str:
     """Compact Obsidian skill library header + auto-matched skill snippets for a new chat."""
     st = ensure_loaded()
     if not st["detected"] or not st["total"]:
         return ""
+    if compact:
+        lines = [
+            f"# OBSIDIAN SKILLS ({st['total']} in {st['vault']})",
+            "Use internal tools `gwb_skill_search(query, limit?)` and `gwb_skill_read(name)` when a specialized domain skill helps.",
+        ]
+        matched = match_skills(user_text, limit=1)
+        if matched:
+            data = read_skill(matched[0]["name"], max_chars=900)
+            if data.get("ok"):
+                lines.append(f"## Matched Skill: [{data['source']}] {data['name']}\n{data['content']}")
+        return "\n".join(lines)
     src_str = ", ".join(f"{k} {v}" for k, v in sorted(st["sources"].items(), key=lambda x: -x[1]))
     lines = [
         f"# OBSIDIAN SKILL LIBRARY ({st['total']} skills: {src_str})",

@@ -1348,6 +1348,11 @@ def main():
         except Exception:
             pass
         try:
+            import brain
+            brain.set_notify_callback(lambda t, b: ic.notify(b, t))
+        except Exception:
+            pass
+        try:
             import local_tools
             local_tools.set_notify_callback(lambda t, b: ic.notify(b, t))
         except Exception:

@@ -1571,7 +1571,7 @@ async function refresh() {
     sendExt({ type: "GWB_REGISTER", fresh: true });
   }
   if (hermesBusy || state?.active_jobs?.length || state?.ask_hermes?.status === "running" || Object.values(testing).some(Boolean) || state?.update?.applying || updatingNow) {
-    fastPollTimer = setTimeout(refresh, (state?.update?.applying || updatingNow) ? 450 : 650);
+    fastPollTimer = setTimeout(refresh, (state?.update?.applying || updatingNow) ? 250 : 300);
   }
 }
 
@@ -4195,7 +4195,9 @@ refresh().then(() => {
     sendExt({ type: "GWB_REGISTER" });
   }
 });
-setInterval(refresh, 1500);
+setInterval(refresh, 850);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+window.addEventListener("focus", () => { refresh(); });
 
 
 // ---------- Gemini chat sessions (list + delete) — its own sheet, independent of render()

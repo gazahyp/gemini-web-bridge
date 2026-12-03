@@ -1,7 +1,7 @@
 // Gemini Web Bridge — content script on gemini.google.com: types a prompt, waits, returns the answer as markdown.
 (() => {
   // re-injection after an extension reload must win over the orphaned old script
-  const GWB_VER = "2.44";
+  const GWB_VER = "2.45";
   const HAS_EXT = typeof chrome !== "undefined" && !!chrome.runtime?.id;
   if (window.__gwbLoaded === GWB_VER) return;
   window.__gwbLoaded = GWB_VER;
@@ -74,7 +74,7 @@
   // ---- DOM -> markdown-ish text (keeps fenced code blocks with their language)
   function toMarkdown(node) {
     const clone = node.cloneNode(true);
-    clone.querySelectorAll("model-thoughts, .thoughts-container, button, mat-icon, .code-block-decoration button, sources-list, .sources").forEach((e) => {
+    clone.querySelectorAll("model-thoughts, .thoughts-container, [data-test-id*='thought'], .thinking-block, mat-expansion-panel[class*='thought'], button, mat-icon, .code-block-decoration button, sources-list, .sources").forEach((e) => {
       if (!e.closest("pre")) e.remove();
     });
     // Gemini marks unrevealed stream chunks with .pending (hidden via CSS while tab animations are throttled)
@@ -664,14 +664,32 @@
     const t0 = Date.now();
     const isHeavy = hasVideo || hasMedia || ["hydrogen", "neon", "pro", "thinking"].includes(mode?.model);
     const respLimit = hasVideo ? 150000 : isHeavy ? 75000 : 45000;
+    const thoughtsBefore = document.querySelectorAll("model-thoughts, .thoughts-container, [data-test-id='thoughts']").length;
+    let lastThinkingSig = "";
+    let lastThinkingAt = t0;
     while (document.querySelectorAll(SEL.responses).length <= before) {
       const elapsed = Date.now() - t0;
-      if (elapsed > 3500) {
+      if (elapsed > 2500) {
         const earlyToast = readToastText();
-        if (earlyToast && /(error|wrong|gagal|limit|batas|terlalu panjang|unable|try again|kesalahan|something went)/i.test(earlyToast)) {
+        if (earlyToast && /(error|wrong|gagal|limit|batas|terlalu panjang|unable|try again|kesalahan|something went|tidak dapat|failed|blocked|rate)/i.test(earlyToast)) {
           tr(`earlyToast uq=${document.querySelectorAll("user-query").length} toast=${earlyToast}`);
           return { ok: false, error: `error Gemini (${earlyToast.slice(0, 120)})` };
         }
+      }
+      if (streaming()) lastThinkingAt = Date.now();
+      // Detect silent abort: only watch thoughts newly spawned for THIS turn (never prior-turn thoughts on continuation)
+      const allTh = document.querySelectorAll("model-thoughts, .thoughts-container, [data-test-id='thoughts']");
+      const thEl = allTh.length > thoughtsBefore ? allTh[allTh.length - 1] : null;
+      const thSig = thEl ? String((thEl.innerText || "").length) : "";
+      if (thSig && thSig !== lastThinkingSig) {
+        lastThinkingSig = thSig;
+        lastThinkingAt = Date.now();
+      }
+      const silentGuardMs = isHeavy ? 28000 : 16000;
+      if (elapsed > silentGuardMs && !streaming() && !(first(SEL.input)?.innerText || "").trim() && Date.now() - lastThinkingAt > 12000) {
+        const toast = readToastText();
+        tr(`silentNoNode elapsed=${Math.round(elapsed / 1000)}s toast=${toast || "-"}`);
+        return { ok: false, error: toast ? `Gemini tidak membalas (${toast.slice(0, 100)})` : "Gemini tidak membalas (respons berhenti tanpa output)" };
       }
       if (elapsed > respLimit) {
         tr(`timeoutResp uq=${document.querySelectorAll("user-query").length} pCnt=${previewCount(composerRoot(first(SEL.input) || document.body))} toast=${readToastText() || "-"} body=${(document.body?.innerText || "").slice(-120).replace(/\s+/g, " ")}`);
@@ -681,6 +699,7 @@
     }
     // wait until streaming finished and text/media stable
     let last = "", lastMediaSig = "", lastFullSig = "", stableSince = Date.now(), lastLog = 0, notStreamingSince = 0;
+    let emptySince = Date.now();
     while (true) {
       await sleep(220);
       const lrNow = lastResponse();
@@ -699,10 +718,25 @@
         lastMediaSig = mSig;
         lastFullSig = fullSig;
         stableSince = Date.now();
+        emptySince = Date.now();
       }
-      if (Date.now() - lastLog > 6000) {
+      if ((cur.length > 0 && lastLog === 0) || Date.now() - lastLog > 1200) {
         lastLog = Date.now();
         tr(`wait cur=${cur.length} strm=${strm} mLoad=${mLoad} hasM=${hasMedia}`);
+      }
+      // Detect silent empty response node (stream ended or hung with 0 text & 0 media)
+      if (!cur && !hasMedia && !mLoad) {
+        if (!strm && notStreamingSince && Date.now() - notStreamingSince > 3500) {
+          const toast = readToastText();
+          tr(`emptyRespDone toast=${toast || "-"}`);
+          return { ok: false, error: toast ? `Gemini tidak membalas (${toast.slice(0, 100)})` : "Gemini tidak membalas (balasan kosong)" };
+        }
+        if (strm && Date.now() - emptySince > (isHeavy ? 55000 : 30000)) {
+          const sb = first(SEL.stop);
+          if (sb) (typeof realClick === "function" ? realClick : (x) => x.click())(sb);
+          tr(`emptyStreamStuck ${Math.round((Date.now() - emptySince) / 1000)}s`);
+          return { ok: false, error: "Gemini tidak membalas (stream kosong macet)" };
+        }
       }
       // Break stuck streams where response text, thoughts, and media haven't changed at all for 100s
       if (strm && !mLoad && !hasMedia && Date.now() - stableSince > 100000) {
@@ -920,7 +954,7 @@
     if (b && b.tagName !== "BUTTON") b = b.querySelector("button") || b;
     if (b) return b;
     // fallback: a visible button near the input whose text looks like a mode name
-    const re = /^(fast|flash|thinking|pro|cepat|berpikir|gemini)/i;
+    const re = /^(otomatis|auto|fast|flash|thinking|pro|cepat|berpikir|hydrogen|neon|gemini)/i;
     return [...document.querySelectorAll("button")].find((x) => visible(x) && re.test((x.innerText || "").trim())) || null;
   }
   function realClick(el) {
@@ -1010,17 +1044,31 @@
     return out;
   }
   // want = {model: "auto"|"hydrogen"|"neon", effort: "low"|"medium"|"high"|null}
-  const MODEL_RE = { auto: /^(otomatis|auto)/i, hydrogen: /hydrogen/i, neon: /neon/i };
+  // Supports both alpha tiers (Otomatis/Hydrogen/Neon) and standard/English/Indonesian tiers (Fast/Flash/Cepat/Thinking/Berpikir/Pro).
+  const MODEL_RE = {
+    auto: [/^(otomatis|auto\b|fast\b|flash\b|cepat\b|kilat\b)/i, /otomatis|\bauto\b|\bfast\b|\bflash\b|cepat/i],
+    hydrogen: [/hydrogen/i, /^(fast\b|flash\b|cepat\b|kilat\b)/i, /\bflash\b|\bfast\b|cepat/i],
+    neon: [/neon/i, /^(pro\b|advanced\b)/i, /^(thinking\b|berpikir\b|penalaran\b)/i, /\bpro\b|think|berpikir|nalar/i],
+  };
   const EFFORT_RE = { low: /^(rendah|low)\b/i, medium: /^(menengah|sedang|medium)\b/i, high: /^(tinggi|high)\b/i };
   let lastMode = null; // what we last set in this tab (key)
   const isChecked = (o) => o.getAttribute("aria-checked") === "true" || o.classList.contains("selected");
+  function matchModelOption(opts, name) {
+    const pats = MODEL_RE[name];
+    if (!pats) return null;
+    for (const re of pats) {
+      const m = opts.find((o) => re.test(txt(o)));
+      if (m) return m;
+    }
+    return null;
+  }
   async function selectMode(want) {
     if (typeof want === "string") want = { model: { pro: "neon", thinking: "neon", flash: "hydrogen" }[want] || want, effort: null };
     if (!want || !MODEL_RE[want.model]) return { ok: true, skipped: true };
     const key = `${want.model}/${want.effort || ""}`;
     const cur = modeButton();
     const curTxt = txt(cur);
-    const modelShown = want.model === "auto" ? MODEL_RE.auto.test(curTxt) : MODEL_RE[want.model].test(curTxt);
+    const modelShown = MODEL_RE[want.model].some((re) => re.test(curTxt));
     if (modelShown && (!want.effort || lastMode === key)) return { ok: true, already: true, label: curTxt };
 
     let r = null;
@@ -1029,9 +1077,21 @@
       r = await openModeMenu();
       if (r && r.opts.some((o) => o.getAttribute("data-mode-id"))) break;
     }
-    if (!r || !r.opts.length) { closeMenu(); return { ok: false, error: "menu model Gemini tidak terbuka" }; }
+    if (!r || !r.opts.length) {
+      closeMenu();
+      if (want.model === "auto" || curTxt) return { ok: true, skipped: true, label: curTxt };
+      return { ok: false, error: "menu model Gemini tidak terbuka" };
+    }
     const modelItems = r.opts.filter((o) => o.getAttribute("data-mode-id"));
-    const pick = modelItems.find((o) => MODEL_RE[want.model].test(txt(o)));
+    const unlocked = modelItems.filter((o) => !/upsell/i.test(o.getAttribute("data-mode-id") || ""));
+    const pool = unlocked.length ? unlocked : modelItems;
+    const fallbacks = want.model === "neon" ? ["neon", "auto", "hydrogen"] : want.model === "hydrogen" ? ["hydrogen", "auto", "neon"] : ["auto", "hydrogen", "neon"];
+    let pick = null;
+    for (const mName of fallbacks) {
+      pick = matchModelOption(pool, mName);
+      if (pick) break;
+    }
+    if (!pick && unlocked.length) pick = unlocked[0];
     if (!pick || /upsell/i.test(pick.getAttribute("data-mode-id") || "")) {
       closeMenu();
       return { ok: false, error: `model '${want.model}' tidak tersedia di akun ini (${modelItems.map(txt).join(" | ").slice(0, 200)})` };
@@ -1049,8 +1109,7 @@
         opts = r?.opts || [];
       }
       const ef = opts.find((o) => !o.getAttribute("data-mode-id") && EFFORT_RE[want.effort].test(txt(o)));
-      if (!ef) { closeMenu(); return { ok: false, error: `tingkat penalaran '${want.effort}' tidak ada untuk model ini` }; }
-      if (!isChecked(ef)) { realClick(ef); await sleep(140); }
+      if (ef && !isChecked(ef)) { realClick(ef); await sleep(140); }
     }
     closeMenu();
     await sleep(40);
@@ -1278,17 +1337,17 @@
     lastStableKey = "";
   }
 
-  const PC_HINT_RE = /(?:[a-z]:\\|~\/|\b(?:leptop\w*|laptop\w*|komputer\w*|pc\w*|device\w*|perangkat\w*|spek\w*|spec\w*|ram\w*|cpu\w*|gpu\w*|disk\w*|ssd|hdd|baterai\w*|battery|windows|os|terhubung|terkoneksi|konek\w*|bridge|akses|lokal|local|file\w*|folder\w*|desktop|downloads|documents|dokumen|baca|tulis|buatkan file|edit|hapus|simpan|jalankan|periksa|cek\w*|liat\w*|lihat\w*|cmd|powershell|terminal|shell|aplikasi\w*|app\w*|buka|tutup|volume|suara|screenshot|layar|clipboard|wifi|jaringan|ip|ping|port|cuaca|weather|ocr|qr ?code|proses\w*|process\w*|python|obsidian|hermes|mcp|todo|memori|voice ?note|notif\w*|gwb_\w+))/i;
-  const DEVICE_PREFLIGHT_RE = /\b(?:leptop\w*|laptop\w*|komputer\w*|pc\w*|device\w*|perangkat\w*|spek\w*|spec\w*|ram\w*|cpu\w*|gpu\w*|disk\w*|ssd|hdd|baterai\w*|battery|windows|os|terhubung|terkoneksi|konek\w*|bridge|status|host|uptime|ip|jaringan|prosesor|processor)\b/i;
+  const PC_HINT_RE = /(?:[a-z]:\\|~\/|\bgwb_\w+|\b(?:leptop\w*|laptop\w*|komputer\w*|pcku|pc\s+(?:ini|saya|ku|gw|gue)|my\s+(?:pc|computer|laptop)|device\s+(?:ini|info|status)|perangkat\w*|spek\w*|specs?|terhubung\s+(?:ke|dgn|dengan)\s*(?:pc|laptop|bridge|komputer)?|terkoneksi|bridge\s*(?:pc|status)|cmd|powershell|terminal|screenshot|tangkap layar|clipboard|voice ?note|obsidian|hermes\s*(?:memori|vault|skill)|mcp|todo|disk|ssd|hdd|baterai\w*|battery)\b|(?:baca|tulis|edit|hapus|simpan|buat(?:kan)?|bikin(?:kan)?|cek(?:in)?|liat(?:in)?|lihat(?:in)?|periksa|buka|tutup|jalankan|run)\s+(?:\w+\s+){0,2}\b(?:file\w*|folder\w*|direktori|desktop|downloads|documents|dokumen|aplikasi|app|jendela|window|volume|wifi|jaringan|proses|process|notepad|python|script|skrip|memori|catatan)\b)/i;
+  const DEVICE_PREFLIGHT_RE = /\b(?:leptop\w*|laptop\w*|komputer\w*|pcku|perangkat\w*|spek\w*|specs?|baterai\w*|battery|uptime|bridge\s*status|(?:ram|cpu|gpu)\s+(?:pc|laptop|komputer|saya|ku|nya)|(?:cek|liat|lihat|periksa|status)\s+(?:\w+\s+){0,2}(?:pc|laptop|komputer|device|perangkat|ram|cpu|gpu|disk|wifi|jaringan|ip|bridge))\b/i;
 
   const BRIDGE_FOOTER = [
     "[GWB_PC_BRIDGE — DESKTOP CLIENT RUNTIME]",
     "Context: You are running inside the user's Windows desktop client (`Gemini Web Bridge`). Emitting a ```tool_call``` JSON block asks the desktop client to execute the tool on this PC and return `[TOOL RESULT ...]`.",
     "Available tools: gwb_read_device(), gwb_bridge_status(), gwb_list_dir(path*), gwb_read_file(path*), gwb_write_file(path*,content*), gwb_edit_file(path*,old_text*,new_text*), gwb_manage_file(action*,path*,dest), gwb_search_files(pattern*,root), gwb_run_cmd(command*,shell), gwb_python(code*), gwb_processes(action*,filter), gwb_network_info(action*,target), gwb_screenshot(), gwb_clipboard(action*,text), gwb_open(target*), gwb_app_launch(app*), gwb_window_control(action*,title), gwb_volume(action*), gwb_weather(location*), gwb_ocr(image_path*), gwb_qrcode(data*), gwb_media_tools(action*,path*), gwb_voice_note(text*), gwb_notify(title*,message*), gwb_web_search(query*), gwb_web_fetch(url*), gwb_memory(action*,entry), gwb_todo(action*,text), gwb_obsidian_search/read/write, gwb_mcp_list/call, gwb_ask_hermes(question*).",
-    'How to handle: If `[HASIL TOOL BRIDGE]` is already attached above, answer directly using that live host output. If you need another local file, folder, app, or command tool, emit ```tool_call\n{"name":"TOOL_NAME","arguments":{...}}\n``` and wait for `[TOOL RESULT]`.]',
+    'How to handle: Execute requested PC checks, file reads/edits, and commands directly via ```tool_call\n{"name":"TOOL_NAME","arguments":{...}}\n``` without asking unnecessary permission or confirmation; if `[HASIL TOOL BRIDGE]` is already attached above, answer concisely using that live host output.]',
   ].join("\n");
 
-  const INTERACTIVE_REFUSAL_RE = /(?:(?:tetap|masih|memang|sebenarnya)\s+(?:tidak|nggak|ndak|gak|tak)\s+(?:terhubung|terkoneksi|terintegrasi|bisa|dapat)|(?:tidak|nggak|ndak|gak|tak|belum)\s+(?:terhubung|terkoneksi|terintegrasi|menghubungkan)(?:\s+\w+){0,4}|(?:tidak|nggak|ndak|gak|tak|belum)\s+(?:bisa|dapat|mampu|memiliki|punya)\s+(?:\w+\s+){0,4}(?:terhubung|terkoneksi|menghubungkan|akses|mengakses|melihat|mengecek|memeriksa|membaca|menjalankan|mengontrol|melakukan)[\s\S]{0,90}(?:alat|jembatan(?:\s+lokal)?|laptop\w*|leptop\w*|komputer\w*|pc\w*|perangkat\w*|device\w*|spek\w*|spesifikasi|lokal|file|folder|perintah|tool_call|tool\b|sistem|gwb_|lingkungan)|jembatan (?:tool|lokal)|runner perintah|GWB_PC_BRIDGE|CLIENT TOOLS PROTOCOL|tidak tersedia di lingkungan ini|tidak menghubungkan saya|tidak secara langsung|di luar kemampuan|(?:hanya|cuma) (?:bisa|dapat) (?:memberikan|menyusun) (?:panduan|langkah|perintah)|(?:can't|cannot|unable to|don't have) (?:access|run|execute|connect).{0,60}(?:pc|computer|device|local|files?|commands?|tools?))/i;
+  const INTERACTIVE_REFUSAL_RE = /(?:(?:tetap|masih|memang|sebenarnya|saat ini)\s+(?:tidak|nggak|ndak|gak|tak)\s+(?:terhubung|terkoneksi|terintegrasi|tersambung|bisa|dapat)|(?:tidak|nggak|ndak|gak|tak|belum|tiada)\s+(?:terhubung|terkoneksi|terintegrasi|tersambung|menghubungkan)(?:\s+\w+){0,4}|(?:tidak|nggak|ndak|gak|tak|belum|tanpa)\s+(?:bisa|dapat|mampu|memiliki|punya|diberi|mendapat)\s+(?:\w+\s+){0,6}(?:terhubung|terkoneksi|tersambung|menghubungkan|akses|mengakses|melihat|mengecek|memeriksa|membaca|menulis|menjalankan|mengontrol|mengendalikan|melakukan|membuka|memindai)[\s\S]{0,100}(?:alat|jembatan(?:\s+lokal|\s+pc)?|laptop\w*|leptop\w*|komputer\w*|pc\w*|perangkat\w*|device\w*|spek\w*|spesifikasi|lokal|file|folder|perintah|tool_call|tool\b|sistem|gwb_|lingkungan|hardware|baterai|ram|cpu|gpu|disk|ssd|obsidian|vault)|(?:saya|aku)\s+(?:adalah|hanya|cuma|hanyalah)\s+(?:sebuah\s+)?(?:model bahasa|asisten ai)|jembatan (?:tool|lokal|pc)|runner perintah|GWB_PC_BRIDGE|CLIENT TOOLS PROTOCOL|CLIENT TOOL DISPATCH PROTOCOL|tidak tersedia di lingkungan ini|tidak dapat dilakukan dari (?:sini|chat|browser|web)|tidak menghubungkan saya|tidak secara langsung|di luar (?:kemampuan|kapasitas)|tidak (?:dirancang|diprogram) untuk|(?:hanya|cuma) (?:bisa|dapat) (?:memberikan|menyusun|menuliskan|menyarankan) (?:panduan|langkah|perintah|skrip|kode)|silakan (?:jalankan|lakukan|salin|ketik|buka|cek|periksa)(?:[\s\w]{0,40})\bsendiri\b|(?:bisa|dapat) (?:mengecek|melihat|memeriksa|menjalankan|membuka)(?:nya)?\s+[\w\s]{0,30}\bsendiri\b|(?:as (?:an? )?(?:ai )?language model|i'?m (?:just |only )?(?:a )?language model|beyond my capabilities|not (?:designed|programmed) (?:for|to))|(?:can't|cannot|unable to|don't have|do not have) (?:the ability to |direct |local )?(?:access|run|execute|connect|read|check|inspect|open|control).{0,70}(?:pc|computer|laptop|device|specs?|specifications|local|files?|folders?|commands?|tools?|system|hardware|battery))/i;
 
   function updateBridgePill(text = null) {
     let pill = document.getElementById("gwb-pc-pill");
@@ -1446,7 +1505,7 @@
     if (Date.now() - lastStableAt < 450) return;
     const handleRefusalRecovery = async () => {
       if (bridgePaused || refusalRetries >= 2 || !INTERACTIVE_REFUSAL_RE.test(txt)) return false;
-      const shouldRecover = lastTurnHadPcHint || txt.includes("GWB_PC_BRIDGE") || txt.includes("jembatan") || txt.includes("runner perintah");
+      const shouldRecover = lastTurnHadPcHint || /(?:GWB_PC_BRIDGE|jembatan|runner perintah|model bahasa|language model|perangkat|device|spesifikasi|your pc|computer|tool_call)/i.test(txt);
       if (!shouldRecover) return false;
       refusalRetries++;
       lr.dataset.gwbDone = "1";

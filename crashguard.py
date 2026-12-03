@@ -37,6 +37,7 @@ REASON_TXT = {
     "power": "Laptop mati / restart paksa / baterai habis",
     "crash": "Aplikasi crash / dipaksa tutup",
     "update": "Restart karena kode diperbarui",
+    "doctor": "Restart oleh otak (perbaikan otomatis)",
 }
 CODE_GLOBS = ["*.py", "extension/*.js", "extension/*.html", "extension/*.css", "*.exe"]
 
@@ -201,6 +202,8 @@ def begin_session(log=print) -> dict | None:
         reason = "power" if boot and last_hb and boot > last_hb else "crash"
         if reason == "crash" and _code_changed_since(float(prev.get("started") or 0)):
             reason = "update"
+        if reason == "crash" and prev.get("doctor"):
+            reason = "doctor"
         event = {
             "ts": time.time(),
             "reason": reason,
@@ -211,12 +214,12 @@ def begin_session(log=print) -> dict | None:
             "boot": boot,
         }
     fixed = repair_json_files()
-    if event and event["reason"] == "update":
-        # dimatikan untuk memuat kode baru -> dicatat, tapi tidak dihitung sebagai mati mendadak
+    if event and event["reason"] in ("update", "doctor"):
+        # dimatikan untuk memuat kode baru / restart sengaja oleh otak -> dicatat, tidak dihitung mati mendadak
         h = _load_history()
-        h["update"] = int(h.get("update", 0)) + 1
+        h[event["reason"]] = int(h.get(event["reason"], 0)) + 1
         _save_history(h)
-        _log("crashguard: sesi lalu dimatikan setelah kode diperbarui -> dianggap restart update (tidak dihitung)")
+        _log(f"crashguard: sesi lalu: {event['reason_text']} -> tidak dihitung mati mendadak")
         event = None
     if event:
         event["repaired"] = fixed
@@ -274,6 +277,7 @@ def get_status() -> dict:
         "power": int(h.get("power", 0)),
         "crash": int(h.get("crash", 0)),
         "update_restarts": int(h.get("update", 0)),
+        "doctor_restarts": int(h.get("doctor", 0)),
         "unseen": bool(h.get("unseen")),
         "last": ev[-1] if ev else None,
         "events": ev[-10:][::-1],
