@@ -83,7 +83,8 @@ DEFAULT_SETTINGS = {"mode": "auto", "enabled": {"0": True, "1": True, "2": True}
                     "hidden_browser": True, "auto_brave": True, "low_ram": True, "idle_sleep_min": 5,
                     "engine_mode": "webview2",
                     "obsidian_skills": True, "lan_access": False, "lan_token": "",
-                    "local_tools": True, "auto_recover": True, "auto_update": True}
+                    "local_tools": True, "auto_recover": True, "auto_update": True, "boot_sound": True,
+                    "done_notify": True, "done_sound": True}
 _browser_lock = asyncio.Lock()
 _rebind_callback = None
 
@@ -1021,6 +1022,31 @@ def _build_ask_attachment_parts(attachments: Any) -> tuple[list[dict[str, Any]],
     return parts, names
 
 
+def _notify_ask_done(status: str, out: dict[str, Any]) -> None:
+    """Fire non-blocking Windows tray notification when a Tanya Hermes session finishes."""
+    if status == "cancelled" or not S.settings.get("done_notify", True):
+        return
+    try:
+        clar = out.get("clarify") if isinstance(out, dict) else None
+        if isinstance(clar, dict) and clar.get("questions"):
+            title = "Gemini → Hermes · Butuh Pilihan"
+            q0 = (clar["questions"][0] or {}).get("question") or "Ada pertanyaan pilihan menunggu di Tanya Hermes."
+            msg = str(q0).strip()[:160]
+        elif status == "done" and out.get("ok"):
+            title = "Gemini → Hermes Selesai"
+            ans = str(out.get("answer") or "").strip()
+            ans = re.sub(r'(?m)^[ \t]*MEDIA:[^\n]*', '', ans).strip()
+            ans = re.sub(r'\s+', ' ', ans)
+            msg = (ans[:150] + "…") if len(ans) > 150 else (ans or "Jawaban sudah siap ditampilkan.")
+        else:
+            title = "Gemini → Hermes Gagal"
+            err = re.sub(r'\s+', ' ', str(out.get("error") or "Terjadi kendala saat memproses.")).strip()
+            msg = (err[:150] + "…") if len(err) > 150 else err
+        threading.Thread(target=local_tools._run_notify, args=(title, msg), daemon=True, name="gwb-done-notify").start()
+    except Exception:
+        pass
+
+
 def _prune_ask_jobs() -> None:
     finished = [k for k, v in _ASK_JOBS.items() if v.get("status") != "running"]
     if len(finished) <= 8:
@@ -1078,7 +1104,7 @@ async def ext_settings(req: Request):
                 S.settings["enabled"].setdefault(str(n), True)
     if isinstance(data.get("enabled"), dict):
         S.settings["enabled"].update({str(k): bool(v) for k, v in data["enabled"].items()})
-    for k in ("paused", "pin_tabs", "hidden_browser", "auto_brave", "low_ram", "obsidian_skills", "lan_access", "local_tools", "auto_recover", "auto_update"):
+    for k in ("paused", "pin_tabs", "hidden_browser", "auto_brave", "low_ram", "obsidian_skills", "lan_access", "local_tools", "auto_recover", "auto_update", "boot_sound", "done_notify", "done_sound"):
         if k in data:
             S.settings[k] = bool(data[k])
     if data.get("engine_mode") in ("webview2", "brave"):
@@ -1371,6 +1397,7 @@ async def ext_action(req: Request):
                 job["updated_at"] = time.time()
                 _ASK_TASKS.pop(req_id, None)
                 job_ev.set()
+                _notify_ask_done(job["status"], out)
             return out
 
         task = asyncio.create_task(_run_ask_job())
@@ -1831,7 +1858,7 @@ def collect_images(messages: list[dict], limit: int = 8) -> list[dict]:
         if resolved:
             if resolved["mime"].startswith("video/") and S.settings.get("video_mode", "frames") == "frames":
                 out.extend(_video_to_frames(resolved))
-            elif resolved["mime"] in ("audio/webm", "audio/ogg", "audio/wav", "audio/x-wav", "audio/wave"):
+            elif resolved["mime"] in ("audio/webm", "audio/ogg"):
                 out.append(_audio_to_mp3(resolved))
             else:
                 out.append(resolved)

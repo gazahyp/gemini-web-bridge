@@ -409,6 +409,118 @@ function renderBootSplash(s) {
   }
 }
 
+let _bootAudioCtx = null;
+let _bootSoundToken = 0;
+let _bootActiveOscs = [];
+
+function _bootSoundEnabled() {
+  if (state?.settings && typeof state.settings.boot_sound === "boolean") return state.settings.boot_sound;
+  try {
+    const v = localStorage.getItem("gwb_boot_sound");
+    if (v === "0") return false;
+  } catch (_) {}
+  return true;
+}
+
+function stopBootSound() {
+  _bootSoundToken++;
+  for (const osc of _bootActiveOscs) {
+    try { osc.stop(); } catch (_) {}
+  }
+  _bootActiveOscs = [];
+}
+
+function playBootSound(fast = false, force = false) {
+  if (!force && document.visibilityState === "hidden") return;
+  if (!force && !_bootSoundEnabled()) return;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  stopBootSound();
+  const tok = _bootSoundToken;
+  try {
+    if (!_bootAudioCtx || _bootAudioCtx.state === "closed") _bootAudioCtx = new AC();
+    const ctx = _bootAudioCtx;
+    const trigger = () => {
+      if (tok !== _bootSoundToken || ctx.state !== "running") return;
+      const t0 = ctx.currentTime + 0.02;
+      const master = ctx.createGain();
+      master.gain.setValueAtTime(0.24, t0);
+
+      const lpf = ctx.createBiquadFilter();
+      lpf.type = "lowpass";
+      lpf.frequency.setValueAtTime(4200, t0);
+
+      // Gentle airy echo tail
+      const delay = ctx.createDelay(0.4);
+      delay.delayTime.setValueAtTime(fast ? 0.085 : 0.125, t0);
+      const fb = ctx.createGain();
+      fb.gain.setValueAtTime(0.22, t0);
+      const wet = ctx.createGain();
+      wet.gain.setValueAtTime(0.28, t0);
+      const delayLpf = ctx.createBiquadFilter();
+      delayLpf.type = "lowpass";
+      delayLpf.frequency.setValueAtTime(2200, t0);
+
+      lpf.connect(master);
+      lpf.connect(delay);
+      delay.connect(delayLpf);
+      delayLpf.connect(fb);
+      fb.connect(delay);
+      delayLpf.connect(wet);
+      wet.connect(master);
+      master.connect(ctx.destination);
+
+      const note = (freq, startOff, dur, vol, type = "sine", slideFrom = null) => {
+        const s = t0 + startOff;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = type;
+        if (slideFrom) {
+          osc.frequency.setValueAtTime(slideFrom, s);
+          osc.frequency.exponentialRampToValueAtTime(freq, s + Math.min(0.08, dur * 0.35));
+        } else {
+          osc.frequency.setValueAtTime(freq, s);
+        }
+        g.gain.setValueAtTime(0.0001, s);
+        g.gain.linearRampToValueAtTime(vol, s + Math.min(0.028, dur * 0.2));
+        g.gain.exponentialRampToValueAtTime(0.0001, s + dur);
+        osc.connect(g);
+        g.connect(lpf);
+        osc.start(s);
+        osc.stop(s + dur + 0.03);
+        _bootActiveOscs.push(osc);
+      };
+
+      const k = fast ? 0.46 : 1.0;
+      // 1) Warm tile swell
+      note(261.63, 0.02 * k, 0.95 * k, 0.14, "sine", 220.0);
+      note(392.00, 0.06 * k, 0.95 * k, 0.09, "sine");
+
+      // 2) Crystalline logo assembly notes (ears -> bridge)
+      note(659.25, 0.34 * k, 0.42 * k, 0.13, "sine");
+      note(1318.51, 0.34 * k, 0.30 * k, 0.025, "triangle");
+      note(783.99, 0.48 * k, 0.45 * k, 0.14, "sine");
+      note(987.77, 0.82 * k, 0.48 * k, 0.13, "sine");
+      note(1174.66, 1.06 * k, 0.48 * k, 0.14, "sine");
+
+      // 3) Sparkle & shockwave bloom chord (Cmaj9 shimmer)
+      const hit = 1.30 * k;
+      const tail = fast ? 0.85 : 1.25;
+      note(523.25, hit, tail, 0.13, "sine");
+      note(783.99, hit + 0.01, tail, 0.11, "sine");
+      note(1318.51, hit + 0.02, tail * 0.95, 0.10, "sine");
+      note(1567.98, hit + 0.03, tail * 0.85, 0.075, "sine");
+      note(1572.50, hit + 0.03, tail * 0.85, 0.045, "sine");
+      note(2093.00, hit + 0.05, tail * 0.72, 0.032, "triangle");
+    };
+    if (ctx.state === "running") {
+      trigger();
+    } else {
+      ctx.resume().then(trigger).catch(() => {});
+    }
+  } catch (_) {}
+}
+
 function playBootSplash(force = false, fast = false) {
   const splash = $("#bootSplash");
   if (!splash) return;
@@ -420,6 +532,7 @@ function playBootSplash(force = false, fast = false) {
   if (fast) splash.classList.add("fast");
   void splash.offsetWidth;
   splash.classList.add("play");
+  playBootSound(fast, false);
   renderBootSplash(state);
 }
 
@@ -438,6 +551,7 @@ window.__gwbPlayOpen = (withSplash = false, fastSplash = false, skipBodyFade = f
 function closeWithAnim(notifyNative = true) {
   if (closingAnim) return;
   closingAnim = true;
+  stopBootSound();
   closeSelects();
   closeConnMenu();
   if (menuSlot !== null) closeMenu();
@@ -959,12 +1073,20 @@ function render() {
   renderUpdate(s.update);
   const au = $("#autoUpdate");
   if (au) au.checked = s.settings.auto_update !== false;
+  const dn = $("#doneNotify");
+  if (dn) dn.checked = s.settings.done_notify !== false;
+  const ds = $("#doneSound");
+  if (ds) ds.checked = s.settings.done_sound !== false;
   $("#hiddenBrowser").checked = s.settings.hidden_browser !== false;
   $("#lowRam").checked = s.settings.low_ram !== false;
   $("#localTools").checked = s.settings.local_tools !== false;
   const la = $("#lanAccess");
   if (la) la.checked = !!s.settings.lan_access;
   $("#autoRecover").checked = s.settings.auto_recover !== false;
+  const bs = $("#bootSound");
+  const bsOn = s.settings.boot_sound !== false;
+  if (bs) bs.checked = bsOn;
+  try { localStorage.setItem("gwb_boot_sound", bsOn ? "1" : "0"); } catch (_) {}
   $("#obsidianSkills").checked = s.settings.obsidian_skills !== false;
   const cn = s.connectivity;
   const staleBanner = $("#connStale");
@@ -2851,6 +2973,54 @@ function setAskLoadingUi({ reqId, isCont = false, voice = null } = {}) {
   saveAskUiState({ voice: askVoiceMeta });
 }
 
+let _chimeCtx = null;
+let lastChimeReqId = "";
+
+function unlockAudioChime() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    if (!_chimeCtx || _chimeCtx.state === "closed") _chimeCtx = new Ctx();
+    if (_chimeCtx.state === "suspended") _chimeCtx.resume().catch(() => {});
+    return _chimeCtx;
+  } catch (_) {
+    return null;
+  }
+}
+
+function playDoneChime(kind = "ok", reqId = "") {
+  if (state?.settings?.done_sound === false) return;
+  if (reqId && reqId === lastChimeReqId) return;
+  if (reqId) lastChimeReqId = reqId;
+  const ctx = unlockAudioChime();
+  if (!ctx) return;
+  const notes = kind === "err"
+    ? [[329.63, 0, 0.14], [246.94, 0.12, 0.22]]
+    : kind === "clarify"
+      ? [[587.33, 0, 0.12], [880.0, 0.1, 0.22]]
+      : [[523.25, 0, 0.11], [659.25, 0.085, 0.13], [783.99, 0.17, 0.28]];
+  const startPlay = () => {
+    const t0 = ctx.currentTime + 0.015;
+    notes.forEach(([freq, off, dur]) => {
+      try {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = kind === "err" ? "triangle" : "sine";
+        osc.frequency.setValueAtTime(freq, t0 + off);
+        gain.gain.setValueAtTime(0.0001, t0 + off);
+        gain.gain.exponentialRampToValueAtTime(kind === "err" ? 0.06 : 0.075, t0 + off + 0.018);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + off + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t0 + off);
+        osc.stop(t0 + off + dur + 0.02);
+      } catch (_) {}
+    });
+  };
+  if (ctx.state === "suspended") ctx.resume().then(startPlay).catch(() => {});
+  else startPlay();
+}
+
 function applyAskResult(r, { isCont = false, hasAudio = false, voiceMeta = null, instant = false, clearInput = true } = {}) {
   const qEl = $("#hermesQ");
   const box = $("#hermesAnsBox"), meta = $("#hermesAnsMeta"), body = $("#hermesAnsText"), mediaEl = $("#hermesAnsMedia");
@@ -2876,6 +3046,7 @@ function applyAskResult(r, { isCont = false, hasAudio = false, voiceMeta = null,
     }
     if (meta) meta.textContent = "Gagal lewat Gemini → Hermes";
     if (body) body.textContent = r?.error || "Tidak ada respons";
+    if (!instant) playDoneChime("err", hermesReqId);
     saveAskUiState();
     return;
   }
@@ -2889,8 +3060,11 @@ function applyAskResult(r, { isCont = false, hasAudio = false, voiceMeta = null,
     if (clearInput && qEl && !isCont) qEl.value = "";
     if (Array.isArray(r.messages)) hermesConvoMsgs = r.messages;
     openClarify(r);
+    if (!instant) {
+      playDoneChime("clarify", hermesReqId);
+      refresh();
+    }
     saveAskUiState();
-    if (!instant) refresh();
     return;
   }
   showPanelSmooth(box);
@@ -2910,7 +3084,10 @@ function applyAskResult(r, { isCont = false, hasAudio = false, voiceMeta = null,
   lastAskMedia = Array.isArray(r.media) ? r.media : null;
   if (clearInput && qEl && !isCont) qEl.value = "";
   saveAskUiState({ media: lastAskMedia });
-  if (!instant) refresh();
+  if (!instant) {
+    playDoneChime("ok", hermesReqId);
+    refresh();
+  }
 }
 
 function pollAskJob(reqId, voiceMeta = null) {
@@ -3488,6 +3665,7 @@ document.addEventListener("paste", (ev) => {
 
 async function sendAskHermes(contMessages = null, voiceAttach = null) {
   if (hermesBusy) return;
+  unlockAudioChime();
   const qEl = $("#hermesQ");
   const isCont = Array.isArray(contMessages) && contMessages.length > 0;
   const hasAudio = !!(voiceAttach && voiceAttach.audio_data);
@@ -3615,7 +3793,23 @@ document.addEventListener("change", (ev) => {
     return;
   }
   if (t.id === "autoRecover") return setSettings({ auto_recover: t.checked }, t.checked ? "Pulihkan otomatis aktif" : "Pulihkan otomatis mati");
+  if (t.id === "bootSound") {
+    try { localStorage.setItem("gwb_boot_sound", t.checked ? "1" : "0"); } catch (_) {}
+    if (t.checked) playBootSound(true, true);
+    else stopBootSound();
+    return setSettings({ boot_sound: t.checked }, t.checked ? "Suara animasi awal aktif" : "Suara animasi awal dimatikan");
+  }
   if (t.id === "autoUpdate") return setSettings({ auto_update: t.checked }, t.checked ? "Cek update otomatis aktif" : "Cek update otomatis mati");
+  if (t.id === "doneNotify") return setSettings({ done_notify: t.checked }, t.checked ? "Notifikasi selesai aktif" : "Notifikasi selesai mati");
+  if (t.id === "doneSound") {
+    if (t.checked) {
+      if (!state) state = { settings: {} };
+      if (!state.settings) state.settings = {};
+      state.settings.done_sound = true;
+      playDoneChime("ok");
+    }
+    return setSettings({ done_sound: t.checked }, t.checked ? "Suara efek selesai aktif" : "Suara efek selesai mati");
+  }
   if (t.id === "obsidianSkills") return setSettings({ obsidian_skills: t.checked }, t.checked ? "Skill Obsidian aktif" : "Skill Obsidian nonaktif");
   if (t.id === "idleSleep") return setSettings({ idle_sleep_min: Number(t.value) }, Number(t.value) ? `Tidur otomatis setelah ${t.value} mnt` : "Tidur otomatis dimatikan");
   if (t.id === "pinTabs") return setSettings({ pin_tabs: t.checked });
@@ -3788,11 +3982,20 @@ initTooltips();
 initSmoothScroll();
 window.addEventListener("resize", () => { syncModeThumb(true); syncAcctLockRing(true); });
 let isSoftReload = false;
+const isTrayPreload = location.search.includes("tray=1");
+if (isTrayPreload) {
+  try { history.replaceState(null, "", location.pathname); } catch (_) {}
+}
 try {
   isSoftReload = sessionStorage.getItem("gwb_soft_reload") === "1";
   if (isSoftReload) sessionStorage.removeItem("gwb_soft_reload");
 } catch (_) {}
-window.__gwbPlayOpen(true, isSoftReload, isSoftReload);
+if (isTrayPreload) {
+  splashDone = true;
+  $("#bootSplash")?.classList.add("out");
+} else {
+  window.__gwbPlayOpen(true, isSoftReload, isSoftReload);
+}
 render();
 refresh().then(() => {
   if (!state?.accounts?.some((a) => a.email) && !state?.needs_captcha) {

@@ -427,6 +427,13 @@ class WebViewEngine:
 
             def _on_loaded(_a=acct, _w=w, _ev=ev):
                 apply_dark_chrome(_w, self.icon_ico, toolwindow=True)
+                try:
+                    nat = getattr(_w, "native", None)
+                    cw = getattr(getattr(nat, "webview", None), "CoreWebView2", None)
+                    if cw is not None:
+                        cw.IsMuted = True
+                except Exception:
+                    pass
                 self._inject(_w)
                 _ev.set()
 
@@ -1141,10 +1148,12 @@ class WebViewEngine:
                         "mode": job.get("mode"),
                         "images": job.get("images") or [],
                     }
-                # Video/GIF attachments: Gemini builds a thumbnail with a <video> element, which never decodes
-                # in a hidden WebView2 (chip stuck on "Memuat gambar"). Make the window visible but off-screen.
-                stealth = (not show) and any(str(it.get("mime", "")).startswith("video/") or str(it.get("mime", "")) == "image/gif"
-                                             for it in (job.get("images") or []) if isinstance(it, dict))
+                # Video/Audio/GIF attachments: Gemini renders upload preview/media elements that can stall
+                # or get timer-throttled in a hidden WebView2. Reveal off-screen during upload/run.
+                stealth = (not show) and any(
+                    str(it.get("mime", "")).startswith(("video/", "audio/")) or str(it.get("mime", "")) == "image/gif"
+                    for it in (job.get("images") or []) if isinstance(it, dict)
+                )
                 if stealth:
                     try:
                         w.move(-32000, -32000)

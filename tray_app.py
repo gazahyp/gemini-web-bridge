@@ -662,6 +662,7 @@ def main():
 
     win_holder: list[webview.Window | None] = [None]
     visible_flag = [not start_hidden]
+    played_open_splash = [not start_hidden]
     quitting = [False]
     anim_seq = [0]
 
@@ -732,7 +733,10 @@ def main():
         except Exception:
             pass
         try:
-            w.evaluate_js("window.__gwbPlayOpen && window.__gwbPlayOpen()")
+            first_open = not played_open_splash[0]
+            played_open_splash[0] = True
+            js_call = "window.__gwbPlayOpen && window.__gwbPlayOpen(true, true)" if first_open else "window.__gwbPlayOpen && window.__gwbPlayOpen()"
+            w.evaluate_js(js_call)
         except Exception:
             pass
 
@@ -849,7 +853,7 @@ def main():
     api = PopupApi(hide_popup, drag_begin, drag_move, drag_end)
     win = webview.create_window(
         "Gemini Web Bridge",
-        url=f"http://127.0.0.1:{server.PORT}/ui",
+        url=f"http://127.0.0.1:{server.PORT}/ui{'?tray=1' if start_hidden else ''}",
         js_api=api,
         width=WIN_W,
         height=WIN_H,
@@ -1133,6 +1137,15 @@ def main():
                 flags = w32.win32.NIF_INFO
                 if getattr(ic, "_icon_handle", None):
                     flags |= w32.win32.NIF_ICON
+                try:
+                    play_snd = bool(server.S.settings.get("done_sound", True))
+                    # When popup is visible, WebAudio chime handles sound cleanly without double-dinging.
+                    silent_balloon = (not play_snd) or bool(visible_flag[0])
+                except Exception:
+                    silent_balloon = False
+                info_flags = (0x00000004 | 0x00000020) if balloon_icon else 0  # NIIF_USER | NIIF_LARGE_ICON
+                if silent_balloon:
+                    info_flags |= 0x00000010  # NIIF_NOSOUND
                 nid = w32.win32.NOTIFYICONDATAW(
                     cbSize=ctypes.sizeof(w32.win32.NOTIFYICONDATAW),
                     hWnd=ic._hwnd,
@@ -1141,7 +1154,7 @@ def main():
                     hIcon=getattr(ic, "_icon_handle", 0) or 0,
                     szInfo=msg,
                     szInfoTitle=ttl,
-                    dwInfoFlags=(0x00000004 | 0x00000020) if balloon_icon else 0,  # NIIF_USER | NIIF_LARGE_ICON
+                    dwInfoFlags=info_flags,
                     hBalloonIcon=balloon_icon,
                 )
                 if not w32.win32.Shell_NotifyIcon(w32.win32.NIM_MODIFY, nid):
@@ -1230,7 +1243,7 @@ def main():
     WEBVIEW_DATA.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault(
         "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-        "--mute-audio --disable-background-networking --disable-sync "
+        "--autoplay-policy=no-user-gesture-required --disable-background-networking --disable-sync "
         "--disable-features=BackForwardCache,Translate,OptimizationHints,MediaRouter,"
         "CalculateNativeWinOcclusion,msEdgeSidebarV2Feature",
     )
