@@ -301,25 +301,25 @@ if ((Test-VenvHealthy) -and -not $Force) {
     if (Test-Path $VenvPy) { Warn '.venv rusak / home Python hilang' } else { Warn '.venv belum ada' }
     if ($Check) { Bad '.venv perlu dibuat ulang (jalankan tanpa -Check)' }
     else {
-        $base = Find-BasePython
-        if (-not $base) {
+        $pyBase = Find-BasePython
+        if (-not $pyBase) {
             Warn "Python >= $MinPy tidak ditemukan, coba winget..."
             $wg = Get-Command winget.exe -ErrorAction SilentlyContinue
             if ($wg) {
                 & $wg.Source install --id Python.Python.3.13 -e --scope user --silent --accept-package-agreements --accept-source-agreements | Out-Host
-                $base = Find-BasePython
+                $pyBase = Find-BasePython
             }
         }
-        if (-not $base) { Bad "Python >= $MinPy tidak ada. Install dari python.org lalu jalankan lagi (atau set GWB_PYTHON=path\python.exe)."; }
+        if (-not $pyBase) { Bad "Python >= $MinPy tidak ada. Install dari python.org lalu jalankan lagi (atau set GWB_PYTHON=path\python.exe)."; }
         else {
-            Info "pakai Python $($base.Version) di $($base.Exe)"
+            Info "pakai Python $($pyBase.Version) di $($pyBase.Exe)"
             if (Test-Path $VenvDir) {
                 if (Stop-Bridge) { $needRestart = $true }
                 $bak = "$VenvDir.bak-$(Get-Date -Format yyyyMMdd-HHmmss)"
                 Rename-Item $VenvDir $bak
                 Info "venv lama dipindah ke $bak"
             }
-            & $base.Exe -m venv $VenvDir
+            & $pyBase.Exe -m venv $VenvDir
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path $VenvPy)) { Bad 'gagal membuat .venv' }
             else { Ok ".venv dibuat (Python $(Get-PyVersion $VenvPy))"; $Force = $true }
         }
