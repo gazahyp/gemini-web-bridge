@@ -123,6 +123,23 @@
       <textarea id="hermesQ" rows="2" placeholder="Kirim pertanyaan atau tugas ke Hermes…"></textarea>
       <button class="mini-btn primary ask-send" id="hermesSend" data-tip="Kirim (Ctrl+Enter)"></button>
     </div>
+    <div class="clarify-box" id="clarifyBox" hidden>
+      <div class="clarify-head">
+        <span class="clarify-qic" aria-hidden="true">?</span>
+        <span class="clarify-q" id="clarifyTitle"></span>
+        <span class="clarify-badge" id="clarifyMultiBadge" hidden>Multi-select</span>
+        <div class="clarify-nav" id="clarifyNav" hidden>
+          <button type="button" class="clarify-nav-btn" id="clarifyPrev" aria-label="Pertanyaan sebelumnya">←</button>
+          <span class="clarify-idx" id="clarifyIdx">1/1</span>
+          <button type="button" class="clarify-nav-btn" id="clarifyNext" aria-label="Pertanyaan berikutnya">→</button>
+        </div>
+      </div>
+      <div class="clarify-list" id="clarifyChoices"></div>
+      <div class="clarify-foot">
+        <button type="button" class="clarify-skip" id="clarifySkip">Skip</button>
+        <button type="button" class="mini-btn primary clarify-cont" id="clarifyContinue">Continue ↵</button>
+      </div>
+    </div>
     <div class="ask-ans" id="hermesAnsBox" hidden>
       <div class="ask-ans-head">
         <span class="ask-ans-meta" id="hermesAnsMeta"></span>

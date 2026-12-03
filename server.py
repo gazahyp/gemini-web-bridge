@@ -1009,36 +1009,62 @@ async def ext_action(req: Request):
         res = await sync_hermes(force=True)
         return {"ok": True, "hermes": res}
     if act == "ask_hermes":
-        q = str(data.get("question") or "").strip()
-        if not q:
-            return {"ok": False, "error": "Pertanyaan kosong"}
         via_gemini = bool(data.get("via_gemini"))
         sid = str(data.get("session_id") or "").strip()
         if via_gemini:
-            msgs = [
-                {
-                    "role": "system",
-                    "content": (
-                        "Kamu terhubung dengan Hermes Agent melalui tool `gwb_ask_hermes`. "
-                        "Gunakan tool `gwb_ask_hermes` untuk mengirim pertanyaan berikut ke Hermes "
-                        "(jangan jawab sendiri sebelum bertanya ke Hermes lewat `gwb_ask_hermes`), "
-                        "lalu sampaikan jawaban Hermes dengan jelas kepada pengguna."
-                    ),
-                },
-                {"role": "user", "content": q},
-            ]
+            raw_msgs = data.get("messages")
+            if isinstance(raw_msgs, list) and raw_msgs:
+                msgs = raw_msgs
+            else:
+                q = str(data.get("question") or "").strip()
+                if not q:
+                    return {"ok": False, "error": "Pertanyaan kosong"}
+                msgs = [
+                    {
+                        "role": "system",
+                        "content": (
+                            "Kamu terhubung dengan Hermes Agent melalui tool `gwb_ask_hermes`, dan juga punya tool `clarify` untuk menampilkan kartu pilihan bernomor (single/multi-select) ke pengguna. "
+                            "Jika pertanyaan masih ambigu atau butuh pilihan dari pengguna (atau pengguna meminta pertanyaan pilihan), panggil `clarify` dulu; jika sudah jelas, gunakan `gwb_ask_hermes` untuk bertanya ke Hermes lalu sampaikan jawabannya."
+                        ),
+                    },
+                    {"role": "user", "content": q},
+                ]
             t0 = time.perf_counter()
             try:
                 model = str(data.get("model") or DEFAULT_ALIAS)
-                text, _calls = await generate(model, msgs, None, allow_local=True)
+                text, calls = await generate(model, msgs, [_POPUP_CLARIFY_TOOL], allow_local=True, force_local=True)
+                ms = round((time.perf_counter() - t0) * 1000, 1)
+                clar = next((c for c in (calls or []) if (c.get("function") or {}).get("name") == "clarify"), None)
+                if clar:
+                    try:
+                        cargs = json.loads((clar.get("function") or {}).get("arguments") or "{}")
+                    except Exception:
+                        cargs = {}
+                    cargs = _normalize_clarify_args(cargs)
+                    return {
+                        "ok": True,
+                        "via_gemini": True,
+                        "clarify": {
+                            "call_id": clar.get("id") or "call_clarify",
+                            "assistant_text": text,
+                            "questions": cargs.get("questions") or [],
+                            "tool_calls": calls,
+                        },
+                        "messages": msgs,
+                        "ms": ms,
+                    }
                 return {
                     "ok": True,
                     "via_gemini": True,
                     "answer": text,
-                    "ms": round((time.perf_counter() - t0) * 1000, 1),
+                    "messages": msgs,
+                    "ms": ms,
                 }
             except Exception as e:
                 return {"ok": False, "via_gemini": True, "error": str(e)}
+        q = str(data.get("question") or "").strip()
+        if not q:
+            return {"ok": False, "error": "Pertanyaan kosong"}
         res = await asyncio.to_thread(local_tools.ask_hermes, q, sid)
         _log_tool_exec(acct, "gwb_ask_hermes", {"question": q}, res, float(res.get("ms") or 0))
         return res
@@ -1541,26 +1567,43 @@ def _content_to_text(content, include_img_hash: bool = False) -> str:
     return "\n".join(parts)
 
 
-def _compact_tool(t: dict) -> str:
-    fn = t.get("function", t)
-    name = fn.get("name", "?")
-    desc = (fn.get("description") or "").strip().replace("\n", " ")
-    if len(desc) > 350:
-        desc = desc[:350] + "…"
-    params = fn.get("parameters") or {}
-    props = params.get("properties") or {}
-    req = set(params.get("required") or [])
-    plist = []
+def _fmt_props(props: dict, req: set[str], indent: str = "    ", depth: int = 0) -> list[str]:
+    lines = []
     for k, v in props.items():
         v = v if isinstance(v, dict) else {}
         typ = v.get("type", "any")
         if isinstance(typ, list):
             typ = "|".join(map(str, typ))
         pd = (v.get("description") or "").replace("\n", " ")
-        if len(pd) > 110:
-            pd = pd[:110] + "…"
+        if len(pd) > 140:
+            pd = pd[:140] + "…"
         enum_s = f" one of {v['enum']}" if v.get("enum") else ""
-        plist.append(f"    - {k}{'' if k in req else '?'}: {typ}{enum_s}{(' — ' + pd) if pd else ''}")
+        lines.append(f"{indent}- {k}{'' if k in req else '?'}: {typ}{enum_s}{(' — ' + pd) if pd else ''}")
+        if depth < 2:
+            if typ == "array" and isinstance(v.get("items"), dict):
+                it = v["items"]
+                if isinstance(it.get("properties"), dict):
+                    ireq = set(it.get("required") or [])
+                    lines.extend(_fmt_props(it["properties"], ireq, indent + "    ", depth + 1))
+                elif it.get("type"):
+                    lines.append(f"{indent}    (items: {it['type']})")
+            elif typ == "object" and isinstance(v.get("properties"), dict):
+                oreq = set(v.get("required") or [])
+                lines.extend(_fmt_props(v["properties"], oreq, indent + "    ", depth + 1))
+    return lines
+
+
+def _compact_tool(t: dict) -> str:
+    fn = t.get("function", t)
+    name = fn.get("name", "?")
+    desc = (fn.get("description") or "").strip().replace("\n", " ")
+    max_d = 750 if name in ("clarify", "ask_question") else 380
+    if len(desc) > max_d:
+        desc = desc[:max_d] + "…"
+    params = fn.get("parameters") or {}
+    props = params.get("properties") or {}
+    req = set(params.get("required") or [])
+    plist = _fmt_props(props, req)
     return f"- {name}: {desc}\n" + ("\n".join(plist) if plist else "    (no parameters)")
 
 
@@ -1650,6 +1693,36 @@ _BRIDGE_SKILL_TOOLS = [
         },
     },
 ]
+
+_POPUP_CLARIFY_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "clarify",
+        "description": (
+            "Ask the user 1-5 structured single-select, multi-select, or free-text questions in an interactive numbered card UI when choices or clarification are needed. Put the recommended option FIRST in choices (max 4 choices per question; UI adds Other automatically)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "questions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 5,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "question": {"type": "string", "description": "Question text only (do not number options inside question)"},
+                            "choices": {"type": "array", "items": {"type": "string"}, "maxItems": 4, "description": "Up to 4 short clickable choices (recommended first); omit for free-text"},
+                            "multi_select": {"type": "boolean", "description": "True to allow picking multiple choices"},
+                        },
+                        "required": ["question"],
+                    },
+                }
+            },
+            "required": ["questions"],
+        },
+    },
+}
 
 
 def _skills_enabled() -> bool:
@@ -1824,10 +1897,15 @@ def build_full_prompt(messages: list[dict], tools: list[dict] | None, include_lo
     # Put tool rules & schemas RIGHT before # YOUR TURN so long system prompts never bury them.
     if eff_tools:
         out.append(TOOL_RULES + "\n".join(_compact_tool(t) for t in eff_tools))
+        has_clarify = any(((t.get("function") or t).get("name") == "clarify") for t in eff_tools)
+        clar_note = (
+            " If you need user confirmation, preferences, or choices and `clarify` is available, emit a `clarify` ```tool_call``` with `questions: [{question, choices (max 4, best first), multi_select}]` instead of listing numbered text options."
+            if has_clarify else ""
+        )
         out.append(
             "# YOUR TURN\n"
             f"Remember: {runner_lbl} executes your ```tool_call``` JSON blocks locally — you never need direct PC access yourself, and there is no tool quota limit. "
-            "If the user wants files created/edited/read, folders checked, Obsidian notes accessed, MCP tools called, or commands/scripts executed, emit the ```tool_call``` JSON block(s) NOW; otherwise answer normally (without an [ASSISTANT] label)."
+            "If the user wants files created/edited/read, folders checked, Obsidian notes accessed, MCP tools called, or commands/scripts executed, emit the ```tool_call``` JSON block(s) NOW; otherwise answer normally (without an [ASSISTANT] label)." + clar_note
         )
     else:
         out.append("# YOUR TURN\nReply as the assistant to the latest message (do not write an [ASSISTANT] label).")
@@ -1924,6 +2002,41 @@ def _decode_items(s: str) -> list:
     return items
 
 
+def _normalize_clarify_args(args: dict) -> dict:
+    """Normalize LLM variations into strict Hermes clarify schema (<=5 questions, <=4 choices)."""
+    if not isinstance(args, dict):
+        return {"questions": []}
+    qs = args.get("questions")
+    if not isinstance(qs, list) and args.get("question"):
+        qs = [args]
+    if not isinstance(qs, list):
+        return args
+    norm = []
+    for item in qs[:5]:
+        if not isinstance(item, dict):
+            continue
+        q_txt = str(item.get("question") or item.get("text") or item.get("prompt") or "").strip()
+        if not q_txt:
+            continue
+        raw_ch = item.get("choices") if "choices" in item else item.get("options")
+        choices: list[str] = []
+        if isinstance(raw_ch, list):
+            for c in raw_ch:
+                s = str((c.get("label") or c.get("text") or "") if isinstance(c, dict) else (c or "")).strip()
+                if s:
+                    choices.append(s[:195])
+                if len(choices) >= 4:
+                    break
+        multi = bool(item.get("multi_select") if "multi_select" in item else item.get("multiSelect", False))
+        entry: dict = {"question": q_txt}
+        if choices:
+            entry["choices"] = choices
+            if multi:
+                entry["multi_select"] = True
+        norm.append(entry)
+    return {"questions": norm}
+
+
 def parse_tool_calls(text: str, tool_names: set[str]):
     t = text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
     calls, spans = [], []
@@ -1941,6 +2054,8 @@ def parse_tool_calls(text: str, tool_names: set[str]):
             args = it.get("arguments", it.get("parameters", {}))
             if isinstance(args, str):
                 args = _loads_loose(args) or {}
+            if it["name"] == "clarify" and isinstance(args, dict):
+                args = _normalize_clarify_args(args)
             calls.append({"id": "call_" + uuid.uuid4().hex[:24], "type": "function",
                           "function": {"name": it["name"], "arguments": json.dumps(args, ensure_ascii=False)}})
             got = True
@@ -2131,10 +2246,10 @@ def pick_account(model: str, sticky: int | None) -> list[int]:
     )
 
 
-async def generate(model: str, messages: list[dict], tools: list[dict] | None, allow_local: bool = True):
+async def generate(model: str, messages: list[dict], tools: list[dict] | None, allow_local: bool = True, force_local: bool = False):
     S.last_activity = time.time()
     S.sleeping = False
-    use_local = (not tools) and allow_local and _local_tools_enabled()
+    use_local = (force_local or (not tools)) and allow_local and _local_tools_enabled()
     # on demand: dedicated bot Brave closed/sleeping -> launch (hidden by default), then wait for the extension
     wait_s = 40
     eng = active_engine()

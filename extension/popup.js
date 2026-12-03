@@ -1593,50 +1593,169 @@ document.addEventListener("click", async (ev) => {
   }
   if (b.id === "hermesClear") {
     hermesSessionId = "";
+    clarifyState = null;
+    if ($("#clarifyBox")) $("#clarifyBox").hidden = true;
     const box = $("#hermesAnsBox");
     if (box) box.hidden = true;
     if ($("#hermesAnsText")) $("#hermesAnsText").textContent = "";
     toast("Sesi Hermes direset");
     return;
   }
+  if (b.id === "clarifyPrev" && clarifyState) {
+    if (clarifyState.idx > 0) { clarifyState.idx--; renderClarify(); }
+    return;
+  }
+  if (b.id === "clarifyNext" && clarifyState) {
+    if (clarifyState.idx < clarifyState.questions.length - 1) { clarifyState.idx++; renderClarify(); }
+    return;
+  }
+  if (b.dataset.cidx !== undefined && clarifyState) {
+    const i = clarifyState.idx, ci = Number(b.dataset.cidx);
+    const qObj = clarifyState.questions[i];
+    const multi = !!qObj.multi_select;
+    const sel = clarifyState.selected[i] || (clarifyState.selected[i] = new Set());
+    if (multi) {
+      if (sel.has(ci)) sel.delete(ci); else sel.add(ci);
+    } else {
+      sel.clear();
+      sel.add(ci);
+      clarifyState.otherText[i] = "";
+    }
+    renderClarify();
+    return;
+  }
+  if (b.id === "clarifySkip" && clarifyState) return submitClarify(true);
+  if (b.id === "clarifyContinue" && clarifyState) return submitClarify(false);
   if (b.id === "clearLog") { await api("/ext/action", { action: "clear_log" }); refresh(); }
 });
 
 let hermesMode = "gemini";
 let hermesSessionId = "";
 let hermesBusy = false;
+let clarifyState = null;
 
-async function sendAskHermes() {
+function openClarify(r) {
+  const c = r.clarify || {};
+  const qs = Array.isArray(c.questions) ? c.questions : [];
+  if (!qs.length) return;
+  clarifyState = {
+    call_id: c.call_id || "call_clarify",
+    assistant_text: c.assistant_text || "",
+    tool_calls: c.tool_calls || [],
+    messages: Array.isArray(r.messages) ? r.messages : [],
+    questions: qs,
+    idx: 0,
+    selected: qs.map(() => new Set()),
+    otherText: qs.map(() => ""),
+  };
+  if ($("#clarifyBox")) $("#clarifyBox").hidden = false;
+  if ($("#hermesAnsBox")) $("#hermesAnsBox").hidden = true;
+  renderClarify();
+}
+
+function renderClarify() {
+  const box = $("#clarifyBox");
+  if (!box || !clarifyState) return;
+  const qs = clarifyState.questions, i = clarifyState.idx, q = qs[i];
+  $("#clarifyTitle").textContent = q.question || "";
+  const multi = !!q.multi_select;
+  $("#clarifyMultiBadge").hidden = !multi;
+  const nav = $("#clarifyNav");
+  nav.hidden = qs.length <= 1;
+  if (qs.length > 1) {
+    $("#clarifyIdx").textContent = `${i + 1}/${qs.length}`;
+    $("#clarifyPrev").disabled = i <= 0;
+    $("#clarifyNext").disabled = i >= qs.length - 1;
+  }
+  const list = $("#clarifyChoices");
+  const choices = Array.isArray(q.choices) ? q.choices : [];
+  const sel = clarifyState.selected[i] || new Set();
+  const otherVal = clarifyState.otherText[i] || "";
+  let html = choices.map((ch, ci) => {
+    const label = (choices.length >= 2 && ci === 0 && !/\(Recommended\)/i.test(ch)) ? `${ch} (Recommended)` : ch;
+    return `<button type="button" class="clarify-opt${sel.has(ci) ? " on" : ""}" data-cidx="${ci}">` +
+      `<span class="clarify-num">${ci + 1}</span>` +
+      `<span class="clarify-opt-txt">${esc(label)}</span>` +
+      `</button>`;
+  }).join("");
+  const otherNum = choices.length + 1;
+  html += `<div class="clarify-other-wrap${otherVal.trim() ? " on" : ""}">` +
+    `<span class="clarify-num">${otherNum}</span>` +
+    `<input type="text" id="clarifyOtherInput" placeholder="Other (write your answer)" value="${esc(otherVal)}" />` +
+    `</div>`;
+  list.innerHTML = html;
+  const contBtn = $("#clarifyContinue");
+  if (contBtn) contBtn.textContent = (i < qs.length - 1) ? "Next →" : "Continue ↵";
+}
+
+async function submitClarify(skipped) {
+  if (!clarifyState || hermesBusy) return;
+  if (!skipped && clarifyState.idx < clarifyState.questions.length - 1) {
+    clarifyState.idx++;
+    renderClarify();
+    return;
+  }
+  const st = clarifyState;
+  const responses = st.questions.map((q, idx) => {
+    const choices = Array.isArray(q.choices) ? q.choices : [];
+    if (skipped) return { question: q.question, choices_offered: choices, status: "skipped", user_response: null };
+    const picked = [...(st.selected[idx] || [])].sort((a, b) => a - b).map((ci) => choices[ci]).filter(Boolean);
+    const typed = (st.otherText[idx] || "").trim();
+    if (typed) picked.push(typed);
+    if (!picked.length) return { question: q.question, choices_offered: choices, status: "skipped", user_response: null };
+    return {
+      question: q.question,
+      choices_offered: choices,
+      status: "answered",
+      user_response: q.multi_select ? picked : picked[0],
+    };
+  });
+  const toolResult = { responses, outcome: skipped ? "cancelled" : "submitted" };
+  const msgs = [
+    ...st.messages,
+    { role: "assistant", content: st.assistant_text || "", tool_calls: st.tool_calls },
+    { role: "tool", tool_call_id: st.call_id, name: "clarify", content: JSON.stringify(toolResult) },
+  ];
+  clarifyState = null;
+  if ($("#clarifyBox")) $("#clarifyBox").hidden = true;
+  await sendAskHermes(msgs);
+}
+
+async function sendAskHermes(contMessages = null) {
   if (hermesBusy) return;
   const qEl = $("#hermesQ");
-  const q = (qEl?.value || "").trim();
-  if (!q) { toast("Tulis pertanyaan dulu"); qEl?.focus(); return; }
+  const isCont = Array.isArray(contMessages) && contMessages.length > 0;
+  const q = isCont ? "" : (qEl?.value || "").trim();
+  if (!isCont && !q) { toast("Tulis pertanyaan dulu"); qEl?.focus(); return; }
   const btn = $("#hermesSend"), box = $("#hermesAnsBox"), meta = $("#hermesAnsMeta"), body = $("#hermesAnsText");
   hermesBusy = true;
+  if (!isCont && $("#clarifyBox")) { clarifyState = null; $("#clarifyBox").hidden = true; }
   if (btn) { btn.disabled = true; btn.innerHTML = icon("loader", "spin") + "Kirim"; }
   if (qEl) qEl.disabled = true;
   if (box) { box.hidden = false; box.classList.remove("is-err"); }
-  const viaGem = hermesMode === "gemini";
+  const viaGem = isCont || hermesMode === "gemini";
   if (meta) meta.textContent = viaGem ? "Gemini → Hermes memproses…" : "Hermes memproses…";
   if (body) body.textContent = "Menunggu balasan…";
   try {
-    const r = await api("/ext/action", {
-      action: "ask_hermes",
-      question: q,
-      via_gemini: viaGem,
-      session_id: viaGem ? "" : hermesSessionId,
-    });
+    const payload = isCont
+      ? { action: "ask_hermes", via_gemini: true, messages: contMessages }
+      : { action: "ask_hermes", question: q, via_gemini: viaGem, session_id: viaGem ? "" : hermesSessionId };
+    const r = await api("/ext/action", payload);
     if (!r || !r.ok) {
       if (box) box.classList.add("is-err");
       if (meta) meta.textContent = viaGem ? "Gagal lewat Gemini → Hermes" : "Hermes gagal menjawab";
       if (body) body.textContent = r?.error || "Tidak ada respons";
+    } else if (r.clarify && Array.isArray(r.clarify.questions) && r.clarify.questions.length) {
+      if (qEl && !isCont) qEl.value = "";
+      openClarify(r);
+      refresh();
     } else {
       if (!viaGem && r.session_id) hermesSessionId = r.session_id;
       const secs = r.ms ? ` (${(r.ms / 1000).toFixed(1).replace(".", ",")}d)` : "";
       const sess = (!viaGem && hermesSessionId) ? " · sesi aktif" : "";
       if (meta) meta.textContent = (viaGem ? "Gemini → Hermes" : "Hermes") + secs + sess;
       if (body) body.textContent = r.answer || "(kosong)";
-      if (qEl) qEl.value = "";
+      if (qEl && !isCont) qEl.value = "";
       refresh();
     }
   } catch (e) {
@@ -1650,10 +1769,27 @@ async function sendAskHermes() {
   }
 }
 
+document.addEventListener("input", (ev) => {
+  if (ev.target?.id === "clarifyOtherInput" && clarifyState) {
+    const i = clarifyState.idx;
+    clarifyState.otherText[i] = ev.target.value;
+    const qObj = clarifyState.questions[i];
+    if (!qObj?.multi_select && ev.target.value.trim()) {
+      clarifyState.selected[i].clear();
+      document.querySelectorAll("#clarifyChoices .clarify-opt.on").forEach((el) => el.classList.remove("on"));
+    }
+    ev.target.closest(".clarify-other-wrap")?.classList.toggle("on", !!ev.target.value.trim());
+  }
+});
+
 document.addEventListener("keydown", (ev) => {
   if (ev.target?.id === "hermesQ" && ev.key === "Enter" && (ev.ctrlKey || !ev.shiftKey)) {
     ev.preventDefault();
     sendAskHermes();
+  }
+  if (ev.target?.id === "clarifyOtherInput" && ev.key === "Enter") {
+    ev.preventDefault();
+    submitClarify(false);
   }
 });
 
