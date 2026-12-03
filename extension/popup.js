@@ -365,6 +365,13 @@ function renderBootSplash(s) {
       if (row.children[2] && row.children[2].textContent !== st.tag) row.children[2].textContent = st.tag;
     });
   }
+  const progBar = $("#bootProg span");
+  if (progBar) {
+    const doneN = steps.filter((x) => x.cls === "done").length;
+    const actN = steps.filter((x) => x.cls === "active" || x.cls === "warn").length;
+    const pct = Math.min(100, Math.max(14, Math.round(((doneN + actN * 0.45) / steps.length) * 100)));
+    progBar.style.width = `${pct}%`;
+  }
 
   if (acctsEl) {
     const key = emails.map((a) => `${a.index}:${a.email}:${a.state}:${a.enabled}`).join("|");

@@ -7,8 +7,14 @@
 <body>
   <div class="boot-splash" id="bootSplash" aria-hidden="true">
     <div class="boot-core">
-      <div class="boot-glow"></div>
-      <svg class="boot-logo" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <div class="boot-stage">
+        <div class="boot-glow"></div>
+        <div class="boot-ring" aria-hidden="true"></div>
+        <div class="boot-ripple" aria-hidden="true"></div>
+        <div class="boot-particles" aria-hidden="true">
+          <i></i><i></i><i></i><i></i><i></i><i></i>
+        </div>
+        <svg class="boot-logo" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
         <defs>
           <linearGradient id="gwbTileGrad" x1="40" y1="80" x2="472" y2="492" gradientUnits="userSpaceOnUse">
             <stop offset="0%" stop-color="#4285f4" />
@@ -36,10 +42,12 @@
         <path class="bp-sparkle" filter="url(#gwbStarGlow)" fill="#ffffff"
           d="M 256 132 Q 256 250 374 250 Q 256 250 256 368 Q 256 250 138 250 Q 256 250 256 132 Z" />
       </svg>
+      </div>
       <div class="boot-brand">
         <div class="boot-title">Gemini Web Bridge</div>
         <div class="boot-sub" id="bootSub">Menghubungkan sistem…</div>
       </div>
+      <div class="boot-prog" id="bootProg" aria-hidden="true"><span></span></div>
       <div class="boot-steps" id="bootSteps"></div>
       <div class="boot-accts" id="bootAccts"></div>
     </div>
