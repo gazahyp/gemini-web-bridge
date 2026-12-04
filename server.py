@@ -1580,6 +1580,61 @@ def _ask_hermes_status_summary() -> dict[str, Any] | None:
     }
 
 
+def _setup_client_config(client: str) -> dict[str, Any]:
+    """Auto-configure local AI client (hermes, openbot, cursor/openai) without clipboard copy."""
+    base_url = f"http://127.0.0.1:{PORT}/v1"
+    if client == "hermes":
+        res = hermes_sync.sync_hermes(force=True)
+        return {"ok": True, "client": "hermes", "message": "Hermes Desktop otomatis dikonfigurasi", "detail": res}
+
+    if client == "openbot":
+        appdata = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+        ob_dir = appdata / "OpenBot"
+        if not ob_dir.exists():
+            return {"ok": False, "error": "Folder OpenBot belum ditemukan di PC ini"}
+        cfg_file = ob_dir / "openbot-custom-providers-v1.json"
+        try:
+            doc = json.loads(cfg_file.read_text(encoding="utf-8")) if cfg_file.exists() else {"version": 1, "providers": []}
+        except Exception:
+            doc = {"version": 1, "providers": []}
+        provs = doc.setdefault("providers", [])
+        model_ids = [
+            "gemini-web-auto",
+            "gemini-web-hydrogen", "gemini-web-hydrogen-low", "gemini-web-hydrogen-medium", "gemini-web-hydrogen-high",
+            "gemini-web-neon", "gemini-web-neon-low", "gemini-web-neon-medium", "gemini-web-neon-high",
+        ]
+        models_arr = [{"id": mid, "name": mid, "reasoningEfforts": "minimal low medium high"} for mid in model_ids]
+        existing = next((p for p in provs if str(p.get("baseUrl") or "").startswith(f"http://127.0.0.1:{PORT}") or p.get("id") in ("gemini-web-bridge", "gemini")), None)
+        if existing is not None:
+            existing["baseUrl"] = base_url
+            existing["models"] = models_arr
+            if not existing.get("harness"):
+                existing["harness"] = "pi"
+        else:
+            provs.append({"id": "gemini-web-bridge", "name": "Gemini Web Bridge", "baseUrl": base_url, "models": models_arr, "harness": "pi"})
+        cfg_file.write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+        return {"ok": True, "client": "openbot", "message": f"OpenBot otomatis disetup ({len(models_arr)} model)", "path": str(cfg_file)}
+
+    if client in ("openai", "cursor"):
+        cursor_dir = Path.home() / ".cursor"
+        if not cursor_dir.exists():
+            return {"ok": False, "error": "Folder ~/.cursor belum ditemukan di PC ini"}
+        mcp_file = cursor_dir / "mcp.json"
+        try:
+            doc = json.loads(mcp_file.read_text(encoding="utf-8")) if mcp_file.exists() else {"mcpServers": {}}
+        except Exception:
+            doc = {"mcpServers": {}}
+        servers = doc.setdefault("mcpServers", {})
+        py_exe = str(HERE / ".venv" / "Scripts" / "python.exe")
+        if not Path(py_exe).exists():
+            py_exe = sys.executable
+        servers["gemini_web_bridge"] = {"command": py_exe, "args": [str(HERE / "gwb_mcp.py")]}
+        mcp_file.write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+        return {"ok": True, "client": "cursor", "message": "Cursor MCP otomatis disetup", "path": str(mcp_file)}
+
+    return {"ok": False, "error": f"Klien tidak dikenal: {client}"}
+
+
 def _startup_vbs_path() -> Path:
     appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
     return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Gemini Web Bridge.vbs"
@@ -1866,6 +1921,9 @@ async def ext_action(req: Request):
     if act == "sync_hermes":
         res = await sync_hermes(force=True)
         return {"ok": True, "hermes": res}
+    if act == "setup_client":
+        client = str(data.get("client") or "").strip().lower()
+        return await asyncio.to_thread(_setup_client_config, client)
     if act == "request_admin":
         return await asyncio.to_thread(local_tools.execute, "gwb_privileges", {"action": "request_admin"})
     if act == "stop_account":

@@ -4594,23 +4594,24 @@ $("#presetSeg")?.addEventListener("click", (ev) => {
 
 $("#cfgPresetBar")?.addEventListener("click", async (ev) => {
   const btn = ev.target.closest("button[data-cfg]");
-  if (!btn) return;
-  const url = state?.connectivity?.local_url || "http://127.0.0.1:38480/v1";
+  if (!btn || btn.disabled) return;
   const kind = btn.dataset.cfg;
-  let txt = url;
-  if (kind === "hermes") {
-    try { await api("/ext/action", { action: "sync_hermes" }); } catch (_) {}
-    txt = JSON.stringify({ provider: "gemini-web-bridge", base_url: url, api_key: "local-bridge", model: "gemini-web-auto" }, null, 2);
-  } else if (kind === "openbot") {
-    txt = `Base URL: ${url}\nAPI Key: local-bridge\nModels: gemini-web-auto, gemini-web-neon-medium, gemini-web-hydrogen-medium`;
-  } else {
-    txt = JSON.stringify({ baseURL: url, apiKey: "local-bridge", model: "gemini-web-auto" }, null, 2);
+  btn.disabled = true;
+  try {
+    const r = await api("/ext/action", { action: "setup_client", client: kind });
+    if (r?.ok) {
+      btn.classList.add("copied");
+      setTimeout(() => btn.classList.remove("copied"), 1500);
+      toast(r.message || `${btn.textContent.trim()} berhasil disetup`);
+      if (kind === "hermes") refresh();
+    } else {
+      toast(r?.error || `Gagal setup ${btn.textContent.trim()}`);
+    }
+  } catch (_) {
+    toast(`Gagal setup ${btn.textContent.trim()}: server tidak merespons`);
+  } finally {
+    btn.disabled = false;
   }
-  await navigator.clipboard.writeText(txt).catch(() => {});
-  btn.classList.add("copied");
-  setTimeout(() => btn.classList.remove("copied"), 1400);
-  toast(kind === "hermes" ? "Hermes disetup & konfig disalin" : `Setup ${btn.textContent.trim()} disalin`);
-  if (kind === "hermes") refresh();
 });
 
 paintStatic();
