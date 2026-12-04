@@ -91,6 +91,9 @@ class State:
             "logged_in": False, "email": "", "name": "", "tier": "",
             "current_model": "", "models": [], "last_seen": 0.0, "error": "",
         }
+        self.gpt_accounts: dict[int, dict] = {0: dict(self.gpt_account)}
+        self.gpt_cooldown: dict[int, float] = {}
+        self.gpt_rr = 0
         self.gpt_stats: dict = {"ok": 0, "fail": 0, "chars_in": 0, "chars_out": 0}
         self.last_activity = time.time()
         self.sleeping = False
@@ -100,7 +103,7 @@ SETTINGS_FILE = HERE / "settings.json"
 DEFAULT_SETTINGS = {"mode": "auto", "enabled": {"0": True, "1": True, "2": True}, "paused": False,
                     "account_efforts": {},
                     "preset_mode": "balanced", "compact_threshold": 14000, "no_thought_timeout_s": 45,
-                    "cooldown_min": 30, "pin_tabs": True, "slots": [0], "slots_manual": False,
+                    "cooldown_min": 30, "pin_tabs": True, "slots": [0], "gpt_slots": [0], "slots_manual": False,
                     "removed_slots": [], "hidden_browser": True, "auto_brave": True, "low_ram": True, "idle_sleep_min": 5,
                     "engine_mode": "webview2",
                     "obsidian_skills": True, "memory_bridge": True, "lan_access": False, "lan_token": "",
@@ -1363,6 +1366,15 @@ async def status():
                 "busy": bool(getattr(eng, "gpt_busy_accts", None)) if eng is not None else False,
                 "stats": S.gpt_stats,
                 "models_api": gpt_base_model_ids(),
+                "accounts": [
+                    {
+                        "index": idx,
+                        **(S.gpt_accounts.get(idx) or {"index": idx, "logged_in": False, "email": "", "name": "", "tier": "", "error": ""}),
+                        "busy": (idx in getattr(eng, "gpt_busy_accts", set())) if eng is not None else False,
+                        "cooldown_s": max(0, int(S.gpt_cooldown.get(idx, 0) - now)),
+                    }
+                    for idx in gpt_slots()
+                ],
             },
             "active_jobs": active_jobs,
             "ask_hermes": _ask_hermes_status_summary(),
@@ -2058,29 +2070,57 @@ async def ext_action(req: Request):
         eng = active_engine()
         if eng is None:
             return {"ok": False, "error": "WebView2 engine tidak aktif"}
-        await asyncio.to_thread(eng.submit_job, {"id": f"gpto_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_GPT_OPEN", "url": data.get("url")}, 15)
-        return {"ok": True}
+        await asyncio.to_thread(eng.submit_job, {"id": f"gpto_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_GPT_OPEN", "account": acct, "url": data.get("url")}, 35)
+        return {"ok": True, "account": acct}
     if act == "gpt_refresh":
         eng = active_engine()
         if eng is None:
             return {"ok": False, "error": "WebView2 engine tidak aktif"}
-        res = await asyncio.to_thread(eng.submit_job, {"id": f"gptr_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_GPT_REFRESH", "show": bool(data.get("show"))}, 60)
+        res = await asyncio.to_thread(eng.submit_job, {"id": f"gptr_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_GPT_REFRESH", "account": acct, "show": bool(data.get("show"))}, 60)
         return res
+    if act == "gpt_add_account":
+        eng = active_engine()
+        if eng is None:
+            return {"ok": False, "error": "WebView2 engine tidak aktif"}
+        cur = gpt_slots()
+        new_idx = (max(cur) + 1) if cur else 0
+        if new_idx not in cur:
+            cur.append(new_idx)
+        S.settings["gpt_slots"] = cur
+        S.gpt_accounts.setdefault(new_idx, {"index": new_idx, "logged_in": False, "email": "", "name": "", "tier": "", "error": ""})
+        save_settings()
+        await asyncio.to_thread(eng.submit_job, {"id": f"gpta_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_GPT_OPEN", "account": new_idx}, 35)
+        return {"ok": True, "account": new_idx, "slots": cur}
+    if act == "gpt_remove_account":
+        if acct <= 0:
+            return {"ok": False, "error": "Akun utama #1 tidak bisa dihapus"}
+        cur = [s for s in gpt_slots() if s != acct]
+        S.settings["gpt_slots"] = cur or [0]
+        S.gpt_accounts.pop(acct, None)
+        S.gpt_cooldown.pop(acct, None)
+        save_settings()
+        eng = active_engine()
+        if eng is not None:
+            await asyncio.to_thread(eng.submit_job, {"id": f"gptd_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_GPT_DROP", "account": acct}, 10)
+        return {"ok": True, "slots": S.settings["gpt_slots"]}
     if act == "gpt_stop":
         eng = active_engine()
         if eng is not None:
-            await asyncio.to_thread(eng.submit_job, {"id": f"gpts_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_GPT_STOP", "account": 0}, 5)
+            await asyncio.to_thread(eng.submit_job, {"id": f"gpts_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_GPT_STOP", "account": acct}, 5)
         return {"ok": True}
     if act == "gpt_test":
         t0 = time.time()
         try:
-            res = await run_job(0, "Balas singkat dengan tepat: OK", None, True, mode={"model": "auto"}, images=[], provider="chatgpt")
+            res = await run_job(acct, "Balas singkat dengan tepat: OK", None, True, mode={"model": "auto"}, images=[], provider="chatgpt")
             if not res.get("ok"):
                 return {"ok": False, "error": res.get("error") or "ChatGPT Web gagal", "dt": round(time.time() - t0, 2)}
-            S.gpt_account["logged_in"] = True
-            S.gpt_account["error"] = ""
-            S.gpt_account["last_seen"] = time.time()
-            return {"ok": True, "reply": (res.get("text") or "").strip()[:300], "dt": round(time.time() - t0, 2)}
+            rec = S.gpt_accounts.setdefault(acct, {"index": acct})
+            rec["logged_in"] = True
+            rec["error"] = ""
+            rec["last_seen"] = time.time()
+            if acct == 0:
+                S.gpt_account.update(rec)
+            return {"ok": True, "account": acct, "reply": (res.get("text") or "").strip()[:300], "dt": round(time.time() - t0, 2)}
         except Exception as e:
             return {"ok": False, "error": str(e), "dt": round(time.time() - t0, 2)}
     if act == "stop_ask_hermes":
@@ -4064,6 +4104,33 @@ def gpt_base_model_ids() -> list[str]:
     return list(GPT_MODEL_IDS)
 
 
+def gpt_slots() -> list[int]:
+    raw = S.settings.get("gpt_slots") or [0]
+    out: list[int] = []
+    for x in raw:
+        try:
+            xi = int(x)
+            if xi >= 0 and xi not in out:
+                out.append(xi)
+        except Exception:
+            pass
+    return out or [0]
+
+
+def pick_gpt_accounts(sticky_acct: int | None = None) -> list[int]:
+    now = time.time()
+    all_slots = gpt_slots()
+    ready = [i for i in all_slots if S.gpt_cooldown.get(i, 0) <= now]
+    pool = ready or all_slots
+    if len(pool) > 1:
+        rot = S.gpt_rr % len(pool)
+        pool = pool[rot:] + pool[:rot]
+        S.gpt_rr += 1
+    if sticky_acct is not None and sticky_acct in pool:
+        pool = [sticky_acct] + [i for i in pool if i != sticky_acct]
+    return pool
+
+
 def base_model_ids() -> list[str]:
     ids = [f"{DEFAULT_ALIAS}-auto"]
     for m in ("hydrogen", "neon"):
@@ -4701,30 +4768,45 @@ async def _generate_gpt(
     if conv and (int(conv.get("turns") or 1) >= 8 or any(m.get("role") == "assistant" for m in delta)):
         conv, delta = None, None
 
-    cont = conv is not None and bool(conv.get("chat_url"))
-    if cont:
-        prompt, extra_files = build_fitted_delta_prompt(delta, tools, include_local=use_local, image_hint=False, allow_tools=allow_tools)
-        if not prompt.strip():
-            cont = False
-    if not cont:
-        prompt, extra_files = build_fitted_full_prompt(messages, tools, include_local=use_local, image_hint=False, allow_tools=allow_tools, lean_mode=False)
-    imgs = [*(await asyncio.to_thread(collect_images, delta if cont else messages)), *extra_files]
-
+    sticky_acct = conv["account"] if conv else None
+    order = pick_gpt_accounts(sticky_acct)
+    last_err = "ChatGPT Web gagal"
+    res = None
+    used_acct = order[0]
+    cont = False
+    prompt = ""
     t0 = time.time()
-    res = await run_job(
-        0,
-        prompt,
-        conv["chat_url"] if cont else None,
-        not cont,
-        mode=gpt_mode(model),
-        images=imgs,
-        provider="chatgpt",
-    )
-    dt = time.time() - t0
-    if not res.get("ok"):
+    for acct in order:
+        cont = conv is not None and conv.get("account") == acct and bool(conv.get("chat_url"))
+        if cont:
+            prompt, extra_files = build_fitted_delta_prompt(delta, tools, include_local=use_local, image_hint=False, allow_tools=allow_tools)
+            if not prompt.strip():
+                cont = False
+        if not cont:
+            prompt, extra_files = build_fitted_full_prompt(messages, tools, include_local=use_local, image_hint=False, allow_tools=allow_tools, lean_mode=False)
+        imgs = [*(await asyncio.to_thread(collect_images, delta if cont else messages)), *extra_files]
+
+        t0 = time.time()
+        res = await run_job(
+            acct,
+            prompt,
+            conv["chat_url"] if cont else None,
+            not cont,
+            mode=gpt_mode(model),
+            images=imgs,
+            provider="chatgpt",
+        )
+        if res.get("ok"):
+            used_acct = acct
+            break
+        last_err = res.get("error") or "ChatGPT Web gagal"
         S.gpt_stats["fail"] = int(S.gpt_stats.get("fail") or 0) + 1
-        err = res.get("error") or "ChatGPT Web gagal"
-        raise RuntimeError(err)
+        if "limit" in last_err.lower() or "429" in last_err:
+            S.gpt_cooldown[acct] = time.time() + 1800
+        elif len(order) > 1:
+            S.gpt_cooldown[acct] = time.time() + 90
+    if not res or not res.get("ok"):
+        raise RuntimeError(last_err)
 
     text = res.get("text") or ""
     media_items = res.get("media") or []
@@ -4737,9 +4819,12 @@ async def _generate_gpt(
     S.gpt_stats["ok"] = int(S.gpt_stats.get("ok") or 0) + 1
     S.gpt_stats["chars_in"] = int(S.gpt_stats.get("chars_in") or 0) + len(prompt)
     S.gpt_stats["chars_out"] = int(S.gpt_stats.get("chars_out") or 0) + len(clean)
-    S.gpt_account["logged_in"] = True
-    S.gpt_account["error"] = ""
-    S.gpt_account["last_seen"] = time.time()
+    rec = S.gpt_accounts.setdefault(used_acct, {"index": used_acct})
+    rec["logged_in"] = True
+    rec["error"] = ""
+    rec["last_seen"] = time.time()
+    if used_acct == 0:
+        S.gpt_account.update(rec)
 
     cu = str(res.get("chatUrl") or "").split("?")[0].strip()
     if cu and not calls:
@@ -4750,7 +4835,7 @@ async def _generate_gpt(
             conv["chat_url"] = cu
             conv["ts"] = time.time()
         else:
-            S.convs.append({"hashes": new_hashes, "account": 0, "provider": "chatgpt", "chat_url": cu, "turns": 1, "ts": time.time()})
+            S.convs.append({"hashes": new_hashes, "account": used_acct, "provider": "chatgpt", "chat_url": cu, "turns": 1, "ts": time.time()})
         save_convs()
     return clean, calls
 

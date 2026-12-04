@@ -139,32 +139,66 @@
   }
 
   async function fetchAccountMeta() {
-    const meta = { email: "", name: "", tier: "", loggedIn: false };
+    const meta = { email: "", name: "", tier: "", loggedIn: false, accessToken: "", apiModels: [] };
     try {
-      const r = await fetch("/backend-api/me", { credentials: "include" });
-      if (r.ok) {
-        const d = await r.json();
-        meta.loggedIn = !!(d?.id || d?.email);
-        meta.email = d?.email || "";
-        meta.name = d?.name || d?.email?.split("@")?.[0] || "";
+      const rs = await fetch("/api/auth/session", { credentials: "include" });
+      if (rs.ok) {
+        const ds = await rs.json();
+        meta.accessToken = ds?.accessToken || "";
+        if (ds?.user) {
+          meta.loggedIn = true;
+          meta.email = ds.user.email || "";
+          meta.name = ds.user.name || ds.user.email?.split("@")?.[0] || "";
+        }
       }
     } catch (_) {}
+
+    const hdrs = meta.accessToken ? { Authorization: `Bearer ${meta.accessToken}` } : {};
     try {
-      const r2 = await fetch("/backend-api/accounts/check/v4-2023-04-27", { credentials: "include" });
+      const r = await fetch("/backend-api/me", { credentials: "include", headers: hdrs });
+      if (r.ok) {
+        const d = await r.json();
+        meta.loggedIn = !!(d?.id || d?.email || meta.loggedIn);
+        meta.email = d?.email || meta.email;
+        meta.name = d?.name || meta.name || d?.email?.split("@")?.[0] || "";
+      }
+    } catch (_) {}
+
+    try {
+      const r2 = await fetch("/backend-api/accounts/check/v4-2023-04-27", { credentials: "include", headers: hdrs });
       if (r2.ok) {
         const d2 = await r2.json();
         const accts = d2?.accounts || {};
         for (const k of Object.keys(accts)) {
           const ent = accts[k]?.entitlement;
           const plan = String(ent?.subscription_plan || "").toLowerCase();
+          if (!plan) continue;
+          if (plan.includes("enterprise")) { meta.tier = "enterprise"; break; }
+          if (plan.includes("edu")) { meta.tier = "edu"; break; }
           if (plan.includes("pro")) { meta.tier = "pro"; break; }
-          if (plan.includes("plus")) { meta.tier = "plus"; break; }
           if (plan.includes("team")) { meta.tier = "team"; break; }
+          if (plan.includes("plus")) { meta.tier = "plus"; break; }
           if (plan.includes("go")) { meta.tier = "go"; break; }
           if (plan.includes("free") && !meta.tier) meta.tier = "free";
         }
       }
     } catch (_) {}
+
+    try {
+      const rm = await fetch("/backend-api/models?history_and_training_disabled=false", { credentials: "include", headers: hdrs });
+      if (rm.ok) {
+        const dm = await rm.json();
+        const arr = Array.isArray(dm?.models) ? dm.models : [];
+        for (const m of arr) {
+          const slug = String(m?.slug || "").trim();
+          const title = String(m?.title || slug).trim();
+          if (slug && !meta.apiModels.some((x) => x.slug === slug)) {
+            meta.apiModels.push({ slug, title });
+          }
+        }
+      }
+    } catch (_) {}
+
     try {
       const prof = document.querySelector('button[data-testid="profile-button"], button[aria-label*="profil" i], button[aria-label*="profile" i]');
       if (prof && !meta.name) {
@@ -195,6 +229,12 @@
     const meta = await fetchAccountMeta();
     const dom = detectTierAndModel();
     const models = [];
+    if (Array.isArray(meta.apiModels)) {
+      for (const m of meta.apiModels) {
+        const s = String(m?.slug || "").trim();
+        if (s && !models.includes(s)) models.push(s);
+      }
+    }
     try {
       const sw = document.querySelector(
         'button[data-testid="model-switcher-dropdown-button"], button[aria-label*="Model selector"]'

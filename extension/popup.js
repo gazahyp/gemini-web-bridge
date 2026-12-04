@@ -5272,9 +5272,17 @@ let lastGptModelsKey = "";
 let gptAutoProbed = false;
 
 function applyProviderTab(prov) {
-  activeProvider = prov === "chatgpt" ? "chatgpt" : "gemini";
+  const next = prov === "chatgpt" ? "chatgpt" : "gemini";
+  const changed = next !== activeProvider;
+  activeProvider = next;
   try { localStorage.setItem("gwb_provider", activeProvider); } catch (_) {}
   document.body.classList.toggle("provider-gpt", activeProvider === "chatgpt");
+  if (changed) {
+    document.body.classList.remove("prov-anim");
+    void document.body.offsetWidth;
+    document.body.classList.add("prov-anim");
+    setTimeout(() => document.body.classList.remove("prov-anim"), 320);
+  }
   const panel = $("#gptPanel");
   if (panel) panel.hidden = activeProvider !== "chatgpt";
   document.querySelectorAll("#providerTabs .ptab").forEach((b) => {
@@ -5286,44 +5294,117 @@ function applyProviderTab(prov) {
   renderGptPanel();
   if (activeProvider === "chatgpt" && !gptAutoProbed && state && !state.gpt?.logged_in && !state.gpt?.busy) {
     gptAutoProbed = true;
-    api("/ext/action", { action: "gpt_refresh" }).then(() => { if (typeof refresh === "function") refresh(); }).catch(() => {});
+    api("/ext/action", { action: "gpt_refresh", account: 0 }).then(() => { if (typeof refresh === "function") refresh(); }).catch(() => {});
   }
 }
 
+let lastGptAcctsKey = "";
+
 function renderGptPanel() {
   const g = state?.gpt || {};
-  if (activeProvider === "chatgpt" && !gptAutoProbed && state && !g.logged_in && !g.busy && !g.last_seen) {
+  const accts = Array.isArray(g.accounts) && g.accounts.length
+    ? g.accounts
+    : [{ index: 0, logged_in: g.logged_in, name: g.name, email: g.email, tier: g.tier, busy: g.busy, error: g.error }];
+  const anyReady = accts.some((a) => a.logged_in);
+  if (activeProvider === "chatgpt" && !gptAutoProbed && state && !anyReady && !g.busy && !g.last_seen) {
     gptAutoProbed = true;
-    api("/ext/action", { action: "gpt_refresh" }).then(() => { if (typeof refresh === "function") refresh(); }).catch(() => {});
+    api("/ext/action", { action: "gpt_refresh", account: 0 }).then(() => { if (typeof refresh === "function") refresh(); }).catch(() => {});
   }
   const dot = $("#gptTabDot");
   if (dot) {
-    dot.classList.toggle("ok", !!g.logged_in && !g.needs_login && !g.needs_captcha);
+    dot.classList.toggle("ok", anyReady && !g.needs_captcha);
     dot.classList.toggle("warn", !!(g.needs_login || g.needs_captcha));
   }
   const pill = $("#gptStatePill");
   if (pill) {
+    const readyCount = accts.filter((a) => a.logged_in).length;
     pill.textContent = g.busy ? "Sedang berjalan…"
       : g.needs_captcha ? "Perlu Verifikasi"
-      : g.needs_login ? "Perlu Login"
-      : g.logged_in ? "Siap" : "Belum dicek";
+      : readyCount ? `${readyCount}/${accts.length} Siap`
+      : g.needs_login ? "Perlu Login" : "Belum dicek";
   }
   const tierPill = $("#gptTierPill");
   if (tierPill) {
-    const t = String(g.tier || "").toUpperCase();
+    const t = String(accts[0]?.tier || g.tier || "").toUpperCase();
     tierPill.hidden = !t;
     tierPill.textContent = t;
   }
   const sub = $("#gptSub");
   if (sub) {
-    if (g.logged_in) {
-      const who = g.email || g.name || "Akun ChatGPT aktif";
-      const cur = g.current_model ? ` · Model tab: ${g.current_model}` : "";
-      sub.textContent = `${who}${cur}`;
-    } else if (g.error) {
-      sub.textContent = g.error;
-    } else {
-      sub.textContent = "Klik 'Buka Tab / Login' untuk masuk chatgpt.com, lalu 'Cek Akun'";
+    sub.textContent = `${accts.length} akun · rotasi otomatis saat limit`;
+  }
+
+  const listEl = $("#gptAcctsList");
+  if (listEl) {
+    const aKey = JSON.stringify(accts.map((a) => [a.index, !!a.logged_in, a.name || "", a.email || "", a.tier || "", !!a.busy, a.cooldown_s || 0, a.error || ""]));
+    if (aKey !== lastGptAcctsKey) {
+      lastGptAcctsKey = aKey;
+      listEl.innerHTML = accts.map((a) => {
+        const idx = Number(a.index || 0);
+        const label = a.email || a.name || `Akun ChatGPT #${idx + 1}`;
+        const st = a.busy ? "Berjalan…" : a.cooldown_s > 0 ? `Jeda ${a.cooldown_s}d` : a.logged_in ? "Siap" : "Perlu Login";
+        const tierBadge = a.tier ? `<span class="tier-pill">${String(a.tier).toUpperCase()}</span>` : "";
+        const delBtn = idx > 0 ? `<button type="button" class="mini-pill danger" data-gpt-del="${idx}">Hapus</button>` : "";
+        return `<div class="gpt-acct-card">
+          <div class="gpt-acct-top">
+            <div class="gpt-acct-name"><span class="gpt-acct-idx">#${idx + 1}</span><span>${esc(label)}</span>${tierBadge}</div>
+            <span class="pill">${st}</span>
+          </div>
+          <div class="gpt-acct-btns">
+            <button type="button" class="mini-pill primary" data-gpt-open="${idx}">Buka Tab / Login</button>
+            <button type="button" class="mini-pill" data-gpt-check="${idx}">Cek</button>
+            <button type="button" class="mini-pill" data-gpt-test="${idx}">Tes</button>
+            ${delBtn}
+          </div>
+        </div>`;
+      }).join("");
+      listEl.querySelectorAll("[data-gpt-open]").forEach((b) => b.addEventListener("click", async () => {
+        const idx = Number(b.dataset.gptOpen);
+        try {
+          await api("/ext/action", { action: "gpt_open", account: idx });
+          toast(`Tab ChatGPT #${idx + 1} dibuka`);
+        } catch (e) { toast("Gagal: " + (e?.message || e)); }
+      }));
+      listEl.querySelectorAll("[data-gpt-check]").forEach((b) => b.addEventListener("click", async () => {
+        const idx = Number(b.dataset.gptCheck);
+        const note = $("#gptNote");
+        b.disabled = true;
+        if (note) { note.hidden = false; note.classList.remove("err"); note.textContent = `Memeriksa akun #${idx + 1}…`; }
+        try {
+          const r = await api("/ext/action", { action: "gpt_refresh", account: idx });
+          if (note) {
+            note.classList.toggle("err", !r?.ok);
+            note.textContent = r?.ok ? `Akun #${idx + 1} siap: ${r.email || r.name || "ChatGPT"}` : (r?.error || "Belum login");
+          }
+          if (typeof refresh === "function") await refresh();
+        } catch (e) {
+          if (note) { note.classList.add("err"); note.textContent = e?.message || String(e); }
+        } finally { b.disabled = false; }
+      }));
+      listEl.querySelectorAll("[data-gpt-test]").forEach((b) => b.addEventListener("click", async () => {
+        const idx = Number(b.dataset.gptTest);
+        const note = $("#gptNote");
+        b.disabled = true;
+        if (note) { note.hidden = false; note.classList.remove("err"); note.textContent = `Menguji ChatGPT #${idx + 1}…`; }
+        try {
+          const r = await api("/ext/action", { action: "gpt_test", account: idx });
+          if (note) {
+            note.classList.toggle("err", !r?.ok);
+            note.textContent = r?.ok ? `Tes #${idx + 1} sukses (${r.dt}s): ${r.reply || "OK"}` : `Tes #${idx + 1} gagal: ${r?.error || "error"}`;
+          }
+          if (typeof refresh === "function") await refresh();
+        } catch (e) {
+          if (note) { note.classList.add("err"); note.textContent = e?.message || String(e); }
+        } finally { b.disabled = false; }
+      }));
+      listEl.querySelectorAll("[data-gpt-del]").forEach((b) => b.addEventListener("click", async () => {
+        const idx = Number(b.dataset.gptDel);
+        try {
+          await api("/ext/action", { action: "gpt_remove_account", account: idx });
+          toast(`Akun ChatGPT #${idx + 1} dihapus`);
+          if (typeof refresh === "function") await refresh();
+        } catch (e) { toast("Gagal menghapus: " + (e?.message || e)); }
+      }));
     }
   }
   const grid = $("#gptModelsGrid");
@@ -5356,49 +5437,15 @@ document.querySelectorAll("#providerTabs .ptab[data-prov]").forEach((b) => {
   });
 });
 
-$("#gptOpenBtn")?.addEventListener("click", async () => {
-  try {
-    await api("/ext/action", { action: "gpt_open" });
-    toast("Tab ChatGPT dibuka — silakan login/verifikasi jika diminta");
-  } catch (e) {
-    toast("Gagal membuka tab ChatGPT: " + (e?.message || e));
-  }
-});
-
-$("#gptRefreshBtn")?.addEventListener("click", async () => {
-  const note = $("#gptNote");
-  const btn = $("#gptRefreshBtn");
+$("#gptAddBtn")?.addEventListener("click", async () => {
+  const btn = $("#gptAddBtn");
   if (btn) btn.disabled = true;
-  if (note) { note.hidden = false; note.classList.remove("err"); note.textContent = "Memeriksa akun & model ChatGPT…"; }
   try {
-    const r = await api("/ext/action", { action: "gpt_refresh" });
-    if (r?.ok) {
-      if (note) note.textContent = `Terhubung: ${r.email || r.name || "ChatGPT"}${r.tier ? " (" + r.tier.toUpperCase() + ")" : ""}`;
-    } else {
-      if (note) { note.classList.add("err"); note.textContent = r?.error || "Belum login ChatGPT"; }
-    }
+    const r = await api("/ext/action", { action: "gpt_add_account" });
+    toast(`Akun ChatGPT #${Number(r?.account ?? 1) + 1} dibuat — silakan login`);
     if (typeof refresh === "function") await refresh();
   } catch (e) {
-    if (note) { note.hidden = false; note.classList.add("err"); note.textContent = e?.message || String(e); }
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-});
-
-$("#gptTestBtn")?.addEventListener("click", async () => {
-  const note = $("#gptNote");
-  const btn = $("#gptTestBtn");
-  if (btn) btn.disabled = true;
-  if (note) { note.hidden = false; note.classList.remove("err"); note.textContent = "Mengirim tes ke ChatGPT Web…"; }
-  try {
-    const r = await api("/ext/action", { action: "gpt_test" });
-    if (r?.ok) {
-      if (note) note.textContent = `Tes sukses (${r.dt}s): ${r.reply || "OK"}`;
-    } else {
-      if (note) { note.classList.add("err"); note.textContent = `Tes gagal (${r?.dt || 0}s): ${r?.error || "error"}`; }
-    }
-  } catch (e) {
-    if (note) { note.hidden = false; note.classList.add("err"); note.textContent = e?.message || String(e); }
+    toast("Gagal menambah akun: " + (e?.message || e));
   } finally {
     if (btn) btn.disabled = false;
   }

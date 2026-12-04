@@ -1,0 +1,326 @@
+"""Isolated WebView2 worker process for additional ChatGPT Web accounts (slot >= 1)."""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import ctypes.wintypes as wt
+import json
+import os
+import sys
+import threading
+import time
+import urllib.parse
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import webview
+
+HERE = Path(__file__).resolve().parent
+CONTENT_JS = HERE / "extension" / "chatgpt_content.js"
+GPT_ICO = HERE / "extension" / "icons" / "gpt.ico"
+
+
+def apply_dark_chrome(win: webview.Window, icon_ico: Path | None = None):
+    try:
+        native = getattr(win, "native", None)
+        if native is None:
+            return
+
+        def _apply():
+            try:
+                hwnd = int(native.Handle.ToInt64())
+                dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
+                u32 = ctypes.WinDLL("user32", use_last_error=True)
+                val = ctypes.c_int(1)
+                dwm.DwmSetWindowAttribute(wt.HWND(hwnd), 20, ctypes.byref(val), ctypes.sizeof(val))
+                if icon_ico and icon_ico.exists():
+                    h_sm = u32.LoadImageW(None, str(icon_ico), 1, 16, 16, 0x00000010)
+                    h_lg = u32.LoadImageW(None, str(icon_ico), 1, 48, 48, 0x00000010)
+                    if h_sm:
+                        u32.SendMessageW(wt.HWND(hwnd), 0x0080, 0, h_sm)
+                    if h_lg:
+                        u32.SendMessageW(wt.HWND(hwnd), 0x0080, 1, h_lg)
+            except Exception:
+                pass
+
+        if getattr(native, "InvokeRequired", False):
+            from System import Action
+            native.Invoke(Action(_apply))
+        else:
+            _apply()
+    except Exception:
+        pass
+
+
+class _WorkerApi:
+    def __init__(self, worker: "GptSlotWorker"):
+        self.w = worker
+
+    def gwb_sleep(self, ms: int) -> bool:
+        time.sleep(max(0.01, min(10.0, float(ms) / 1000.0)))
+        return True
+
+    def gwb_trace(self, job_id: str, step: str) -> bool:
+        return True
+
+    def gwb_finish(self, job_id: str, payload_json: str) -> bool:
+        self.w.complete_pending(job_id, payload_json)
+        return True
+
+
+class GptSlotWorker:
+    def __init__(self, slot: int, token: str, show: bool = False):
+        self.slot = slot
+        self.token = token
+        self.want_show = show
+        self.win: webview.Window | None = None
+        self.loaded = threading.Event()
+        self.started = threading.Event()
+        self.quitting = False
+        self._pending: dict[str, tuple[threading.Event, dict]] = {}
+        self._pending_lock = threading.Lock()
+        self._run_lock = threading.Lock()
+        self._api = _WorkerApi(self)
+
+    def complete_pending(self, job_id: str, payload_json: str):
+        try:
+            data = json.loads(payload_json)
+        except Exception:
+            data = {"ok": False, "error": "invalid worker JSON"}
+        with self._pending_lock:
+            entry = self._pending.get(job_id)
+        if entry:
+            ev, box = entry
+            box["data"] = data
+            ev.set()
+
+    def _inject(self):
+        if self.win is None:
+            return
+        try:
+            src = CONTENT_JS.read_text(encoding="utf-8")
+            self.win.evaluate_js(src)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _is_chatgpt_host(url: str) -> bool:
+        try:
+            host = urllib.parse.urlsplit(str(url or "")).netloc.lower()
+            return host == "chatgpt.com" or host.endswith(".chatgpt.com") or host == "chat.openai.com"
+        except Exception:
+            return False
+
+    def _wait_ready(self, timeout: float = 35.0) -> dict:
+        t0 = time.time()
+        deadline = t0 + timeout
+        while time.time() < deadline and not self.quitting:
+            url = ""
+            try:
+                url = self.win.get_current_url() or ""
+            except Exception:
+                pass
+            if self._is_chatgpt_host(url):
+                self._inject()
+                try:
+                    info = self.win.evaluate_js("window.__gwbWvHandle ? window.__gwbWvHandle({type:'GWB_PING'}) : null")
+                    if isinstance(info, dict):
+                        if info.get("challenge"):
+                            raise RuntimeError(f"Akun ChatGPT #{self.slot + 1} meminta verifikasi Cloudflare — buka tab akun")
+                        if info.get("hasInput") or (info.get("ready") and not info.get("signedOut") and (deadline - time.time() < 2.0)):
+                            return info
+                        if info.get("signedOut") and (time.time() - t0 > 4.0):
+                            raise RuntimeError(f"Akun ChatGPT #{self.slot + 1} belum login — klik Buka Tab / Login")
+                except RuntimeError:
+                    raise
+                except Exception:
+                    pass
+            elif ("auth.openai.com" in url or "/auth/login" in url.lower()) and (time.time() - t0 > 3.0):
+                raise RuntimeError(f"Akun ChatGPT #{self.slot + 1} belum login — klik Buka Tab / Login")
+            time.sleep(0.18)
+        raise RuntimeError(f"halaman ChatGPT #{self.slot + 1} belum siap")
+
+    def call_js(self, msg: dict, timeout: float = 300.0) -> dict:
+        jid = msg.get("id") or uuid.uuid4().hex
+        msg["id"] = jid
+        ev = threading.Event()
+        box: dict = {}
+        with self._pending_lock:
+            self._pending[jid] = (ev, box)
+        try:
+            self._inject()
+            payload = json.dumps(msg, ensure_ascii=False)
+            ok = self.win.evaluate_js(f"window.__gwbWvHandle && window.__gwbWvHandle({payload})")
+            if not ok:
+                return {"ok": False, "error": "script ChatGPT tidak aktif"}
+            if not ev.wait(timeout=timeout):
+                return {"ok": False, "error": "timeout menunggu ChatGPT"}
+            return box.get("data") or {"ok": False, "error": "hasil kosong"}
+        finally:
+            with self._pending_lock:
+                self._pending.pop(jid, None)
+
+    def handle_cmd(self, body: dict) -> dict:
+        cmd = body.get("cmd")
+        if cmd == "show":
+            self.started.wait(timeout=15)
+            try:
+                native = getattr(self.win, "native", None)
+                if native is not None:
+                    def _do():
+                        try:
+                            native.Left = 140 + (self.slot % 4) * 30
+                            native.Top = 100 + (self.slot % 4) * 25
+                            native.Show()
+                            native.BringToFront()
+                            native.Activate()
+                        except Exception:
+                            pass
+                    if getattr(native, "InvokeRequired", False):
+                        from System import Action
+                        native.Invoke(Action(_do))
+                    else:
+                        _do()
+                self.win.show()
+            except Exception:
+                pass
+            return {"ok": True}
+        if cmd == "hide":
+            try:
+                self.win.hide()
+            except Exception:
+                pass
+            return {"ok": True}
+        if cmd == "quit":
+            self.quitting = True
+            try:
+                self.win.destroy()
+            except Exception:
+                pass
+            return {"ok": True}
+
+        with self._run_lock:
+            self.started.wait(timeout=15)
+            self.loaded.wait(timeout=35)
+            if cmd == "modes":
+                try:
+                    self._wait_ready(timeout=30.0)
+                    return self.call_js({"type": "GWB_MODES"}, timeout=20.0)
+                except Exception as e:
+                    return {"ok": False, "error": str(e)}
+            if cmd == "run":
+                try:
+                    target_url = body.get("chatUrl")
+                    new_chat = bool(body.get("newChat"))
+                    cur = (self.win.get_current_url() or "").split("?")[0]
+                    if new_chat and "/c/" in cur:
+                        self.loaded.clear()
+                        self.win.load_url("https://chatgpt.com/")
+                        self.loaded.wait(timeout=25)
+                    elif target_url and cur.rstrip("/") != target_url.split("?")[0].rstrip("/"):
+                        self.loaded.clear()
+                        self.win.load_url(target_url)
+                        self.loaded.wait(timeout=25)
+                    self._wait_ready(timeout=35.0)
+                    return self.call_js({
+                        "id": body.get("id"),
+                        "type": "GWB_RUN",
+                        "text": body.get("text") or "",
+                        "mode": body.get("mode"),
+                        "images": body.get("images") or [],
+                    }, timeout=float(body.get("timeout") or 300.0))
+                except Exception as e:
+                    return {"ok": False, "error": str(e)}
+            if cmd == "stop":
+                return self.call_js({"type": "GWB_STOP"}, timeout=4.0)
+        return {"ok": False, "error": f"unknown cmd: {cmd}"}
+
+    def start_http(self) -> int:
+        worker = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_POST(self):
+                if self.headers.get("X-Gwb-Token") != worker.token:
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n) if n > 0 else b"{}"
+                try:
+                    body = json.loads(raw.decode("utf-8"))
+                except Exception:
+                    body = {}
+                res = worker.handle_cmd(body)
+                out = json.dumps(res, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return port
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--slot", type=int, required=True)
+    ap.add_argument("--token", type=str, required=True)
+    ap.add_argument("--show", action="store_true")
+    args = ap.parse_args()
+
+    storage = HERE / f"webview-data-gpt-{args.slot}"
+    storage.mkdir(parents=True, exist_ok=True)
+    os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--disable-features=msWebOOUI,msPdfOOUI")
+
+    worker = GptSlotWorker(args.slot, args.token, show=args.show)
+    port = worker.start_http()
+
+    win = webview.create_window(
+        f"AI Web Bridge · ChatGPT #{args.slot + 1}",
+        url="https://chatgpt.com/",
+        width=1020,
+        height=740,
+        x=140 + (args.slot % 4) * 30 if args.show else -32000,
+        y=100 + (args.slot % 4) * 25 if args.show else -32000,
+        resizable=True,
+        hidden=not args.show,
+        js_api=worker._api,
+        background_color="#0c0f12",
+    )
+    worker.win = win
+
+    def _on_loaded():
+        apply_dark_chrome(win, GPT_ICO)
+        worker._inject()
+        worker.loaded.set()
+
+    def _on_closing():
+        if worker.quitting:
+            return True
+        try:
+            win.hide()
+        except Exception:
+            pass
+        return False
+
+    win.events.loaded += _on_loaded
+    win.events.before_show += lambda: apply_dark_chrome(win, GPT_ICO)
+    win.events.closing += _on_closing
+
+    def _on_start():
+        apply_dark_chrome(win, GPT_ICO)
+        worker.started.set()
+        print(json.dumps({"ready": True, "port": port, "slot": args.slot}), flush=True)
+
+    webview.start(_on_start, gui="edgechromium", debug=False, storage_path=str(storage), private_mode=False)
+
+
+if __name__ == "__main__":
+    main()

@@ -16,31 +16,29 @@
         </div>
         <svg class="boot-logo" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
         <defs>
-          <linearGradient id="gwbTileGrad" x1="40" y1="80" x2="472" y2="492" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="#4285f4" />
-            <stop offset="100%" stop-color="#9b72cb" />
+          <linearGradient id="gwbTileGrad" x1="28" y1="28" x2="484" y2="484" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#3b82f6" />
+            <stop offset="50%" stop-color="#8b5cf6" />
+            <stop offset="100%" stop-color="#10a37f" />
           </linearGradient>
           <filter id="gwbStarGlow" x="-30%" y="-30%" width="160%" height="160%">
-            <feDropShadow dx="0" dy="0" stdDeviation="12" flood-color="#ffffff" flood-opacity="0.7" />
+            <feDropShadow dx="0" dy="0" stdDeviation="12" flood-color="#ffffff" flood-opacity="0.75" />
           </filter>
         </defs>
-        <g class="bp-ear-l">
-          <polygon points="70,150 120,18 215,110" fill="#4285f4" stroke="#4285f4" stroke-width="18" stroke-linejoin="round" />
-          <polygon points="105,120 127,60 170,105" fill="#ffcde1" stroke="#ffcde1" stroke-width="8" stroke-linejoin="round" />
-        </g>
-        <g class="bp-ear-r">
-          <polygon points="442,150 392,18 297,110" fill="#9b72cb" stroke="#9b72cb" stroke-width="18" stroke-linejoin="round" />
-          <polygon points="407,120 385,60 342,105" fill="#ffcde1" stroke="#ffcde1" stroke-width="8" stroke-linejoin="round" />
-        </g>
-        <rect class="bp-tile" x="40" y="80" width="432" height="412" rx="110" fill="url(#gwbTileGrad)" />
+        <rect class="bp-tile" x="28" y="28" width="456" height="456" rx="112" fill="url(#gwbTileGrad)" />
         <g class="bp-bridge" stroke="#ffffff" stroke-linecap="round">
-          <path class="bp-arc" d="M 140 434 Q 256 355 372 434" stroke-width="18" />
-          <line class="bp-p1" x1="150" y1="430" x2="150" y2="462" stroke-width="16" />
-          <line class="bp-p2" x1="362" y1="430" x2="362" y2="462" stroke-width="16" />
-          <line class="bp-base" x1="120" y1="462" x2="392" y2="462" stroke-width="18" />
+          <path class="bp-arc" d="M 118 395 Q 256 300 394 395" stroke-width="22" />
+          <line class="bp-p1" x1="145" y1="392" x2="145" y2="434" stroke-width="20" />
+          <line class="bp-p2" x1="367" y1="392" x2="367" y2="434" stroke-width="20" />
+          <line class="bp-base" x1="108" y1="435" x2="404" y2="435" stroke-width="22" />
+        </g>
+        <g class="bp-nodes" fill="#ffffff" fill-opacity="0.9">
+          <circle cx="136" cy="155" r="16" />
+          <circle cx="376" cy="155" r="16" />
+          <circle cx="256" cy="82" r="16" />
         </g>
         <path class="bp-sparkle" filter="url(#gwbStarGlow)" fill="#ffffff"
-          d="M 256 132 Q 256 250 374 250 Q 256 250 256 368 Q 256 250 138 250 Q 256 250 256 132 Z" />
+          d="M 256 105 Q 256 215 366 215 Q 256 215 256 325 Q 256 215 146 215 Q 256 215 256 105 Z" />
       </svg>
       </div>
       <div class="boot-brand">
@@ -87,15 +85,14 @@
     <div class="gpt-head">
       <div>
         <div class="label">ChatGPT Web <span class="tier-pill" id="gptTierPill" hidden></span></div>
-        <div class="hint" id="gptSub">Belum terhubung — buka tab ChatGPT untuk login</div>
+        <div class="hint" id="gptSub">Multi-akun terisolasi · rotasi otomatis</div>
       </div>
-      <span class="pill" id="gptStatePill">Siap</span>
+      <div class="gpt-head-right">
+        <span class="pill" id="gptStatePill">Siap</span>
+        <button type="button" class="mini-pill" id="gptAddBtn">+ Akun</button>
+      </div>
     </div>
-    <div class="gpt-actions">
-      <button type="button" class="btn primary" id="gptOpenBtn">Buka Tab / Login</button>
-      <button type="button" class="btn" id="gptRefreshBtn">Cek Akun</button>
-      <button type="button" class="btn" id="gptTestBtn">Tes ChatGPT</button>
-    </div>
+    <div class="gpt-accts-list" id="gptAcctsList"></div>
     <div class="gpt-note" id="gptNote" hidden></div>
     <div class="gpt-models-wrap">
       <div class="gpt-models-title">Model GPT Web (klik untuk salin ID)</div>

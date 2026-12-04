@@ -2642,3 +2642,53 @@ body.provider-gpt header h1 {
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
 }
+
+/* Smooth provider transition, boot nodes pulse, and multi-account ChatGPT cards */
+body { transition: background .32s cubic-bezier(.22, 1, .36, 1); }
+.provider-tabs { position: relative; }
+.ptab { transition: background .22s ease, color .22s ease, transform .18s cubic-bezier(.22, 1.2, .36, 1), box-shadow .22s ease; }
+.ptab:active:not(:disabled) { transform: scale(.96); }
+@keyframes provSwapIn {
+  from { opacity: 0; transform: translateY(8px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+body.prov-anim #gptPanel,
+body.prov-anim #accounts,
+body.prov-anim .toolbar,
+body.prov-anim #clientSetupCard,
+body.prov-anim #modeCard {
+  animation: provSwapIn .28s cubic-bezier(.22, 1.15, .36, 1) both;
+}
+.bp-nodes circle {
+  animation: bootNodePulse 1.8s ease-in-out infinite;
+  transform-origin: center;
+}
+.bp-nodes circle:nth-child(2) { animation-delay: .25s; }
+.bp-nodes circle:nth-child(3) { animation-delay: .5s; }
+@keyframes bootNodePulse {
+  0%, 100% { opacity: .75; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.12); }
+}
+
+.gpt-head-right { display: flex; align-items: center; gap: 6px; }
+.gpt-accts-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.gpt-acct-card {
+  padding: 9px 10px; border-radius: 11px;
+  background: rgba(255,255,255,.03); border: 1px solid rgba(255,255,255,.08);
+  transition: border-color .18s ease, background .18s ease;
+}
+.gpt-acct-card:hover { border-color: rgba(16,163,127,.4); background: rgba(16,163,127,.05); }
+.gpt-acct-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.gpt-acct-name { font: 600 11.5px/1.2 var(--font); color: var(--fg); display: flex; align-items: center; gap: 6px; }
+.gpt-acct-idx {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 19px; height: 19px; border-radius: 6px; font-size: 10px; font-weight: 700;
+  background: rgba(16,163,127,.22); color: #6ee7b7;
+}
+.gpt-acct-btns { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+.gpt-acct-btns .mini-pill { flex: 1 1 auto; text-align: center; padding: 5px 7px; }
+.gpt-acct-btns .mini-pill.primary {
+  background: linear-gradient(135deg, #10a37f, #159472);
+  border-color: rgba(25,195,125,.6); color: #fff;
+}
+.gpt-acct-btns .mini-pill.danger { color: #ff9aa6; border-color: rgba(239,91,107,.28); }

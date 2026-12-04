@@ -338,6 +338,7 @@ class WebViewEngine:
         self.content_js_path = content_js_path
         self.chatgpt_content_js_path = content_js_path.parent / "chatgpt_content.js"
         self.icon_ico = icon_ico
+        self.gpt_icon_ico = content_js_path.parent / "icons" / "gpt.ico"
         self.log = log_fn
         self.server = server_mod
 
@@ -354,6 +355,7 @@ class WebViewEngine:
         self._gpt_locks: dict[int, threading.Lock] = {}
         self.gpt_workers: dict[int, webview.Window] = {}
         self.gpt_worker_loaded: dict[int, threading.Event] = {}
+        self.gpt_procs: dict[int, dict] = {}
         self.gpt_busy_accts: set[int] = set()
         self.gpt_needs_login = False
         self.gpt_needs_captcha = False
@@ -416,6 +418,15 @@ class WebViewEngine:
             gpt_acc = data.get("gpt_account")
             if isinstance(gpt_acc, dict):
                 self.server.S.gpt_account.update(gpt_acc)
+                self.server.S.gpt_accounts[0] = dict(self.server.S.gpt_account)
+            gpt_accts = data.get("gpt_accounts")
+            if isinstance(gpt_accts, dict):
+                for k, v in gpt_accts.items():
+                    try:
+                        if isinstance(v, dict):
+                            self.server.S.gpt_accounts[int(k)] = dict(v)
+                    except Exception:
+                        pass
         except Exception:
             pass
 
@@ -427,6 +438,7 @@ class WebViewEngine:
                 "google_accounts": self.server.S.google_accounts,
                 "accounts": {str(k): v for k, v in self.server.S.accounts.items()},
                 "gpt_account": self.server.S.gpt_account,
+                "gpt_accounts": {str(k): v for k, v in self.server.S.gpt_accounts.items()},
             }
             import crashguard
             crashguard.atomic_write_json(self._cache_file, payload, indent=None)
@@ -657,7 +669,7 @@ class WebViewEngine:
             self.gpt_worker_loaded[acct] = ev
             want_hidden = not show and bool(self.server.S.settings.get("hidden_browser", True))
             w = webview.create_window(
-                f"ChatGPT Worker u{acct}",
+                f"AI Web Bridge · ChatGPT #{acct + 1}",
                 url=desired,
                 width=1160,
                 height=780,
@@ -668,7 +680,7 @@ class WebViewEngine:
                 on_top=False,
                 hidden=want_hidden,
                 js_api=self._api,
-                background_color="#0f1117",
+                background_color="#0c0f12",
             )
 
             def _on_close(_a=acct, _w=w):
@@ -682,12 +694,12 @@ class WebViewEngine:
                 return False
 
             def _on_loaded(_a=acct, _w=w, _ev=ev):
-                apply_dark_chrome(_w, self.icon_ico, toolwindow=True)
+                apply_dark_chrome(_w, self.gpt_icon_ico if self.gpt_icon_ico.exists() else self.icon_ico, toolwindow=True)
                 self._init_worker_webview(_w, 900 + _a)
                 self._inject_gpt(_w)
                 _ev.set()
 
-            w.events.before_show += lambda _w=w: (apply_dark_chrome(_w, self.icon_ico, toolwindow=True), set_wv_mem_state(_w, low=False, suspend=False))
+            w.events.before_show += lambda _w=w: (apply_dark_chrome(_w, self.gpt_icon_ico if self.gpt_icon_ico.exists() else self.icon_ico, toolwindow=True), set_wv_mem_state(_w, low=False, suspend=False))
             w.events.closing += _on_close
             w.events.loaded += _on_loaded
             self.gpt_workers[acct] = w
@@ -722,17 +734,92 @@ class WebViewEngine:
         self._wait_ready_gpt_tab(w, acct, timeout=60 if created else 25)
         return w
 
-    def open_gpt_win(self, url: str | None = None):
-        desired = url or "https://chatgpt.com/"
-        self._open_view_window("gpt0", desired, x=140, y=100, reload_if_same=False)
+    def _ensure_gpt_proc(self, acct: int, show: bool = False) -> dict:
+        info = self.gpt_procs.get(acct)
+        if info and info.get("proc") and info["proc"].poll() is None:
+            return info
+        import subprocess
+        tok = uuid.uuid4().hex
+        worker_py = self.content_js_path.parent.parent / "gpt_worker.py"
+        cmd = [sys.executable, str(worker_py), "--slot", str(acct), "--token", tok]
+        if show:
+            cmd.append("--show")
+        creationflags = 0x08000000 if os.name == "nt" else 0
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            cwd=str(worker_py.parent),
+            creationflags=creationflags,
+        )
+        port = 0
+        deadline = time.time() + 25.0
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"worker ChatGPT #{acct + 1} gagal dijalankan")
+            line = proc.stdout.readline() if proc.stdout else ""
+            if line:
+                try:
+                    msg = json.loads(line.strip())
+                    if msg.get("ready") and msg.get("port"):
+                        port = int(msg["port"])
+                        break
+                except Exception:
+                    pass
+        if not port:
+            proc.terminate()
+            raise RuntimeError(f"worker ChatGPT #{acct + 1} tidak merespons")
+        info = {"proc": proc, "port": port, "token": tok}
+        self.gpt_procs[acct] = info
+        return info
 
-    def refresh_gpt_account(self, show: bool = False) -> dict:
-        with self._gpt_lock_for(0):
+    def _call_gpt_proc(self, acct: int, body: dict, timeout: float = 300.0, show: bool = False) -> dict:
+        import urllib.request
+        info = self._ensure_gpt_proc(acct, show=show)
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{info['port']}/",
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-Gwb-Token": info["token"]},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception as e:
+            if body.get("cmd") != "quit":
+                self.drop_gpt_slot(acct)
+            return {"ok": False, "error": str(e)}
+
+    def drop_gpt_slot(self, acct: int):
+        info = self.gpt_procs.pop(acct, None)
+        if info and info.get("proc"):
             try:
-                w = self._ensure_gpt_worker(0, show=show)
-                res = self._call_any_js(w, {"type": "GWB_MODES"}, timeout=20.0, provider="chatgpt")
+                info["proc"].terminate()
+            except Exception:
+                pass
+
+    def open_gpt_win(self, acct: int = 0, url: str | None = None):
+        acct = int(acct)
+        if acct <= 0:
+            desired = url or "https://chatgpt.com/"
+            self._open_view_window("gpt0", desired, x=140, y=100, reload_if_same=False)
+            return
+        with self._gpt_lock_for(acct):
+            self._call_gpt_proc(acct, {"cmd": "show"}, timeout=30.0, show=True)
+
+    def refresh_gpt_account(self, acct: int = 0, show: bool = False) -> dict:
+        acct = int(acct)
+        with self._gpt_lock_for(acct):
+            try:
+                if acct <= 0:
+                    w = self._ensure_gpt_worker(0, show=show)
+                    res = self._call_any_js(w, {"type": "GWB_MODES"}, timeout=20.0, provider="chatgpt")
+                else:
+                    res = self._call_gpt_proc(acct, {"cmd": "modes"}, timeout=45.0, show=show)
                 if isinstance(res, dict) and res.get("ok"):
-                    self.server.S.gpt_account = {
+                    rec = {
+                        "index": acct,
                         "logged_in": bool(res.get("loggedIn")),
                         "email": res.get("email") or "",
                         "name": res.get("name") or "",
@@ -742,17 +829,28 @@ class WebViewEngine:
                         "last_seen": time.time(),
                         "error": "",
                     }
-                    self.gpt_needs_login = not bool(res.get("loggedIn"))
-                    self.gpt_needs_captcha = False
+                    self.server.S.gpt_accounts[acct] = rec
+                    if acct == 0:
+                        self.server.S.gpt_account = dict(rec)
+                        self.gpt_needs_login = not bool(res.get("loggedIn"))
+                        self.gpt_needs_captcha = False
                     self._save_accounts_cache()
-                    return {"ok": True, **self.server.S.gpt_account}
+                    return {"ok": True, **rec}
                 err = (res or {}).get("error") or "Gagal memeriksa akun ChatGPT"
-                self.server.S.gpt_account["error"] = err
+                cur = self.server.S.gpt_accounts.setdefault(acct, {"index": acct, "logged_in": False})
+                cur["error"] = err
+                cur["last_seen"] = time.time()
+                if acct == 0:
+                    self.server.S.gpt_account["error"] = err
                 return {"ok": False, "error": err}
             except Exception as e:
                 err = str(e)
-                self.server.S.gpt_account["error"] = err
-                self.server.S.gpt_account["last_seen"] = time.time()
+                cur = self.server.S.gpt_accounts.setdefault(acct, {"index": acct, "logged_in": False})
+                cur["error"] = err
+                cur["last_seen"] = time.time()
+                if acct == 0:
+                    self.server.S.gpt_account["error"] = err
+                    self.server.S.gpt_account["last_seen"] = time.time()
                 return {"ok": False, "error": err}
 
     @staticmethod
@@ -1036,6 +1134,8 @@ class WebViewEngine:
     def _window_title(self, url: str | None = None) -> str:
         import re as _re
         u = str(url or "")
+        if self._is_chatgpt_host(u) or "auth.openai.com" in u.lower():
+            return "AI Web Bridge · ChatGPT"
         m = _re.search(r"/u/(\d+)(?:/|$|\?)", u)
         if m:
             idx = int(m.group(1))
@@ -1044,8 +1144,8 @@ class WebViewEngine:
                 None,
             )
             if em:
-                return f"Gemini Web Bridge ({em})"
-        return "Gemini Web Bridge"
+                return f"AI Web Bridge · Gemini ({em})"
+        return "AI Web Bridge"
 
     def _bring_front(self, w: webview.Window):
         try:
@@ -1128,7 +1228,8 @@ class WebViewEngine:
                     return False
 
                 def _on_loaded(_w=w, _k=key):
-                    apply_dark_chrome(_w, self.icon_ico, toolwindow=False)
+                    ico = (self.gpt_icon_ico if (_k.startswith("gpt") and self.gpt_icon_ico.exists()) else self.icon_ico)
+                    apply_dark_chrome(_w, ico, toolwindow=False)
                     self._bring_front(_w)
                     if _k == "login":
                         self.login_loaded.set()
@@ -1151,7 +1252,7 @@ class WebViewEngine:
                                 pass
                         threading.Thread(target=lambda: self.refresh_accounts(fresh=True, source_win=_w), daemon=True).start()
 
-                w.events.before_show += lambda _w=w: (apply_dark_chrome(_w, self.icon_ico, toolwindow=False), set_wv_mem_state(_w, low=False, suspend=False))
+                w.events.before_show += lambda _w=w, _k=key: (apply_dark_chrome(_w, (self.gpt_icon_ico if (_k.startswith("gpt") and self.gpt_icon_ico.exists()) else self.icon_ico), toolwindow=False), set_wv_mem_state(_w, low=False, suspend=False))
                 w.events.closing += _on_close
                 w.events.loaded += _on_loaded
                 self.view_wins[key] = w
@@ -1296,6 +1397,8 @@ class WebViewEngine:
             w = self.gpt_workers.pop(a, None)
             self.gpt_worker_loaded.pop(a, None)
             self._destroy_win(w)
+        for a in list(self.gpt_procs.keys()):
+            self.drop_gpt_slot(a)
         trim_process_ws()
         self.log(f"wvengine: worker ditidurkan ({reason}, 0 MB worker RAM)")
 
@@ -1625,15 +1728,21 @@ class WebViewEngine:
         if kind == "cmd":
             cmd = str(job.get("cmd") or "")
             if cmd == "GWB_GPT_OPEN":
-                self.open_gpt_win(url=job.get("url"))
+                self.open_gpt_win(acct=acct, url=job.get("url"))
                 return {"id": job.get("id"), "ok": True}
             if cmd == "GWB_GPT_REFRESH":
-                return {"id": job.get("id"), **self.refresh_gpt_account(show=bool(job.get("show")))}
+                return {"id": job.get("id"), **self.refresh_gpt_account(acct=acct, show=bool(job.get("show")))}
             if cmd == "GWB_GPT_STOP":
-                w = self.gpt_workers.get(acct)
                 self.gpt_busy_accts.discard(acct)
-                if w is not None:
-                    self._call_any_js(w, {"type": "GWB_STOP"}, timeout=4)
+                if acct <= 0:
+                    w = self.gpt_workers.get(acct)
+                    if w is not None:
+                        self._call_any_js(w, {"type": "GWB_STOP"}, timeout=4)
+                else:
+                    self._call_gpt_proc(acct, {"cmd": "stop"}, timeout=5.0)
+                return {"id": job.get("id"), "ok": True}
+            if cmd == "GWB_GPT_DROP":
+                self.drop_gpt_slot(acct)
                 return {"id": job.get("id"), "ok": True}
             if cmd == "GWB_REGISTER":
                 self.refresh_accounts(fresh=bool(job.get("fresh")))
@@ -1816,6 +1925,21 @@ class WebViewEngine:
         try:
             with self._gpt_lock_for(acct):
                 show = not bool(self.server.S.settings.get("hidden_browser", True))
+                if acct >= 1:
+                    res = self._call_gpt_proc(acct, {
+                        "id": job.get("id"),
+                        "cmd": "modes" if kind == "modes" else "run",
+                        "chatUrl": job.get("chatUrl"),
+                        "newChat": bool(job.get("newChat")),
+                        "text": job.get("text") or "",
+                        "mode": job.get("mode"),
+                        "images": job.get("images") or [],
+                        "timeout": timeout,
+                    }, timeout=timeout + 15.0, show=show)
+                    if not isinstance(res, dict):
+                        res = {"ok": False, "error": "respons worker ChatGPT tidak valid"}
+                    res["id"] = job.get("id")
+                    return res
                 w = self._ensure_gpt_worker(
                     acct,
                     target_url=None if kind in ("chats", "modes") else job.get("chatUrl"),
