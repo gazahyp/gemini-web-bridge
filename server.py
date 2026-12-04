@@ -4400,7 +4400,19 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
         if media_items and not calls:
             saved_media = await asyncio.to_thread(_save_outbound_media, media_items)
             if saved_media:
-                tags = [f"MEDIA:{p}" for p in saved_media if f"MEDIA:{p}" not in clean]
+                tags: list[str] = []
+                for p in saved_media:
+                    fn = Path(p).name
+                    url = f"http://127.0.0.1:{PORT}/media/{fn}"
+                    ext = Path(p).suffix.lower()
+                    if ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+                        md = f"![{fn}]({url})"
+                    else:
+                        md = f"[{fn}]({url})"
+                    if md not in clean:
+                        tags.append(md)
+                    if f"MEDIA:{p}" not in clean:
+                        tags.append(f"MEDIA:{p}")
                 if tags:
                     clean = (clean + "\n\n" if clean.strip() else "") + "\n".join(tags)
 
