@@ -95,6 +95,7 @@ class State:
         self.gpt_cooldown: dict[int, float] = {}
         self.gpt_running: dict[int, float] = {}
         self.gpt_progress: dict[int, dict] = {}
+        self.gpt_acct_stats: dict[int, dict] = {}
         self.gpt_rr = 0
         self.gpt_stats: dict = {"ok": 0, "fail": 0, "chars_in": 0, "chars_out": 0}
         self.last_activity = time.time()
