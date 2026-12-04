@@ -1389,9 +1389,9 @@ function render() {
   const as = $("#autostart");
   if (as) as.checked = !!s.settings.autostart;
   const ct = $("#compactThreshold");
-  if (ct && document.activeElement !== ct) setSelectValue(ct, s.settings.compact_threshold ?? 14000);
+  if (ct && document.activeElement !== ct) ct.value = String(s.settings.compact_threshold ?? 14000);
   const nt = $("#noThoughtTimeout");
-  if (nt && document.activeElement !== nt) setSelectValue(nt, s.settings.no_thought_timeout_s ?? 45);
+  if (nt && document.activeElement !== nt) nt.value = String(s.settings.no_thought_timeout_s ?? 45);
   const pMode = s.settings.preset_mode || "balanced";
   const pSeg = $("#presetSeg");
   if (pSeg) {
@@ -4573,6 +4573,10 @@ function syncPresetThumb(seg) {
   const thumb = seg.querySelector(".preset-thumb");
   const active = seg.querySelector("button.on");
   if (!thumb || !active) return;
+  if (!active.offsetWidth) {
+    setTimeout(() => syncPresetThumb(seg), 120);
+    return;
+  }
   thumb.style.width = `${active.offsetWidth}px`;
   thumb.style.transform = `translateX(${active.offsetLeft - 3}px)`;
 }
@@ -4612,7 +4616,7 @@ initSelects();
 initTooltips();
 initSmoothScroll();
 initAccountDrag();
-window.addEventListener("resize", () => { syncModeThumb(true); syncAcctLockRing(true); });
+window.addEventListener("resize", () => { syncModeThumb(true); syncAcctLockRing(true); syncPresetThumb($("#presetSeg")); });
 let isSoftReload = false;
 const isTrayPreload = location.search.includes("tray=1");
 if (isTrayPreload) {

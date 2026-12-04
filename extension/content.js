@@ -608,7 +608,7 @@
     return (document.querySelector('simple-snack-bar, mat-snack-bar-container, [role="alert"], [role="status"]')?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 140);
   }
 
-  async function run(text, tr = () => {}, images = [], mode = null) {
+  async function run(text, tr = () => {}, images = [], mode = null, noThoughtMs = 0) {
     const input = await waitForInput();
     if (!input) return { ok: false, error: signedOut() ? "belum login Gemini" : "kotak ketik Gemini tidak ditemukan" };
     // Clear any leftover active generation (Stop button) from a previous timed-out run on a reused tab
@@ -750,7 +750,7 @@
         tr(`silentNoNode elapsed=${Math.round(elapsed / 1000)}s toast=${toast || "-"}`);
         return { ok: false, error: toast ? `Gemini tidak membalas (${toast.slice(0, 100)})` : "Gemini tidak membalas (respons berhenti tanpa output)" };
       }
-      const ntCfg = Number(job.noThoughtMs || 0);
+      const ntCfg = Number(noThoughtMs || 0);
       const noThoughtLimit = (hasVideo || hasMedia) ? 0 : (ntCfg >= 15000 ? ntCfg : (isHeavy ? 45000 : 40000));
       if (noThoughtLimit && elapsed > noThoughtLimit && !thRaw && !sentThoughtText) {
         tr(`noThoughtTimeout elapsed=${Math.round(elapsed / 1000)}s`);
@@ -1502,7 +1502,7 @@
       tr("pilih model -> " + JSON.stringify(modeInfo));
       if (!modeInfo.ok) return { ok: false, error: modeInfo.error, mode: msg.mode };
     }
-    const res = await run(msg.text, tr, msg.images || [], msg.mode || null);
+    const res = await run(msg.text, tr, msg.images || [], msg.mode || null, Number(msg.noThoughtMs || 0));
     tr("selesai ok=" + res?.ok);
     if (modeInfo) res.modeLabel = modeInfo.label;
     return res;
