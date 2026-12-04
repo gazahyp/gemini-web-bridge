@@ -2791,3 +2791,23 @@ body.provider-gpt .badge.off {
   color: var(--muted);
   border: 1px solid rgba(255,255,255,.1);
 }
+
+body.provider-gpt .proc-box {
+  border-color: rgba(16,163,127,.35);
+  background: rgba(16,163,127,.08);
+}
+body.provider-gpt .proc-bar span {
+  background: linear-gradient(90deg, #10a37f, #34d399, #10a37f);
+}
+body.provider-gpt .test-box:not(.fail) {
+  border-color: rgba(16,163,127,.38);
+  background: rgba(16,163,127,.08);
+}
+body.provider-gpt .test-bar {
+  background: linear-gradient(90deg, #10a37f, #34d399);
+}
+body.provider-gpt .acct-actions button.on {
+  border-color: rgba(25,195,125,.55);
+  background: rgba(16,163,127,.18);
+  color: #e9fff7;
+}

@@ -5338,7 +5338,7 @@ function renderGptPanel() {
   const wrap = $("#gptAccounts");
   if (!wrap) return;
   const aKey = JSON.stringify({
-    accts: accts.map((a) => [a.index, !!a.logged_in, a.name || "", a.email || "", a.tier || "", (a.models || []).length, a.enabled !== false, !!a.busy, a.cooldown_s || 0, a.stats?.ok || 0, a.stats?.chars_in || 0, a.stats?.chars_out || 0, a.error || ""]),
+    accts: accts.map((a) => [a.index, !!a.logged_in, a.name || "", a.email || "", a.tier || "", (a.models || []).length, a.enabled !== false, !!a.busy, a.busy_s || 0, a.progress?.stage || "", a.cooldown_s || 0, a.stats?.ok || 0, a.stats?.chars_in || 0, a.stats?.chars_out || 0, a.error || ""]),
     open: openGptModelsAcct,
     probe: gptProbing,
     test: gptTesting,
@@ -5398,10 +5398,38 @@ function renderGptPanel() {
       : ["auto", "gpt-5", "gpt-5-thinking", "gpt-4o", "o3", "o4-mini"];
     const chipIds = rawModels.map((m) => (m === "auto" ? "gpt-web-auto" : m.startsWith("gpt-web-") ? m : `gpt-web-${m}`));
     const tr = gptTestResults[idx];
-    const tesLbl = gptTesting[idx] ? "Menguji…" : tr ? (tr.ok ? `OK ${tr.dt}s` : "Gagal") : "Tes";
     const upBtn = accts.length > 1 && idx !== accts[0].index ? `<button type="button" class="swap-btn" data-gpt-up="${idx}" title="Naikkan prioritas">⇄</button>` : "";
     const delBtn = idx > 0 ? `<button type="button" class="mini-pill danger" data-gpt-del="${idx}" title="Hapus akun #${idx + 1}">✕</button>` : "";
     const modeLabel = gptPreset === "fast" ? "Cepat" : gptPreset === "think" ? "Berpikir" : "Auto";
+
+    const procBox = a.busy ? (() => {
+      const pr = a.progress || {};
+      const stg = pr.stage || "Sedang memproses di ChatGPT…";
+      const det = pr.detail || "Menunggu respons dari halaman ChatGPT Web…";
+      return `<div class="proc-box">
+        <div class="proc-head">
+          <span class="proc-title">${icon("loader", "spin")}<b>${esc(stg)}</b></span>
+          <div class="proc-right">
+            <span class="proc-sec">${esc(a.busy_s || 0)}d</span>
+            <button type="button" class="proc-stop" data-gpt-stop="${idx}" title="Hentikan proses">${icon("square")}<span>Stop</span></button>
+          </div>
+        </div>
+        <div class="proc-desc">${esc(det)}</div>
+        <div class="proc-bar"><span></span></div>
+      </div>`;
+    })() : "";
+
+    const testBox = tr ? `<div class="test-box ${tr.ok ? "" : "fail"}">
+      <div class="test-head">
+        <span class="test-title">${tr.ok ? icon("check") + "Tes OK" : icon("alert") + "Tes Gagal"}<em class="test-sec">${esc(tr.dt ?? "–")}d</em></span>
+        <button type="button" class="test-x" data-gpt-close-test="${idx}" title="Tutup">${icon("x")}</button>
+      </div>
+      <div class="test-reply">
+        <div class="test-who">${icon("sparkles")}<span>ChatGPT</span></div>
+        <div class="test-txt">${esc(tr.ok ? (tr.reply || "OK") : (tr.error || "Gagal"))}</div>
+      </div>
+      <div class="test-bar"></div>
+    </div>` : "";
 
     return `<section class="card acct-card gpt-card ${stCls}${isPinned ? " is-pinned" : ""}" data-gpt-acct="${idx}">
       <div class="acct-top">
@@ -5446,13 +5474,24 @@ function renderGptPanel() {
         </div>
       </div>` : ""}
       <div class="acct-actions">
-        <button type="button" class="act${isPinned ? " on" : ""}" data-gpt-pin="${idx}">${icPin}<span>${isPinned ? "Dipakai" : "Pakai"}</span></button>
-        <button type="button" class="act" data-gpt-open="${idx}">${icTab}<span>Tab</span></button>
-        <button type="button" class="act" data-gpt-scan="${idx}" ${gptProbing[idx] ? "disabled" : ""}>${icChat}<span>${gptProbing[idx] ? "Cek…" : "Sesi"}</span></button>
-        <button type="button" class="act" data-gpt-test="${idx}" ${gptTesting[idx] ? "disabled" : ""}>${icTes}<span>${tesLbl}</span></button>
+        <button type="button" class="${isPinned ? "on" : ""}" data-gpt-pin="${idx}">${icPin}${isPinned ? "Dipakai" : "Pakai"}</button>
+        <button type="button" data-gpt-open="${idx}">${icTab}Tab</button>
+        <button type="button" data-gpt-scan="${idx}" ${gptProbing[idx] ? "disabled" : ""}>${gptProbing[idx] ? icon("loader", "spin") + "Sesi…" : icChat + "Sesi"}</button>
+        <button type="button" data-gpt-test="${idx}" ${gptTesting[idx] ? "disabled" : ""}>${gptTesting[idx] ? icon("loader", "spin") + "Tes…" : icTes + "Tes"}</button>
       </div>
+      ${procBox}
+      ${testBox}
     </section>`;
   }).join("");
+
+  wrap.querySelectorAll("[data-gpt-stop]").forEach((b) => b.addEventListener("click", async () => {
+    await api("/ext/action", { action: "gpt_stop", account: Number(b.dataset.gptStop) });
+    if (typeof refresh === "function") await refresh();
+  }));
+  wrap.querySelectorAll("[data-gpt-close-test]").forEach((b) => b.addEventListener("click", () => {
+    delete gptTestResults[Number(b.dataset.gptCloseTest)];
+    renderGptPanel();
+  }));
 
   wrap.querySelectorAll("[data-gpt-cycle-preset]").forEach((b) => b.addEventListener("click", () => {
     const order = ["balanced", "fast", "think"];
@@ -5509,11 +5548,11 @@ function renderGptPanel() {
     renderGptPanel();
     try {
       const r = await api("/ext/action", { action: "gpt_test", account: idx });
-      gptTestResults[idx] = { ok: !!r?.ok, dt: r?.dt || 0 };
+      gptTestResults[idx] = { ok: !!r?.ok, dt: r?.dt || 0, reply: r?.reply || "", error: r?.error || "" };
       toast(r?.ok ? `Tes #${idx + 1} OK (${r.dt}s): ${r.reply || "OK"}` : `Tes #${idx + 1} gagal: ${r?.error || "error"}`);
       if (typeof refresh === "function") await refresh();
     } catch (e) {
-      gptTestResults[idx] = { ok: false, dt: 0 };
+      gptTestResults[idx] = { ok: false, dt: 0, error: e?.message || String(e) };
       toast("Tes gagal: " + (e?.message || e));
     } finally {
       delete gptTesting[idx];

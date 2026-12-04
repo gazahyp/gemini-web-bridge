@@ -93,6 +93,8 @@ class State:
         }
         self.gpt_accounts: dict[int, dict] = {0: dict(self.gpt_account)}
         self.gpt_cooldown: dict[int, float] = {}
+        self.gpt_running: dict[int, float] = {}
+        self.gpt_progress: dict[int, dict] = {}
         self.gpt_rr = 0
         self.gpt_stats: dict = {"ok": 0, "fail": 0, "chars_in": 0, "chars_out": 0}
         self.last_activity = time.time()
@@ -1370,8 +1372,12 @@ async def status():
                     {
                         "index": idx,
                         **(S.gpt_accounts.get(idx) or {"index": idx, "logged_in": False, "email": "", "name": "", "tier": "", "error": ""}),
+                        "enabled": gpt_acct_enabled(idx),
                         "busy": (idx in getattr(eng, "gpt_busy_accts", set())) if eng is not None else False,
+                        "busy_s": int(now - S.gpt_running[idx]) if idx in S.gpt_running else 0,
+                        "progress": S.gpt_progress.get(idx),
                         "cooldown_s": max(0, int(S.gpt_cooldown.get(idx, 0) - now)),
+                        "stats": S.gpt_acct_stats.get(idx, {"ok": 0, "fail": 0, "chars_in": 0, "chars_out": 0}),
                     }
                     for idx in gpt_slots()
                 ],
@@ -2122,6 +2128,8 @@ async def ext_action(req: Request):
         return {"ok": True}
     if act == "gpt_test":
         t0 = time.time()
+        S.gpt_running[acct] = t0
+        S.gpt_progress[acct] = {"stage": "Menguji ChatGPT", "detail": "Mengirim prompt tes ke chatgpt.com…"}
         try:
             res = await run_job(acct, "Balas singkat dengan tepat: OK", None, True, mode={"model": "auto"}, images=[], provider="chatgpt")
             if not res.get("ok"):
@@ -2135,6 +2143,9 @@ async def ext_action(req: Request):
             return {"ok": True, "account": acct, "reply": (res.get("text") or "").strip()[:300], "dt": round(time.time() - t0, 2)}
         except Exception as e:
             return {"ok": False, "error": str(e), "dt": round(time.time() - t0, 2)}
+        finally:
+            S.gpt_running.pop(acct, None)
+            S.gpt_progress.pop(acct, None)
     if act == "stop_ask_hermes":
         req_id = str(data.get("req_id") or "").strip()
         stopped_cli = await asyncio.to_thread(local_tools.stop_hermes, req_id)
@@ -4799,15 +4810,21 @@ async def _generate_gpt(
         imgs = [*(await asyncio.to_thread(collect_images, delta if cont else messages)), *extra_files]
 
         t0 = time.time()
-        res = await run_job(
-            acct,
-            prompt,
-            conv["chat_url"] if cont else None,
-            not cont,
-            mode=gpt_mode(model),
-            images=imgs,
-            provider="chatgpt",
-        )
+        S.gpt_running[acct] = t0
+        S.gpt_progress[acct] = {"stage": "Membuka ChatGPT", "detail": "Menyiapkan sesi ChatGPT Web…"}
+        try:
+            res = await run_job(
+                acct,
+                prompt,
+                conv["chat_url"] if cont else None,
+                not cont,
+                mode=gpt_mode(model),
+                images=imgs,
+                provider="chatgpt",
+            )
+        finally:
+            S.gpt_running.pop(acct, None)
+            S.gpt_progress.pop(acct, None)
         if res.get("ok"):
             used_acct = acct
             break
