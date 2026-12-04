@@ -4076,7 +4076,8 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
             continue
 
         nudge_names = ext_names | (local_tools.LOCAL_TOOL_NAMES if use_local else always_local) | (_BRIDGE_SKILL_NAMES if allow_tools else set())
-        if not imgs and _is_any_refusal(text, calls, media_items):
+        has_real_img = any(str((f or {}).get("mime") or "").startswith(("image/", "video/", "audio/")) for f in imgs)
+        if not has_real_img and _is_any_refusal(text, calls, media_items):
             recovered = False
             last_u_for_nudge = next((_clean_user_intent_text(_content_to_text(m.get("content"))) for m in reversed(messages) if m.get("role") == "user"), "")
             is_pc_q = bool(_ASK_LOCAL_TOOL_HINT_PAT.search(last_u_for_nudge))

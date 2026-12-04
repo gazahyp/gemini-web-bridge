@@ -620,6 +620,9 @@
         for (let i = 0; i < 12 && streaming(); i++) await sleep(250);
       }
     }
+    if (/\/app\/[\w-]+/.test(location.pathname) && document.querySelectorAll(SEL.responses).length === 0) {
+      for (let h = 0; h < 20 && document.querySelectorAll(SEL.responses).length === 0; h++) await sleep(120);
+    }
     const before = document.querySelectorAll(SEL.responses).length;
     const uqBefore = document.querySelectorAll("user-query").length;
     const wasStreaming = streaming();
