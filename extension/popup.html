@@ -150,6 +150,15 @@
     <div class="seg" id="mode">
     </div>
     <div class="hint" id="modeHint">Otomatis pilih akun dengan kuota terbanyak + pindah kalau kena limit</div>
+    <div class="preset-row">
+      <span class="preset-lbl">Preset</span>
+      <div class="preset-seg" id="presetSeg" role="group" aria-label="Preset performa">
+        <span class="preset-thumb" aria-hidden="true"></span>
+        <button type="button" data-preset="coding" data-tip="Coding Otonom: prompt ringkas &amp; langsung tool_call">Coding</button>
+        <button type="button" class="on" data-preset="balanced" data-tip="Seimbang: cepat sekaligus cukup konteks">Seimbang</button>
+        <button type="button" data-preset="research" data-tip="Riset: konteks lebih lebar untuk analisa mendalam">Riset</button>
+      </div>
+    </div>
   </section>
 
   <section id="accounts"></section>
@@ -270,6 +279,14 @@
     <div class="qr-drawer" id="qrDrawer" hidden>
       <div class="qr-box" id="qrBox"></div>
       <div class="qr-cap">Scan dari HP / klien lain · wajib Bearer API Key</div>
+    </div>
+    <div class="cfg-preset-wrap">
+      <span class="cfg-preset-lbl">Salin Konfig 1-Klik</span>
+      <div class="cfg-preset-bar" id="cfgPresetBar">
+        <button type="button" class="cfg-pill" data-cfg="hermes" data-tip="Salin konfigurasi provider untuk Hermes Desktop">Hermes</button>
+        <button type="button" class="cfg-pill" data-cfg="openbot" data-tip="Salin URL &amp; model untuk OpenBot">OpenBot</button>
+        <button type="button" class="cfg-pill" data-cfg="openai" data-tip="Salin JSON OpenAI-compatible (Cursor / VS Code)">OpenAI / Cursor</button>
+      </div>
     </div>
   </section>
 
@@ -431,6 +448,20 @@
         <select id="cooldown">
           <option value="10">10 mnt</option><option value="30">30 mnt</option>
           <option value="60">1 jam</option><option value="180">3 jam</option>
+        </select>
+      </div>
+      <div class="row set">
+        <span>Batas padatkan prompt</span>
+        <select id="compactThreshold">
+          <option value="14000">14k (Cepat)</option><option value="20000">20k (Normal)</option>
+          <option value="32000">32k (Panjang)</option><option value="44000">44k (Maks)</option>
+        </select>
+      </div>
+      <div class="row set">
+        <span>Failover akun macet</span>
+        <select id="noThoughtTimeout">
+          <option value="30">30 dtk</option><option value="45">45 dtk</option>
+          <option value="60">60 dtk</option><option value="90">90 dtk</option>
         </select>
       </div>
     </div>

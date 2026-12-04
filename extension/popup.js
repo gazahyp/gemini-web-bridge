@@ -1388,6 +1388,18 @@ function render() {
   if (au) au.checked = s.settings.auto_update !== false;
   const as = $("#autostart");
   if (as) as.checked = !!s.settings.autostart;
+  const ct = $("#compactThreshold");
+  if (ct && document.activeElement !== ct) setSelectValue(ct, s.settings.compact_threshold ?? 14000);
+  const nt = $("#noThoughtTimeout");
+  if (nt && document.activeElement !== nt) setSelectValue(nt, s.settings.no_thought_timeout_s ?? 45);
+  const pMode = s.settings.preset_mode || "balanced";
+  const pSeg = $("#presetSeg");
+  if (pSeg) {
+    pSeg.querySelectorAll("button[data-preset]").forEach((btn) => {
+      btn.classList.toggle("on", btn.dataset.preset === pMode);
+    });
+    requestAnimationFrame(() => syncPresetThumb(pSeg));
+  }
   const dn = $("#doneNotify");
   if (dn) dn.checked = s.settings.done_notify !== false;
   const ds = $("#doneSound");
@@ -1640,10 +1652,13 @@ function render() {
       const tr = testResults[a.index];
       const testSig = tr ? `${tr._shownAt}:${tr.ok}:${tr.secs}:${tr.tools}:${tr.text}:${tr.error}` : "";
       const qExpired = (a.quota?.items || []).some((it) => it?.reset && it.reset * 1000 <= Date.now() - 15000);
-      const coreSig = JSON.stringify([a.index, a.slot, a.email, a.photo || "", tier?.id || "", loadingAcct, a.state, a.enabled, acctEffort, locked, s.extension_online, s.needs_captcha, !!testing[a.index], a.stats.ok, a.stats.fail, a.quota, qExpired, testSig]);
+      const coreSig = JSON.stringify([a.index, a.slot, a.email, a.photo || "", tier?.id || "", loadingAcct, a.state, a.enabled, acctEffort, locked, s.extension_online, s.needs_captcha, !!testing[a.index], a.stats.ok, a.stats.fail, a.stats.avg_s ?? null, a.stats.last_note || "", a.quota, qExpired, testSig]);
       if (el.dataset.sig !== coreSig && !tr?._leaving) {
         const shownName = displayEmail(a.email);
         const avInner = loadingAcct ? icon("loader", "spin") : avatarContent(a.photo, esc(a.email ? a.email[0].toUpperCase() : "?"));
+        const totReq = (a.stats.ok || 0) + (a.stats.fail || 0);
+        const rateStr = totReq >= 2 ? ` · ${Math.round(((a.stats.ok || 0) / totReq) * 100)}%` : "";
+        const avgStr = a.stats.avg_s ? ` · ~${a.stats.avg_s}d` : "";
         const html = `
       <div class="acct">
         <div class="avatar">${avInner}<i></i></div>
@@ -1658,7 +1673,8 @@ function render() {
             ${badgeHtml}
             ${tier ? `<span class="tier-pill tier-${tier.id}">${tier.label}</span>` : ""}
             ${locked ? '<span class="badge b-locked">dikunci</span>' : ""}
-            <span>${a.stats.ok} ok${a.stats.fail ? ` · ${a.stats.fail} gagal` : ""}</span></div>
+            <span>${a.stats.ok} ok${a.stats.fail ? ` · ${a.stats.fail} gagal` : ""}${rateStr}${avgStr}</span></div>
+          ${a.stats.last_note && a.stats.fail ? `<div class="acct-note" title="${esc(a.stats.last_note)}">${esc(a.stats.last_note)}</div>` : ""}
         </div>
         <label class="switch sm" data-tip="Aktif/nonaktif di mode Auto"><input type="checkbox" ${a.enabled ? "checked" : ""} data-en="${a.index}"/><span></span></label>
       </div>
@@ -4387,6 +4403,8 @@ document.addEventListener("change", (ev) => {
   if (t.id === "idleSleep") return setSettings({ idle_sleep_min: Number(t.value) }, Number(t.value) ? `Tidur otomatis setelah ${t.value} mnt` : "Tidur otomatis dimatikan");
   if (t.id === "pinTabs") return setSettings({ pin_tabs: t.checked });
   if (t.id === "cooldown") return setSettings({ cooldown_min: Number(t.value) }, "Jeda limit disimpan");
+  if (t.id === "compactThreshold") return setSettings({ compact_threshold: Number(t.value) }, `Batas pemadatan: ${Math.round(Number(t.value) / 1000)}k`);
+  if (t.id === "noThoughtTimeout") return setSettings({ no_thought_timeout_s: Number(t.value) }, `Failover macet: ${t.value} dtk`);
 });
 
 function initSmoothScroll() {
@@ -4549,6 +4567,45 @@ function initTooltips() {
   window.addEventListener("scroll", hide, { passive: true, capture: true });
   window.addEventListener("blur", hide);
 }
+
+function syncPresetThumb(seg) {
+  if (!seg) return;
+  const thumb = seg.querySelector(".preset-thumb");
+  const active = seg.querySelector("button.on");
+  if (!thumb || !active) return;
+  thumb.style.width = `${active.offsetWidth}px`;
+  thumb.style.transform = `translateX(${active.offsetLeft - 3}px)`;
+}
+
+$("#presetSeg")?.addEventListener("click", (ev) => {
+  const btn = ev.target.closest("button[data-preset]");
+  if (!btn) return;
+  const val = btn.dataset.preset;
+  const seg = $("#presetSeg");
+  seg.querySelectorAll("button[data-preset]").forEach((b) => b.classList.toggle("on", b === btn));
+  syncPresetThumb(seg);
+  const lbl = { coding: "Preset: Coding Otonom", balanced: "Preset: Seimbang", research: "Preset: Riset Mendalam" }[val] || "Preset disimpan";
+  setSettings({ preset_mode: val }, lbl);
+});
+
+$("#cfgPresetBar")?.addEventListener("click", async (ev) => {
+  const btn = ev.target.closest("button[data-cfg]");
+  if (!btn) return;
+  const url = state?.connectivity?.local_url || "http://127.0.0.1:38480/v1";
+  const kind = btn.dataset.cfg;
+  let txt = url;
+  if (kind === "hermes") {
+    txt = JSON.stringify({ provider: "gemini-web-bridge", base_url: url, api_key: "local-bridge", model: "gemini-web-auto" }, null, 2);
+  } else if (kind === "openbot") {
+    txt = `Base URL: ${url}\nAPI Key: local-bridge\nModels: gemini-web-auto, gemini-web-neon-medium, gemini-web-hydrogen-medium`;
+  } else {
+    txt = JSON.stringify({ baseURL: url, apiKey: "local-bridge", model: "gemini-web-auto" }, null, 2);
+  }
+  await navigator.clipboard.writeText(txt).catch(() => {});
+  btn.classList.add("copied");
+  setTimeout(() => btn.classList.remove("copied"), 1400);
+  toast(`Konfigurasi ${btn.textContent.trim()} disalin`);
+});
 
 paintStatic();
 initSelects();

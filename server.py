@@ -94,6 +94,7 @@ class State:
 SETTINGS_FILE = HERE / "settings.json"
 DEFAULT_SETTINGS = {"mode": "auto", "enabled": {"0": True, "1": True, "2": True}, "paused": False,
                     "account_efforts": {},
+                    "preset_mode": "balanced", "compact_threshold": 14000, "no_thought_timeout_s": 45,
                     "cooldown_min": 30, "pin_tabs": True, "slots": [0], "slots_manual": False,
                     "removed_slots": [], "hidden_browser": True, "auto_brave": True, "low_ram": True, "idle_sleep_min": 5,
                     "engine_mode": "webview2",
@@ -768,6 +769,13 @@ def record(acct: int, ok: bool, dt: float, n_in: int, n_out: int, tools: int, ki
     st["tools"] += max(0, int(tools or 0))
     st["chars_in"] += max(0, int(n_in or 0))
     st["chars_out"] += max(0, int(n_out or 0))
+    if ok and dt and dt > 0:
+        st["lat_sum"] = round(float(st.get("lat_sum") or 0.0) + float(dt), 2)
+        st["lat_n"] = int(st.get("lat_n") or 0) + 1
+    if note:
+        st["last_note"] = " ".join(str(note).split())[:100]
+    elif ok:
+        st.pop("last_note", None)
     S.activity.append({"ts": time.time(), "account": int(acct), "ok": bool(ok), "secs": round(max(0.0, float(dt or 0.0)), 1),
                        "in": int(n_in or 0), "out": int(n_out or 0), "tools": int(tools or 0),
                        "kind": kind, "note": " ".join(str(note or "").split())[:160]})
@@ -1281,12 +1289,16 @@ async def status():
             state = "offline"
         g = gmap.get(i, {})
         tier_val = _infer_tier(a, g)
+        st_a = S.stats.get(i, {"ok": 0, "fail": 0, "tools": 0, "chars_in": 0, "chars_out": 0})
+        lat_n = int(st_a.get("lat_n") or 0)
+        avg_s = round(float(st_a.get("lat_sum") or 0.0) / lat_n, 1) if lat_n > 0 else None
+        st_out = {**st_a, "avg_s": avg_s}
         accts.append({"slot": slot, "index": i, "email": a.get("email") or g.get("email"), "name": g.get("name"),
                       "photo": g.get("photo"), "tier": tier_val, "tier_rank": TIER_RANK.get(tier_val, 0),
                       "state": state, "enabled": acct_enabled(i), "quota": a.get("quota"),
                       "cooldown_s": max(0, round(cd)), "busy_s": round(now - S.running[i]) if i in S.running else 0,
                       "progress": S.progress.get(i) if i in S.running else None,
-                      "stats": S.stats.get(i, {"ok": 0, "fail": 0, "tools": 0, "chars_in": 0, "chars_out": 0})})
+                      "stats": st_out})
     for k in [k for k, v in list(S.tab_jobs.items()) if float(v.get("ts") or 0) < now - 180.0]:
         S.tab_jobs.pop(k, None)
     active_jobs = [
@@ -1678,6 +1690,12 @@ async def ext_settings(req: Request):
         S.settings["cooldown_min"] = max(1, min(240, int(data["cooldown_min"])))
     if "idle_sleep_min" in data:
         S.settings["idle_sleep_min"] = max(0, min(120, int(data["idle_sleep_min"])))
+    if data.get("preset_mode") in ("coding", "balanced", "research"):
+        S.settings["preset_mode"] = str(data["preset_mode"])
+    if "compact_threshold" in data:
+        S.settings["compact_threshold"] = max(8000, min(44000, int(data["compact_threshold"])))
+    if "no_thought_timeout_s" in data:
+        S.settings["no_thought_timeout_s"] = max(20, min(150, int(data["no_thought_timeout_s"])))
     if "autostart" in data:
         await asyncio.to_thread(_set_autostart, bool(data["autostart"]))
     save_settings()
@@ -2397,6 +2415,7 @@ async def run_job(account: int, text: str, chat_url: str | None, new_chat: bool,
     S.pending[jid] = fut
     job = {"id": jid, "account": account, "text": text, "chatUrl": chat_url, "newChat": new_chat,
            "pinTabs": bool(S.settings.get("pin_tabs", True)), "lowRam": bool(S.settings.get("low_ram", True)),
+           "noThoughtMs": int(S.settings.get("no_thought_timeout_s", 45) or 45) * 1000,
            "mode": mode, "kind": kind, "images": images or []}
     if extra:
         job.update(extra)
@@ -3293,6 +3312,32 @@ def _make_text_file(name: str, text: str) -> dict:
     }
 
 
+def _has_truncated_tool_call(text: str) -> bool:
+    t = (text or "").strip()
+    if not t or not re.search(r'"name"\s*:\s*"[\w.-]+', t):
+        return False
+    idx0 = t.find("{")
+    if idx0 < 0:
+        return False
+    depth, in_str, esc = 0, False, False
+    for ch in t[idx0:]:
+        if esc:
+            esc = False
+            continue
+        if ch == "\\" and in_str:
+            esc = True
+            continue
+        if ch == '"':
+            in_str = not in_str
+            continue
+        if not in_str:
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+    return depth > 0 or in_str
+
+
 def build_fitted_full_prompt(
     messages: list[dict],
     tools: list[dict] | None,
@@ -3301,19 +3346,30 @@ def build_fitted_full_prompt(
     allow_tools: bool = True,
     lean_mode: bool = False,
 ) -> tuple[str, list[dict]]:
-    prompt = build_full_prompt(messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools, lean_mode=lean_mode)
-    if len(prompt) <= 14000:
+    preset = str(S.settings.get("preset_mode", "balanced") or "balanced")
+    compact_thr = max(8000, min(44000, int(S.settings.get("compact_threshold", 14000) or 14000)))
+    if preset == "coding":
+        extra_rule = "\n[PRESET: CODING OTONOM — langsung emit ```tool_call``` tanpa penjelasan panjang]"
+    elif preset == "research":
+        extra_rule = "\n[PRESET: RISET MENDALAM — analisa menyeluruh dengan bukti]"
+    else:
+        extra_rule = ""
+    prompt = build_full_prompt(messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools, lean_mode=lean_mode, extra_sys_note=extra_rule if not messages else "")
+    if len(prompt) <= compact_thr:
         return prompt, []
     orig_len = len(prompt)
 
-    # Fast-path inline compaction above 14k chars so Gemini Web responds fast without changing effort
+    # Fast-path inline compaction above threshold so Gemini Web responds fast without changing effort
     if orig_len <= MAX_COMPOSER_CHARS:
+        r_tool = 10000 if preset == "research" else (4500 if preset == "coding" else 3500)
+        r_turns = 12 if preset == "research" else 8
+        s_cap = 8000 if preset == "research" else (4500 if preset == "coding" else 5000)
         cand = build_full_prompt(
             messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
-            max_recent_tool=3500, max_old_tool=250, include_skills=False, max_recent_turns=8,
-            compact_tools=2, max_sys_chars=5000, lean_mode=lean_mode, max_old_msg=1200,
+            max_recent_tool=r_tool, max_old_tool=250, include_skills=(preset == "research"), max_recent_turns=r_turns,
+            compact_tools=2, max_sys_chars=s_cap, lean_mode=lean_mode, max_old_msg=1200,
         )
-        if len(cand) > 20000:
+        if len(cand) > 20000 and preset != "research":
             cand2 = build_full_prompt(
                 messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
                 max_recent_tool=2500, max_old_tool=150, include_skills=False, max_recent_turns=4,
@@ -3899,10 +3955,12 @@ def pick_account(model: str, sticky: int | None) -> list[int]:
     rr_pos = {a: idx for idx, a in enumerate(rr_rot)}
     qscores = {a: _acct_quota_score(a, model) for a in usable}
     gmap_pick = {g.get("index"): g for g in S.google_accounts}
+    need_paid = gemini_mode(model).get("model") in ("neon", "hydrogen")
     return sorted(
         usable,
         key=lambda a: (
             min(acct_fail_streak(a), 3) >= 2 or brain.is_cooling(a),  # akun bermasalah / diistirahatkan otak dicoba paling akhir
+            0 if (not need_paid or TIER_RANK.get(_infer_tier(S.accounts.get(a), gmap_pick.get(a)), 0) >= 2) else 1,
             1 if (acct_lock(a).locked() or getattr(S, "inflight", {}).get(a, 0) > 0) else 0,
             -qscores[a][0],
             -qscores[a][1],
@@ -4251,6 +4309,31 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
                             media_items = res.get("media") or []
                             calls, clean = parse_tool_calls(text, all_names) if all_names else ([], text)
                             cont = False
+
+        if not calls and all_names and _has_truncated_tool_call(text) and res.get("chatUrl"):
+            log(f"u{acct} tool_call terpotong terdeteksi -> minta lanjutkan JSON")
+            cont_p = "Lanjutkan JSON ```tool_call``` di atas tepat dari bagian yang terpotong sampai tanda kurung penutup } lengkap."
+            async with acct_lock(acct):
+                S.running[acct] = time.time()
+                set_progress(acct, "Menyambung tool_call terpotong", "Meminta Gemini melengkapi JSON…", "tool")
+                try:
+                    res_c = await run_job(acct, cont_p, res.get("chatUrl"), False, mode=gemini_mode(model))
+                finally:
+                    clear_progress(acct)
+                    S.last_activity = time.time()
+            if res_c.get("ok") and (res_c.get("text") or "").strip():
+                stitched = text.rstrip()
+                if stitched.endswith("```"):
+                    stitched = stitched[:-3].rstrip()
+                part2 = (res_c.get("text") or "").strip()
+                part2 = re.sub(r"^```(?:tool_call|json|cuplikan|snippet)?\s*\n?", "", part2, flags=re.I)
+                merged = stitched + part2
+                c2, cl2 = parse_tool_calls(merged, all_names)
+                if c2:
+                    res = res_c
+                    text = merged
+                    calls, clean = c2, cl2
+                    log(f"u{acct} auto-continue tool_call berhasil ({len(calls)} call)")
 
         saved_media: list[str] = []
         if media_items and not calls:

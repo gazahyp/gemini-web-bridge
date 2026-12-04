@@ -750,7 +750,8 @@
         tr(`silentNoNode elapsed=${Math.round(elapsed / 1000)}s toast=${toast || "-"}`);
         return { ok: false, error: toast ? `Gemini tidak membalas (${toast.slice(0, 100)})` : "Gemini tidak membalas (respons berhenti tanpa output)" };
       }
-      const noThoughtLimit = (hasVideo || hasMedia) ? 0 : (isHeavy ? 45000 : 40000);
+      const ntCfg = Number(job.noThoughtMs || 0);
+      const noThoughtLimit = (hasVideo || hasMedia) ? 0 : (ntCfg >= 15000 ? ntCfg : (isHeavy ? 45000 : 40000));
       if (noThoughtLimit && elapsed > noThoughtLimit && !thRaw && !sentThoughtText) {
         tr(`noThoughtTimeout elapsed=${Math.round(elapsed / 1000)}s`);
         return { ok: false, error: `Gemini tidak membalas (${Math.round(elapsed / 1000)}s)` };
