@@ -1719,7 +1719,7 @@ function render() {
               ${qTxt ? `<span class="amd-q">${esc(qTxt)}</span>` : ""}
             </div>
             <div class="amd-grid">
-              ${mItems.map((m) => `<button type="button" class="amd-chip ${m.ok ? "ok" : "locked"}" data-act="copy-model" data-model="${esc(m.id)}@${esc(handle)}" data-tip="${m.ok ? `Klik untuk salin ID: ${esc(m.id)}@${esc(handle)}` : "Akun Free: jatuh ke Otomatis"}"><i></i><span>${esc(m.label)}</span></button>`).join("")}
+              ${mItems.map((m, idx) => `<button type="button" class="amd-chip ${m.ok ? "ok" : "locked"}" style="--i:${idx}" data-act="copy-model" data-model="${esc(m.id)}@${esc(handle)}" data-tip="${m.ok ? `Klik untuk salin ID: ${esc(m.id)}@${esc(handle)}` : "Akun Free: jatuh ke Otomatis"}"><i></i><span>${esc(m.label)}</span></button>`).join("")}
             </div>
             <div class="amd-foot">
               <code class="amd-ep">${esc(epUrl)}</code>
@@ -2390,7 +2390,18 @@ document.addEventListener("click", async (ev) => {
       return refresh();
     }
     case "acct-models": {
-      openModelsAcct = openModelsAcct === i ? null : i;
+      if (openModelsAcct === i) {
+        const drw = b.closest(".card")?.querySelector(".acct-models-drawer");
+        if (drw) {
+          drw.classList.add("closing");
+          b.classList.remove("on");
+          setTimeout(() => { openModelsAcct = null; render(); }, 150);
+          return;
+        }
+        openModelsAcct = null;
+      } else {
+        openModelsAcct = i;
+      }
       render();
       return;
     }
