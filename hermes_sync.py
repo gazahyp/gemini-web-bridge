@@ -20,11 +20,7 @@ _SYNC_LOCK = threading.Lock()
 DEFAULT_MODELS = [
     "gemini-web-auto",
     "gemini-web-hydrogen",
-    "gemini-web-hydrogen-medium",
-    "gemini-web-hydrogen-high",
     "gemini-web-neon",
-    "gemini-web-neon-medium",
-    "gemini-web-neon-high",
 ]
 
 _last_key: tuple | None = None

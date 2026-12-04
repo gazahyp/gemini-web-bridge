@@ -941,11 +941,24 @@ body.app-mode .pywebview-drag-region:active { cursor: grabbing; }
 .proc-title { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: #b9ceff; min-width: 0; }
 .proc-title b { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .proc-title .ic { width: 13px; height: 13px; color: #8fb4ff; flex: none; }
+.proc-right { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .proc-sec {
   font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums;
   padding: 1px 7px; border-radius: 99px; flex: none;
   background: rgba(66,133,244,.18); color: #9fc0ff;
 }
+.proc-stop {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 99px; cursor: pointer;
+  font-size: 10px; font-weight: 650; line-height: 1.2;
+  color: #ffb4bc; background: rgba(239,91,107,.16);
+  border: 1px solid rgba(239,91,107,.36);
+  transition: background .15s ease, border-color .15s ease, transform .1s ease;
+}
+.proc-stop:hover { background: rgba(239,91,107,.28); border-color: rgba(239,91,107,.6); color: #ffd6db; }
+.proc-stop:active { transform: scale(.96); }
+.proc-stop:disabled { opacity: .55; cursor: default; }
+.proc-stop .ic { width: 10px; height: 10px; fill: currentColor; }
 .proc-desc { font-size: 11px; color: #c7cde0; line-height: 1.4; }
 .proc-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2.5px; background: rgba(255,255,255,.06); overflow: hidden; }
 .proc-bar span {

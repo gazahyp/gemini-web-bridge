@@ -363,6 +363,7 @@ class WebViewEngine:
 
         self._pending: dict[str, tuple[threading.Event, dict]] = {}
         self._pending_lock = threading.Lock()
+        self._active_runs: dict[int, str] = {}
         self._quota_cache: dict[int, tuple[float, dict]] = {}
         self._quota_retry_at: dict[int, float] = {}
 
@@ -439,6 +440,27 @@ class WebViewEngine:
             box["data"] = data
             ev.set()
 
+    def _on_worker_dead(self, acct: int, win: webview.Window | None, reason: str):
+        """Release a crashed worker: fail its active job now instead of waiting out the full timeout."""
+        with self._pending_lock:
+            run_jid = self._active_runs.pop(acct, None)
+            if run_jid:
+                entry = self._pending.get(run_jid)
+                err = {"id": run_jid, "ok": False, "error": f"worker u{acct} mati ({reason}), coba ulang"}
+                if entry is not None:
+                    ev, box = entry
+                    box["data"] = err
+                    ev.set()
+        if win is not None and self.workers.get(acct) is win:
+            self.workers.pop(acct, None)
+            self.worker_loaded.pop(acct, None)
+            self.busy_accts.discard(acct)
+            threading.Thread(target=self._destroy_win, args=(win,), daemon=True).start()
+        self.log(f"wvengine: worker u{acct} dilepas ({reason}), akan dibuat ulang saat request berikutnya")
+
+    def _worker_alive(self, win: webview.Window) -> bool:
+        return any(w is win for w in list(self.workers.values()))
+
     def _call_any_js(self, win: webview.Window, msg: dict, timeout: float = 900.0):
         jid = msg.get("id") or uuid.uuid4().hex
         msg["id"] = jid
@@ -452,8 +474,13 @@ class WebViewEngine:
             ok = win.evaluate_js(f"window.__gwbWvHandle && window.__gwbWvHandle({payload})")
             if not ok:
                 return {"ok": False, "error": "worker script tidak aktif"}
-            if not ev.wait(timeout=timeout):
-                return {"ok": False, "error": "timeout menunggu WebView2 worker"}
+            # Wait in short slices so a worker that died mid-call is noticed quickly.
+            deadline = time.time() + timeout
+            while not ev.wait(timeout=1.0):
+                if time.time() >= deadline:
+                    return {"ok": False, "error": "timeout menunggu WebView2 worker"}
+                if not self._worker_alive(win) and not ev.is_set():
+                    return {"ok": False, "error": "worker WebView2 mati di tengah proses"}
             return box.get("data")
         finally:
             with self._pending_lock:
@@ -508,6 +535,11 @@ class WebViewEngine:
                             self.log(f"wvengine: CoreWebView2 worker u{acct} ProcessFailed: {kind}")
                         except Exception:
                             pass
+                        # Worker is dead: drop it, fail its waiting job fast, and let the next request rebuild it.
+                        try:
+                            self._on_worker_dead(acct, win, "browser WebView2 mati")
+                        except Exception as e:
+                            self.log(f"wvengine: _on_worker_dead u{acct} error: {e!r}")
                     try:
                         cw.ProcessFailed += _on_pf
                         nat._gwb_pf_hooked = True
@@ -1421,6 +1453,13 @@ class WebViewEngine:
                 return {"id": job.get("id"), "ok": True}
             if cmd == "GWB_STOP":
                 w = self.workers.get(acct)
+                with self._pending_lock:
+                    run_jid = self._active_runs.pop(acct, None)
+                    if run_jid:
+                        ev = self._pending.get(run_jid)
+                        self._results[run_jid] = {"id": run_jid, "ok": False, "cancelled": True, "error": "Dibatalkan manual oleh pengguna"}
+                        if ev is not None:
+                            ev.set()
                 self.busy_accts.discard(acct)
                 if w is not None:
                     self._call_any_js(w, {"type": "GWB_STOP"}, timeout=4)
@@ -1446,6 +1485,9 @@ class WebViewEngine:
         self.sleeping = False
         self.server.S.sleeping = False
         self.busy_accts.add(acct)
+        if kind == "run":
+            with self._pending_lock:
+                self._active_runs[acct] = str(job.get("id") or "")
         try:
             with self._lock_for(acct):
                 show = not bool(self.server.S.settings.get("hidden_browser", True))

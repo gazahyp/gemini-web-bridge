@@ -343,6 +343,14 @@ async function runCmd(job) {
         await chrome.tabs.create({ url: "https://accounts.google.com/AddSession?continue=https%3A%2F%2Fgemini.google.com%2Fapp", active: true });
         res.ok = true;
         break;
+      case "GWB_STOP": {
+        const t = await findTab(job.account);
+        if (t) {
+          await chrome.tabs.sendMessage(t.id, { type: "GWB_STOP" }).catch(() => {});
+        }
+        res.ok = true;
+        break;
+      }
       case "GWB_OPEN_ALL": {
         const st = await fetch(BRIDGE + "/status").then((r) => r.json()).catch(() => null);
         for (const a of st?.settings?.slots || [0, 1, 2]) await openAccount(a, false);

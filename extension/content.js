@@ -14,6 +14,8 @@
       'div.ql-editor[contenteditable="true"]',
       'div[role="textbox"][contenteditable="true"]',
       "textarea",
+      // last-resort fallback if Gemini renamed its editor wrapper
+      'main [contenteditable="true"]',
     ],
     send: [
       'button[data-test-id="send-button"]',
@@ -627,6 +629,11 @@
     const isSent = () => document.querySelectorAll(SEL.responses).length > before ||
       !((first(SEL.input)?.innerText || "").trim()) || streaming();
     while (!isSent()) {
+      if (window.__gwbStopFlag) {
+        window.__gwbStopFlag = false;
+        tr("pengiriman dihentikan manual oleh pengguna");
+        return { ok: false, cancelled: true, error: "Dibatalkan manual oleh pengguna" };
+      }
       if (Date.now() - sentT0 > (hasVideo ? 300000 : hasMedia ? 60000 : 35000)) {
         const toast = readToastText();
         return {
@@ -692,6 +699,13 @@
       } catch (_) { return ""; }
     };
     while (document.querySelectorAll(SEL.responses).length <= before) {
+      if (window.__gwbStopFlag) {
+        window.__gwbStopFlag = false;
+        const sb = first(SEL.stop);
+        if (sb) (typeof realClick === "function" ? realClick : (x) => x.click())(sb);
+        tr("dihentikan manual saat menunggu respons pertama");
+        return { ok: false, cancelled: true, error: "Dibatalkan manual oleh pengguna" };
+      }
       const elapsed = Date.now() - t0;
       if (elapsed > 2500) {
         const earlyToast = readToastText();
@@ -724,6 +738,11 @@
     let last = "", lastMediaSig = "", lastFullSig = "", stableSince = Date.now(), lastLog = 0, notStreamingSince = 0;
     let emptySince = Date.now();
     while (true) {
+      if (window.__gwbStopFlag) {
+        window.__gwbStopFlag = false;
+        tr("dihentikan manual oleh pengguna via stop flag");
+        return { ok: false, cancelled: true, error: "Dibatalkan manual oleh pengguna" };
+      }
       await sleep(220);
       emitLiveThoughts(false);
       const lrNow = lastResponse();
@@ -1456,8 +1475,8 @@
       if (msg?.type === "GWB_ACCOUNTS") return await listAccounts();
       if (msg?.type === "GWB_CHATS") return await listChats(msg.limit || 200);
       if (msg?.type === "GWB_DELCHATS") return await deleteChats(msg.cids || []);
-      if (msg?.type === "GWB_STOP") { const b = first(SEL.stop); if (b) realClick(b); return { ok: true, stopped: !!b }; }
-      if (msg?.type === "GWB_RUN") return await handleRun(msg, tr);
+      if (msg?.type === "GWB_STOP") { window.__gwbStopFlag = true; const b = first(SEL.stop); if (b) realClick(b); return { ok: true, stopped: !!b }; }
+      if (msg?.type === "GWB_RUN") { window.__gwbStopFlag = false; return await handleRun(msg, tr); }
       return { ok: false, error: "unknown msg type" };
     })().then(send).catch((e) => send({ ok: false, error: String(e?.message || e) }));
     return true;
@@ -1832,12 +1851,14 @@
         return false;
       }
       if (msg?.type === "GWB_STOP") {
+        window.__gwbStopFlag = true;
         const b = first(SEL.stop);
         if (b) realClick(b);
         reply({ ok: true, stopped: !!b });
         return false;
       }
       if (msg?.type === "GWB_RUN") {
+        window.__gwbStopFlag = false;
         const tr = (step) => { try { chrome.runtime.sendMessage({ type: "GWB_TRACE", id: msg.id, step: `tab: ${step} (hidden=${document.hidden})` }); } catch (_) {} };
         handleRun(msg, tr).then(reply).catch((e) => reply({ ok: false, error: String(e?.message || e) }));
         return true;

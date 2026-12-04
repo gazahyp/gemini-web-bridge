@@ -1617,7 +1617,10 @@ function render() {
         return `<div class="proc-box" data-proc-acct="${a.index}">
           <div class="proc-head">
             <span class="proc-title">${icon("loader", "spin")}<b>${esc(stg)}</b></span>
-            <span class="proc-sec">${esc(a.busy_s)}d</span>
+            <div class="proc-right">
+              <span class="proc-sec">${esc(a.busy_s)}d</span>
+              <button class="proc-stop" data-act="stop-acct" data-i="${a.index}" data-tip="Hentikan proses">${icon("square")}<span>Stop</span></button>
+            </div>
           </div>
           <div class="proc-desc">${esc(det)}</div>
           <div class="proc-bar"><span></span></div>
@@ -2240,6 +2243,15 @@ document.addEventListener("click", async (ev) => {
     case "close-test":
       dismissTestResult(i);
       return;
+    case "stop-acct": {
+      b.disabled = true;
+      toast(`Menghentikan ${labelOf(i)}…`);
+      try {
+        const r = await api("/ext/action", { action: "stop_account", account: i });
+        toast(r.ok ? `${labelOf(i)} dihentikan` : `Gagal stop ${labelOf(i)}`);
+      } catch (_) { toast("Gagal stop: server mati"); }
+      return refresh();
+    }
     case "test": {
       testing[i] = true;
       render();

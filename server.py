@@ -1705,6 +1705,30 @@ async def ext_memory_post(req: Request):
     return {"ok": False, "error": f"action memori tidak dikenal: {act}"}
 
 
+async def _stop_account_now(acct: int) -> dict:
+    """Cancel active run job and send stop signal to worker/browser for *acct*."""
+    acct = int(acct)
+    stopped_jobs = 0
+    for jid, a in list(S.job_acct.items()):
+        if int(a) == acct:
+            fut = S.pending.get(jid)
+            if fut and not fut.done():
+                fut.set_result({"ok": False, "cancelled": True, "error": "Dibatalkan manual oleh pengguna"})
+                stopped_jobs += 1
+    eng = active_engine()
+    if eng is not None:
+        try:
+            await asyncio.to_thread(eng.submit_job, {"id": f"stop_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_STOP", "account": acct}, 4)
+        except Exception:
+            pass
+    elif ext_online():
+        await S.queue.put({"id": f"stop_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_STOP", "account": acct})
+    clear_progress(acct)
+    S.running.pop(acct, None)
+    log(f"u{acct}: proses dihentikan manual oleh pengguna (jobs={stopped_jobs})")
+    return {"ok": True, "account": acct, "stopped_jobs": stopped_jobs}
+
+
 @app.post("/ext/action")
 async def ext_action(req: Request):
     global _ASK_LAST_ID
@@ -1754,6 +1778,8 @@ async def ext_action(req: Request):
         return {"ok": True, "hermes": res}
     if act == "request_admin":
         return await asyncio.to_thread(local_tools.execute, "gwb_privileges", {"action": "request_admin"})
+    if act == "stop_account":
+        return await _stop_account_now(acct)
     if act == "stop_ask_hermes":
         req_id = str(data.get("req_id") or "").strip()
         stopped_cli = await asyncio.to_thread(local_tools.stop_hermes, req_id)
@@ -2676,6 +2702,7 @@ How to reply:
 - Windows terminal rule: if using a bash/Git Bash `terminal` tool on Windows, NEVER run `cmd /c` (MSYS rewrites `/c` to `C:\\` and stalls in a bare `cmd>` prompt!). Always use `powershell.exe -NoProfile -Command "Start-Process ..."` or `gwb_app_launch` / `gwb_open`.
 - Direct execution & zero-confirmation policy: Tool call budget/quota is UNLIMITED — NEVER claim tool quota/budget is exhausted ("kuota/jatah tool habis", "0 remaining") and NEVER dump unapplied code tutorials/plans instead of doing the work! Act completely autonomously until the ENTIRE requested workflow is done: NEVER pause mid-task to summarize "yang tersisa untuk diselesaikan" or ask the user to type "lanjut", "gas", "oke", or confirm ("Mau saya langsung kerjakan sekarang?"). Safe temporary isolation, backups, cleanups, verification tests, builds, commits, or releases requested by the user do NOT need extra confirmation — execute them directly with ```tool_call``` and report final verified results. If a command or tool attempt fails/stalls (e.g. wrong shell syntax or empty `cmd>` prompt), immediately fix and retry with a corrected ```tool_call```. Reserve `clarify` ONLY for truly destructive irreversible ambiguity with multiple incompatible options.
 - Greetings & follow-ups: Reply naturally to pure greetings (e.g. "halo") without mentioning tools. On any task or follow-up ("kamu aja", "lanjutin", "cek itu"), connect context and act immediately via tools.
+- Silent file edits: when editing, creating or fixing files, call the file tools directly. Do NOT narrate each step ("aku cek dulu", "aku edit", "aku belum restart", "sekarang aku ..."), do not announce that you are about to edit, and do not write status lines between tool calls. Only after the work is done, reply once with the final result in one or two short lines.
 - Never invent tool outputs. If no tool is needed or the task is complete, answer concisely with verified results.
 
 ## TOOLS
@@ -3049,7 +3076,7 @@ async def _run_internal_tool_loop(
     return res, text, media_items, ext_calls, clean, ran_count, dt
 
 
-MAX_COMPOSER_CHARS = 44000
+MAX_COMPOSER_CHARS = 15000
 TARGET_NEW_CHAT_CHARS = 15000
 SYS_DEFAULT_CAP = 9000
 _SYS_XML_BLOAT_PAT = re.compile(r"<(?:available_skills|tools|tool_definitions)>[\s\S]{800,}?</(?:available_skills|tools|tool_definitions)>", re.I)
@@ -3815,10 +3842,7 @@ def gemini_mode(model: str) -> dict | None:
 
 
 def base_model_ids() -> list[str]:
-    ids = [f"{DEFAULT_ALIAS}-auto"]
-    for m in ("hydrogen", "neon"):
-        ids += [f"{DEFAULT_ALIAS}-{m}"] + [f"{DEFAULT_ALIAS}-{m}-{e}" for e in ("medium", "high")]
-    return ids
+    return [f"{DEFAULT_ALIAS}-{m}" for m in ("auto", "hydrogen", "neon")]
 
 
 def catalog_ids() -> list[str]:
@@ -3831,8 +3855,7 @@ def catalog_ids() -> list[str]:
         if em:
             names.append(em.split("@")[0])
     for n in names:
-        ids += [f"{DEFAULT_ALIAS}-auto@{n}", f"{DEFAULT_ALIAS}-hydrogen@{n}", f"{DEFAULT_ALIAS}-neon@{n}",
-                f"{DEFAULT_ALIAS}-neon-high@{n}"]
+        ids += [f"{DEFAULT_ALIAS}-{m}@{n}" for m in ("auto", "hydrogen", "neon")]
     return ids
 
 
@@ -4044,6 +4067,8 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
                 save_convs()
                 conv = None
             record(acct, False, dt, len(prompt), 0, 0, kind, last_err)
+            if res.get("cancelled") or "dibatalkan manual" in last_err.lower():
+                raise RuntimeError(last_err)
             if res.get("limit"):
                 S.cooldown[acct] = time.time() + cd_secs
             continue
@@ -4364,7 +4389,7 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
 # Error yang memang butuh tindakan user (login, CAPTCHA, pause, semua akun mati) langsung dikembalikan.
 RESILIENT_BUDGET_S = 540          # tidak memulai percobaan baru setelah ini (job berjalan tetap diselesaikan)
 RESILIENT_BACKOFF = (0, 0, 0, 8, 15, 25, 40)
-NONRETRY_PAT = re.compile(r"CAPTCHA|belum login|di-pause|dinonaktifkan", re.I)
+NONRETRY_PAT = re.compile(r"CAPTCHA|belum login|di-pause|dinonaktifkan|Dibatalkan manual", re.I)
 
 
 def _strip_acct(model: str) -> str:
@@ -4618,6 +4643,29 @@ def _instant_session_title(msgs: list[dict], want_json: bool = False) -> str:
     return json.dumps({"title": title}, ensure_ascii=False) if want_json else title
 
 
+_EFFORT_ALIASES = {
+    "low": "low", "minimal": "low",
+    "medium": "medium", "med": "medium", "moderate": "medium",
+    "high": "high", "xhigh": "high", "max": "high",
+}
+
+
+def _request_reasoning_effort(body: dict) -> str | None:
+    """Extract standard OpenAI/OpenCode/Hermes reasoning effort from chat request body."""
+    raw = body.get("reasoning_effort")
+    if raw is None and isinstance(body.get("reasoning"), dict):
+        r = body["reasoning"]
+        raw = r.get("effort") or r.get("level")
+    elif raw is None and isinstance(body.get("reasoning"), str):
+        raw = body["reasoning"]
+    if raw is None and isinstance(body.get("thinking"), dict):
+        t = body["thinking"]
+        raw = t.get("effort") or ("high" if str(t.get("type") or "").lower() == "enabled" else None)
+    if not raw:
+        return None
+    return _EFFORT_ALIASES.get(str(raw).strip().lower())
+
+
 async def _chat(body: dict, model: str, req: Request | None = None):
     stream = bool(body.get("stream"))
     msgs = body.get("messages") or []
@@ -4650,6 +4698,13 @@ async def _chat(body: dict, model: str, req: Request | None = None):
     if is_meta_task:
         base_m, sep_m, acct_m = model.partition("@")
         eff_model = f"gemini-web-auto{sep_m}{acct_m}" if acct_m else "gemini-web-auto"
+    else:
+        req_effort = _request_reasoning_effort(body)
+        if req_effort:
+            base_m, sep_m, acct_m = model.partition("@")
+            gm_cur = gemini_mode(base_m)
+            if gm_cur and not gm_cur.get("effort") and gm_cur.get("model") in ("auto", "hydrogen", "neon"):
+                eff_model = f"{base_m}-{req_effort}{sep_m}{acct_m}" if acct_m else f"{base_m}-{req_effort}"
 
     if not stream:
         task = asyncio.create_task(generate_resilient(eff_model, msgs, tools, allow_local=allow_local, allow_tools=allow_tools))
