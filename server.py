@@ -897,6 +897,7 @@ def active_engine():
 
 
 _REQ_STREAM_SINK: contextvars.ContextVar[tuple | None] = contextvars.ContextVar("gwb_req_stream_sink", default=None)
+_REQ_BASE_URL: contextvars.ContextVar[str] = contextvars.ContextVar("gwb_req_base_url", default="")
 
 
 def _push_stream_reasoning(sink, text: str, stage_key: str = ""):
@@ -1331,6 +1332,7 @@ async def status():
             "seconds_since_poll": round(now - S.last_poll, 1) if S.last_poll else None,
             "settings": {**S.settings, "autostart": _is_autostart_enabled()}, "accounts": accts, "google_accounts": glist,
             "hermes": hermes_sync.get_status(),
+            "client_setup": _clients_setup_status(),
             "skills": skills_bridge.get_status(),
             "memory": memory_bridge.get_status(bool(S.settings.get("memory_bridge", True))),
             "connectivity": {
@@ -1578,6 +1580,36 @@ def _ask_hermes_status_summary() -> dict[str, Any] | None:
         "updated_at": float(job.get("updated_at") or 0),
         "progress": _ask_live_progress(job),
     }
+
+
+def _clients_setup_status() -> dict[str, bool]:
+    hermes_ok = False
+    try:
+        hst = hermes_sync.get_status()
+        hermes_ok = bool(hst.get("configured") or hst.get("synced") or hst.get("providers"))
+    except Exception:
+        pass
+    openbot_ok = False
+    try:
+        appdata = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+        cfg_file = appdata / "OpenBot" / "openbot-custom-providers-v1.json"
+        if cfg_file.exists():
+            doc = json.loads(cfg_file.read_text(encoding="utf-8"))
+            openbot_ok = any(
+                str(p.get("baseUrl") or "").startswith(f"http://127.0.0.1:{PORT}") or p.get("id") in ("gemini-web-bridge", "gemini")
+                for p in (doc.get("providers") or [])
+            )
+    except Exception:
+        pass
+    cursor_ok = False
+    try:
+        mcp_file = Path.home() / ".cursor" / "mcp.json"
+        if mcp_file.exists():
+            doc = json.loads(mcp_file.read_text(encoding="utf-8"))
+            cursor_ok = "gemini_web_bridge" in (doc.get("mcpServers") or {})
+    except Exception:
+        pass
+    return {"hermes": hermes_ok, "openbot": openbot_ok, "openai": cursor_ok}
 
 
 def _setup_client_config(client: str) -> dict[str, Any]:
@@ -1931,6 +1963,12 @@ async def ext_action(req: Request):
         return await asyncio.to_thread(local_tools.execute, "gwb_privileges", {"action": "request_admin"})
     if act == "stop_account":
         return await _stop_account_now(acct)
+    if act == "reset_acct_stats":
+        if acct is not None:
+            S.stats[int(acct)] = {"ok": 0, "fail": 0, "tools": 0, "chars_in": 0, "chars_out": 0}
+            _save_stats()
+            return {"ok": True, "account": int(acct)}
+        return {"ok": False, "error": "Akun tidak valid"}
     if act == "stop_ask_hermes":
         req_id = str(data.get("req_id") or "").strip()
         stopped_cli = await asyncio.to_thread(local_tools.stop_hermes, req_id)
@@ -4401,9 +4439,10 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
             saved_media = await asyncio.to_thread(_save_outbound_media, media_items)
             if saved_media:
                 tags: list[str] = []
+                base_u = _REQ_BASE_URL.get() or f"http://127.0.0.1:{PORT}"
                 for p in saved_media:
                     fn = Path(p).name
-                    url = f"http://127.0.0.1:{PORT}/media/{fn}"
+                    url = f"{base_u}/media/{fn}"
                     ext = Path(p).suffix.lower()
                     if ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
                         md = f"![{fn}]({url})"
@@ -4728,6 +4767,10 @@ def _request_reasoning_effort(body: dict) -> str | None:
 async def _chat(body: dict, model: str, req: Request | None = None):
     stream = bool(body.get("stream"))
     msgs = body.get("messages") or []
+    if req is not None:
+        host_hdr = (req.headers.get("host") or "").strip()
+        if host_hdr:
+            _REQ_BASE_URL.set(f"{req.url.scheme or 'http'}://{host_hdr}")
     explicit_empty_tools = "tools" in body and isinstance(body.get("tools"), list) and len(body["tools"]) == 0
     has_json_fmt = bool(body.get("response_format"))
     sys_and_first = "\n".join(_content_to_text(m.get("content"))[:1500] for m in msgs[:2] + msgs[-1:])

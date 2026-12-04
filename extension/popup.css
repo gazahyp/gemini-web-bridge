@@ -2433,3 +2433,13 @@ html:has(body.cs-lock), body.cs-lock { overflow: hidden; }
   from { opacity: 0; transform: translateY(-3px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+.cfg-pill.is-done { border-color: rgba(52,195,143,.42); background: rgba(52,195,143,.1); }
+.cfg-pill.is-done::after { content: " \2713"; color: #6ee7b7; font-weight: 700; }
+.stats-rst {
+  border: 0; background: transparent; color: var(--muted); padding: 1px 4px;
+  border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center;
+  transition: color .16s ease, transform .22s ease;
+}
+.stats-rst:hover { color: var(--fg); transform: rotate(90deg); }
+.stats-rst svg { width: 11px; height: 11px; }

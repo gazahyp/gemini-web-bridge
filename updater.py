@@ -175,33 +175,39 @@ def _http_json(url: str, etag: str = "", timeout: float = 8.0) -> tuple[int, Any
 
 
 def _fetch_remote_meta(repo: str, branch: str, etag: str = "") -> tuple[str, str, str, str, str, bool]:
-    """Fetch remote commit metadata & manifest version from GitHub. Returns (ver, sha, msg, date, new_etag, available)."""
+    """Fetch remote commit metadata & manifest version from GitHub. Falls back to raw.githubusercontent on 403/429 rate limits."""
     cur_ver = _read_local_version(_APP_DIR)
     cur_sha = _read_local_sha(_APP_DIR)
-    code, data, new_etag = _http_json(
-        f"https://api.github.com/repos/{repo}/commits/{branch}",
-        etag=etag,
-        timeout=10.0,
-    )
     remote_sha = str(_STATE.get("remote_sha") or "")
     remote_ver = str(_STATE.get("remote_version") or "")
     msg = str(_STATE.get("commit_message") or "")
     cdate = str(_STATE.get("commit_date") or "")
+    new_etag = etag
 
-    if code == 200 and isinstance(data, dict):
-        remote_sha = str(data.get("sha") or "")
-        cinfo = data.get("commit") or {}
-        msg = str(cinfo.get("message") or "").splitlines()[0].strip()[:120]
-        cdate = str((cinfo.get("author") or {}).get("date") or "")
-        try:
-            _, m_json, _ = _http_json(
-                f"https://raw.githubusercontent.com/{repo}/{branch}/extension/manifest.json",
-                timeout=8.0,
-            )
-            if isinstance(m_json, dict) and m_json.get("version"):
-                remote_ver = str(m_json["version"])
-        except Exception:
-            remote_ver = remote_ver or cur_ver
+    try:
+        code, data, new_etag = _http_json(
+            f"https://api.github.com/repos/{repo}/commits/{branch}",
+            etag=etag,
+            timeout=10.0,
+        )
+        if code == 200 and isinstance(data, dict):
+            remote_sha = str(data.get("sha") or "")
+            cinfo = data.get("commit") or {}
+            msg = str(cinfo.get("message") or "").splitlines()[0].strip()[:120]
+            cdate = str((cinfo.get("author") or {}).get("date") or "")
+    except urllib.error.HTTPError as he:
+        if he.code not in (403, 429):
+            raise
+
+    try:
+        _, m_json, _ = _http_json(
+            f"https://raw.githubusercontent.com/{repo}/{branch}/extension/manifest.json",
+            timeout=8.0,
+        )
+        if isinstance(m_json, dict) and m_json.get("version"):
+            remote_ver = str(m_json["version"])
+    except Exception:
+        remote_ver = remote_ver or cur_ver
 
     ver_newer = bool(remote_ver) and (_ver_tuple(remote_ver) > _ver_tuple(cur_ver))
     sha_diff = bool(cur_sha and remote_sha and cur_sha.lower() != remote_sha.lower())

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gemini Web Bridge (Hermes)",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "Jadikan tab gemini.google.com (multi akun /u/N/) sebagai model Hermes lewat bridge lokal 127.0.0.1:38480.",
   "permissions": ["tabs", "alarms", "storage", "scripting"],
   "host_permissions": [

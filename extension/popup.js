@@ -1400,6 +1400,10 @@ function render() {
     });
     requestAnimationFrame(() => syncPresetThumb(pSeg));
   }
+  const cSet = s.client_setup || {};
+  $("#cfgPresetBar")?.querySelectorAll("button[data-cfg]").forEach((btn) => {
+    btn.classList.toggle("is-done", !!cSet[btn.dataset.cfg]);
+  });
   const dn = $("#doneNotify");
   if (dn) dn.checked = s.settings.done_notify !== false;
   const ds = $("#doneSound");
@@ -1673,7 +1677,8 @@ function render() {
             ${badgeHtml}
             ${tier ? `<span class="tier-pill tier-${tier.id}">${tier.label}</span>` : ""}
             ${locked ? '<span class="badge b-locked">dikunci</span>' : ""}
-            <span>${a.stats.ok} ok${a.stats.fail ? ` · ${a.stats.fail} gagal` : ""}${rateStr}${avgStr}</span></div>
+            <span>${a.stats.ok} ok${a.stats.fail ? ` · ${a.stats.fail} gagal` : ""}${rateStr}${avgStr}</span>
+            ${(a.stats.ok || a.stats.fail) ? `<button type="button" class="stats-rst" data-act="reset-stats" data-i="${a.index}" data-tip="Reset statistik akun ini">${icon("refresh")}</button>` : ""}</div>
           ${a.stats.last_note && a.stats.fail ? `<div class="acct-note" title="${esc(a.stats.last_note)}">${esc(a.stats.last_note)}</div>` : ""}
         </div>
         <label class="switch sm" data-tip="Aktif/nonaktif di mode Auto"><input type="checkbox" ${a.enabled ? "checked" : ""} data-en="${a.index}"/><span></span></label>
@@ -2346,6 +2351,14 @@ document.addEventListener("click", async (ev) => {
         const r = await api("/ext/action", { action: "stop_account", account: i });
         toast(r.ok ? `${labelOf(i)} dihentikan` : `Gagal stop ${labelOf(i)}`);
       } catch (_) { toast("Gagal stop: server mati"); }
+      return refresh();
+    }
+    case "reset-stats": {
+      b.disabled = true;
+      try {
+        const r = await api("/ext/action", { action: "reset_acct_stats", account: i });
+        toast(r?.ok ? `Statistik ${labelOf(i)} direset` : "Gagal reset statistik");
+      } catch (_) { toast("Gagal reset statistik"); }
       return refresh();
     }
     case "test": {
