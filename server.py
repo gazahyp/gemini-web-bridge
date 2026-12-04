@@ -947,20 +947,20 @@ def progress_from_trace(job_id: str, step: str):
         return
     sl = s.lower()
     if "preparetab" in sl or "menyiapkan worker" in sl:
-        set_progress(acct, "Menyiapkan tab Gemini", "Membuka atau membangunkan sesi Gemini di browser…", "prep")
+        set_progress(acct, "Membuka Gemini", "Menyiapkan sesi…", "prep")
     elif "mulai " in sl:
         m = re.search(r"imgs=(\d+)", s)
         n = int(m.group(1)) if m else 0
-        det = f"Siap di chat Gemini dengan {n} lampiran…" if n > 0 else "Menghubungkan ke kotak ketik Gemini…"
-        set_progress(acct, "Memulai di ruang chat", det, "prep")
+        det = f"{n} lampiran siap…" if n > 0 else "Kotak ketik siap…"
+        set_progress(acct, "Siap", det, "prep")
     elif "pilih model" in sl:
-        set_progress(acct, "Memilih mode model", "Mengatur model & tingkat penalaran Gemini…", "mode")
+        set_progress(acct, "Pilih model", "Mengatur model & effort…", "mode")
     elif "prompt diketik" in sl:
         m = re.search(r"len=\d+/(\d+)", s)
         ln = f"{int(m.group(1)):,}".replace(",", ".") if m else ""
-        set_progress(acct, "Prompt siap dikirim", f"Memasukkan {ln} karakter ke chat Gemini…".strip(), "type")
+        set_progress(acct, "Mengirim", f"{ln} karakter…".strip(), "type")
     elif "lampirkan" in sl or "attach " in sl or "preview:" in sl:
-        set_progress(acct, "Mengunggah lampiran", "Melampirkan gambar / audio / file & menunggu pratinjau…", "upload")
+        set_progress(acct, "Mengunggah", "Menyiapkan lampiran…", "upload")
     elif "wait " in sl:
         mc = re.search(r"cur=(\d+)", s)
         cur = int(mc.group(1)) if mc else 0
@@ -968,19 +968,19 @@ def progress_from_trace(job_id: str, step: str):
         mload = "mload=true" in sl
         hasm = "hasm=true" in sl
         if mload or hasm:
-            det = f"Memproses output media ({cur} kar)…" if cur else "Gemini sedang membuat gambar / media…"
-            set_progress(acct, "Membuat media di Gemini", det, "media")
+            det = f"Memproses media ({cur} kar)…" if cur else "Menunggu gambar/media…"
+            set_progress(acct, "Membuat media", det, "media")
         elif cur > 0:
             c_fmt = f"{cur:,}".replace(",", ".")
-            stage = "Gemini sedang menulis…" if strm else "Memastikan jawaban lengkap…"
-            det = f"Menangkap respons ({c_fmt} karakter)…"
+            stage = "Menulis…" if strm else "Menyelesaikan…"
+            det = f"{c_fmt} karakter…"
             set_progress(acct, stage, det, "stream")
         else:
-            set_progress(acct, "Gemini sedang berpikir…", "Prompt terkirim, menunggu respons pertama Gemini…", "think")
+            set_progress(acct, "Berpikir…", "Menunggu balasan…", "think")
     elif "media ditemukan" in sl:
-        set_progress(acct, "Mengambil media hasil", "Menyiapkan file / gambar balasan untuk Hermes…", "media")
+        set_progress(acct, "Mengambil media", "Menyiapkan file…", "media")
     elif "jawab len=" in sl:
-        set_progress(acct, "Memproses balasan akhir", "Menyusun jawaban, tool call, & lampiran…", "finish")
+        set_progress(acct, "Merapikan", "Menyiapkan jawaban…", "finish")
 
 
 def acct_lock(i: int) -> asyncio.Lock:
@@ -3892,8 +3892,8 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
                 S.running[acct] = time.time()
                 set_progress(
                     acct,
-                    "Menyiapkan permintaan ke Gemini",
-                    f"Mengirim {'lanjutan chat' if cont else 'chat baru'}" + (f" + {len(imgs)} lampiran" if imgs else "") + "…",
+                    "Menyiapkan",
+                    f"{'Lanjutan chat' if cont else 'Chat baru'}" + (f" + {len(imgs)} lampiran" if imgs else "") + "…",
                     "prep",
                 )
                 try:

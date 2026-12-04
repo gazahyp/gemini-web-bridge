@@ -1492,7 +1492,7 @@ class WebViewEngine:
             with self._lock_for(acct):
                 show = not bool(self.server.S.settings.get("hidden_browser", True))
                 if kind == "run":
-                    self.server.set_progress(acct, "Menyiapkan tab WebView2", "Memuat & memeriksa kesiapan halaman Gemini…", "prep")
+                    self.server.set_progress(acct, "Membuka Gemini", "Memuat halaman…", "prep")
                 w = self._ensure_worker(
                     acct,
                     target_url=None if kind in ("chats", "delchats") else job.get("chatUrl"),
