@@ -808,9 +808,24 @@
           return { ok: false, error: "Gemini tidak membalas (stream kosong macet)" };
         }
       }
-      // Break stuck streams: allow 35s if inside an open code fence / short start so tool_calls aren't cut off, else 14s
+      // Break stuck streams: allow 60s if mid-tool_call JSON (responseText closes <code-block> fences early), 35s if open fence/short, else 14s
       const inOpenFence = (cur.match(/```/g) || []).length % 2 === 1;
-      const stuckLimitMs = cur.length > 0 ? ((inOpenFence || cur.length < 120) ? 35000 : 14000) : 60000;
+      let openToolJson = false;
+      if (/"name"\s*:/.test(cur)) {
+        const idx0 = cur.indexOf("{");
+        if (idx0 >= 0) {
+          let depth = 0, inStr = false, esc = false;
+          for (let ci = idx0; ci < cur.length; ci++) {
+            const ch = cur[ci];
+            if (esc) { esc = false; continue; }
+            if (ch === "\\" && inStr) { esc = true; continue; }
+            if (ch === "\"") { inStr = !inStr; continue; }
+            if (!inStr) { if (ch === "{") depth++; else if (ch === "}") depth--; }
+          }
+          openToolJson = depth > 0 || inStr;
+        }
+      }
+      const stuckLimitMs = cur.length > 0 ? (openToolJson ? 60000 : (inOpenFence || cur.length < 120) ? 35000 : 14000) : 60000;
       if (strm && !mLoad && !hasMedia && Date.now() - stableSince > stuckLimitMs) {
         tr(`stream macet ${Math.round(stuckLimitMs / 1000)}s di cur=${cur.length} -> hentikan`);
         const sb = stopButton();
