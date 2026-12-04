@@ -4669,13 +4669,16 @@ async def _chat(body: dict, model: str, req: Request | None = None):
         sink = (loop, q, {"last_stage": "", "in_status": False, "had_thought": False})
         tok = _REQ_STREAM_SINK.set(sink)
         task = asyncio.create_task(generate_resilient(eff_model, msgs, tools, allow_local=allow_local, allow_tools=allow_tools))
-        last_ka = time.monotonic()
+        stream_t0 = time.monotonic()
+        last_ka = stream_t0
+        last_ui_ka = stream_t0
         try:
             while not task.done():
                 try:
                     kind_q, val_q = await asyncio.wait_for(q.get(), timeout=0.12)
                     if kind_q == "reasoning" and val_q:
                         last_ka = time.monotonic()
+                        last_ui_ka = last_ka
                         yield chunk({"reasoning_content": val_q})
                         while not q.empty():
                             k2, v2 = q.get_nowait()
@@ -4687,8 +4690,14 @@ async def _chat(body: dict, model: str, req: Request | None = None):
                     task.cancel()
                     log("klien stream memutus koneksi (dibatalkan)")
                     return
-                if not task.done() and (time.monotonic() - last_ka) >= 8.0:
-                    last_ka = time.monotonic()
+                now_m = time.monotonic()
+                if not task.done() and (now_m - last_ui_ka) >= 15.0:
+                    last_ui_ka = now_m
+                    last_ka = now_m
+                    elapsed_s = int(now_m - stream_t0)
+                    yield chunk({"reasoning_content": f"• Masih memproses… ({elapsed_s} dtk)\n"})
+                elif not task.done() and (now_m - last_ka) >= 8.0:
+                    last_ka = now_m
                     yield ": keepalive\n\n"
                     yield chunk({})
             text, calls = await task
