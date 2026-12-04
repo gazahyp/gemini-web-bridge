@@ -3326,24 +3326,26 @@ def build_fitted_full_prompt(
             return cand, []
         return prompt, []
 
-    # Pass 1: tighten older tool outputs and verbose tool schemas FIRST while keeping ALL conversation turns intact
-    for r_cap, o_cap, r_turns, sk, ct in (
-        (14000, 600, 0, True, 2),
-        (8000, 350, 0, False, 2),
-        (4000, 200, 0, False, 2),
+    # Pass 1: tighten older tool outputs, old turns, and verbose schemas FIRST so big tasks stay fast & inline (no slow .txt upload)
+    for r_cap, o_cap, r_turns, sk, ct, sys_cap, msg_cap, target_len in (
+        (14000, 600, 0, True, 2, 0, 0, 20000),
+        (8000, 350, 0, False, 2, 5500, 1200, 20000),
+        (3500, 250, 8, False, 2, 5000, 1000, 20000),
+        (2500, 150, 4, False, 2, 4000, 600, MAX_COMPOSER_CHARS),
     ):
         cand = build_full_prompt(
             messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
-            max_recent_tool=r_cap, max_old_tool=o_cap, include_skills=sk, max_recent_turns=r_turns, compact_tools=ct, lean_mode=lean_mode,
+            max_recent_tool=r_cap, max_old_tool=o_cap, include_skills=sk, max_recent_turns=r_turns,
+            compact_tools=ct, max_sys_chars=sys_cap, lean_mode=lean_mode, max_old_msg=msg_cap,
         )
-        if len(cand) <= MAX_COMPOSER_CHARS:
+        if len(cand) <= target_len:
             log(f"prompt dipadatkan inline: {orig_len} -> {len(cand)} chars")
             return cand, []
 
-    # Pass 2: offload full system instructions + earlier conversation into a native .txt attachment, keeping the full active turn inline
+    # Pass 2: offload full system instructions + earlier conversation into a native .txt attachment, keeping only the latest turn inline
     sys_parts = [_content_to_text(m.get("content")).strip() for m in messages if m.get("role") in ("system", "developer")]
     raw_convo = [m for m in messages if m.get("role") not in ("system", "developer")]
-    earlier_msgs, tail_msgs = _slice_recent_convo(raw_convo, keep_tail=6)
+    earlier_msgs, tail_msgs = _slice_recent_convo(raw_convo, keep_tail=2)
     ctx_blocks = []
     if any(sys_parts):
         ctx_blocks.append("# SYSTEM INSTRUCTIONS\n" + "\n\n".join(p for p in sys_parts if p))
@@ -3356,7 +3358,7 @@ def build_fitted_full_prompt(
         note = "# SYSTEM & CONTEXT FILE\nRead the attached file `hermes_context.txt` completely and follow all system instructions and prior conversation context in it."
         cand = build_full_prompt(
             tail_msgs, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
-            max_recent_tool=12000, max_old_tool=900, include_skills=False, extra_sys_note=note, compact_tools=2, lean_mode=lean_mode,
+            max_recent_tool=4000, max_old_tool=250, include_skills=False, extra_sys_note=note, compact_tools=2, lean_mode=lean_mode, max_old_msg=600,
         )
         if len(cand) <= MAX_COMPOSER_CHARS:
             log(f"prompt dioffload ke hermes_context.txt: {orig_len} -> {len(cand)} chars (tail={len(tail_msgs)})")

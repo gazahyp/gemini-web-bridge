@@ -747,6 +747,11 @@
         tr(`silentNoNode elapsed=${Math.round(elapsed / 1000)}s toast=${toast || "-"}`);
         return { ok: false, error: toast ? `Gemini tidak membalas (${toast.slice(0, 100)})` : "Gemini tidak membalas (respons berhenti tanpa output)" };
       }
+      const noThoughtLimit = (isHeavy && !hasMedia) ? 75000 : 0;
+      if (noThoughtLimit && elapsed > noThoughtLimit && !thRaw && !sentThoughtText) {
+        tr(`noThoughtTimeout elapsed=${Math.round(elapsed / 1000)}s`);
+        return { ok: false, error: `Gemini tidak membalas (${Math.round(elapsed / 1000)}s)` };
+      }
       if (elapsed > respLimit) {
         tr(`timeoutResp uq=${document.querySelectorAll("user-query").length} pCnt=${previewCount(composerRoot(first(SEL.input) || document.body))} toast=${readToastText() || "-"} body=${(document.body?.innerText || "").slice(-120).replace(/\s+/g, " ")}`);
         return { ok: false, error: `Gemini tidak membalas (${respLimit / 1000}s)` };
