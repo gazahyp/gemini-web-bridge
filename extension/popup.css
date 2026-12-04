@@ -53,7 +53,12 @@ h1 { margin: 0; font-size: 15px; font-weight: 650; background: var(--grad); -web
 .st-offline .avatar i, .st-disabled .avatar i { background: #555b6e; }
 .st-disabled { opacity: .55; }
 .email { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
-.meta { color: var(--muted); font-size: 11px; }
+.meta { color: var(--muted); font-size: 11px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.acct-effort {
+  margin-left: auto; font-size: 10px; padding: 1px 6px; border-radius: 99px;
+  background: var(--card2); color: var(--fg); border: 1px solid var(--line); cursor: pointer;
+}
+.acct-effort:hover { border-color: var(--violet); }
 .badge { font-size: 10px; padding: 1px 7px; border-radius: 99px; margin-left: 4px; font-weight: 600; }
 .b-ready { background: rgba(52,195,143,.15); color: var(--green); }
 .b-busy { background: rgba(66,133,244,.18); color: #7fa9ff; }

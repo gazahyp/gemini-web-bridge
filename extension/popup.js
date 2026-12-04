@@ -1578,10 +1578,11 @@ function render() {
       const badgeHtml = loadingAcct
         ? `<span class="badge b-loading">memuat…</span>`
         : `<span class="badge b-${a.state}" data-role="state-badge">${STATE_TXT[a.state]}<span data-role="state-extra">${extra}</span></span>`;
+      const acctEffort = (s.settings.account_efforts || {})[String(a.index)] || "";
       const tr = testResults[a.index];
       const testSig = tr ? `${tr._shownAt}:${tr.ok}:${tr.secs}:${tr.tools}:${tr.text}:${tr.error}` : "";
       const qExpired = (a.quota?.items || []).some((it) => it?.reset && it.reset * 1000 <= Date.now() - 15000);
-      const coreSig = JSON.stringify([a.index, a.slot, a.email, a.photo || "", tier?.id || "", loadingAcct, a.state, a.enabled, locked, s.extension_online, s.needs_captcha, !!testing[a.index], a.stats.ok, a.stats.fail, a.quota, qExpired, testSig]);
+      const coreSig = JSON.stringify([a.index, a.slot, a.email, a.photo || "", tier?.id || "", loadingAcct, a.state, a.enabled, acctEffort, locked, s.extension_online, s.needs_captcha, !!testing[a.index], a.stats.ok, a.stats.fail, a.quota, qExpired, testSig]);
       if (el.dataset.sig !== coreSig && !tr?._leaving) {
         const shownName = displayEmail(a.email);
         const avInner = loadingAcct ? icon("loader", "spin") : avatarContent(a.photo, esc(a.email ? a.email[0].toUpperCase() : "?"));
@@ -1599,7 +1600,13 @@ function render() {
             ${badgeHtml}
             ${tier ? `<span class="tier-pill tier-${tier.id}">${tier.label}</span>` : ""}
             ${locked ? '<span class="badge b-locked">dikunci</span>' : ""}
-            <span>${a.stats.ok} ok${a.stats.fail ? ` · ${a.stats.fail} gagal` : ""}</span></div>
+            <span>${a.stats.ok} ok${a.stats.fail ? ` · ${a.stats.fail} gagal` : ""}</span>
+            <select class="acct-effort" data-effort="${a.index}" data-tip="Effort penalaran default untuk akun ini">
+              <option value=""${acctEffort === "" ? " selected" : ""}>Effort: Auto</option>
+              <option value="low"${acctEffort === "low" ? " selected" : ""}>Effort: Rendah</option>
+              <option value="medium"${acctEffort === "medium" ? " selected" : ""}>Effort: Menengah</option>
+              <option value="high"${acctEffort === "high" ? " selected" : ""}>Effort: Tinggi</option>
+            </select></div>
         </div>
         <label class="switch sm" data-tip="Aktif/nonaktif di mode Auto"><input type="checkbox" ${a.enabled ? "checked" : ""} data-en="${a.index}"/><span></span></label>
       </div>
@@ -4266,6 +4273,11 @@ document.addEventListener("change", (ev) => {
   if (t.dataset.en !== undefined) {
     acctHoldUntil = Date.now() + 450;
     return setSettings({ enabled: { [t.dataset.en]: t.checked } }, `${labelOf(Number(t.dataset.en))} ${t.checked ? "aktif" : "nonaktif"}`);
+  }
+  if (t.dataset.effort !== undefined) {
+    acctHoldUntil = Date.now() + 450;
+    const lbl = { "": "Auto (ikut model)", low: "Rendah", medium: "Menengah", high: "Tinggi" }[t.value] || t.value;
+    return setSettings({ account_efforts: { [t.dataset.effort]: t.value } }, `Effort ${labelOf(Number(t.dataset.effort))}: ${lbl}`);
   }
   if (t.id === "active") return setSettings({ paused: !t.checked }, t.checked ? "Bridge aktif" : "Bridge di-pause");
   if (t.id === "hiddenBrowser") return setSettings({ hidden_browser: t.checked }, t.checked ? "Browser mode tersembunyi" : "Browser mode terlihat");

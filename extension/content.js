@@ -24,14 +24,14 @@
       'button[aria-label*="Kirim"]',
     ],
     stop: [
-      'button[aria-label*="Stop" i]',
-      'button[aria-label*="Hentikan" i]',
-      'button[aria-label*="Berhenti" i]',
+      'button.send-button.stop',
       'button[data-test-id="stop-button"]',
       "button.stop",
-      "button.send-button.stop",
       'button:has(mat-icon[fonticon="stop"])',
       'button:has(mat-icon[data-mat-icon-name="stop"])',
+      'main button[aria-label*="Stop" i]',
+      'main button[aria-label*="Hentikan" i]',
+      'main button[aria-label*="Berhenti" i]',
     ],
   };
   // Page timers are throttled/frozen in hidden or minimized windows (up to 1/min).
@@ -69,8 +69,23 @@
     const hasLoginLink = !!document.querySelector('a[href*="ServiceLogin"], a[href*="accounts.google.com/v3/signin"]');
     return (!first(SEL.input) && hasLoginLink) || (hasLoginLink && !email());
   }
+  function stopButton() {
+    for (const s of SEL.stop) {
+      for (const el of document.querySelectorAll(s)) {
+        if (!visible(el)) continue;
+        if (el.closest("bard-sidenav, side-navigation-content, nav, [role='navigation'], .conversation-items-container")) continue;
+        const aria = el.getAttribute("aria-label") || "";
+        if (/^(?:more options|opsi lainnya)\b/i.test(aria)) continue;
+        const ic = el.querySelector("mat-icon");
+        const iconName = ic?.getAttribute("fonticon") || ic?.getAttribute("data-mat-icon-name") || "";
+        if (iconName === "more_vert") continue;
+        return el;
+      }
+    }
+    return null;
+  }
   function streaming() {
-    return !!first(SEL.stop);
+    return !!stopButton();
   }
 
   // ---- DOM -> markdown-ish text (keeps fenced code blocks with their language)
@@ -178,7 +193,7 @@
   async function clickSend() {
     for (let i = 0; i < 90; i++) {
       const b = first(SEL.send);
-      if (b && !b.disabled && b.getAttribute("aria-disabled") !== "true") {
+      if (b && !b.disabled && b.getAttribute("aria-disabled") !== "true" && !b.classList.contains("stop") && b.getAttribute("data-test-id") !== "stop-button") {
         b.click();
         return true;
       }
@@ -187,7 +202,7 @@
     return false;
   }
 
-  async function waitForInput(ms = 20000) {
+  async function waitForInput(ms = 30000) {
     const t0 = Date.now();
     while (Date.now() - t0 < ms) {
       const el = first(SEL.input);
@@ -598,7 +613,7 @@
     if (!input) return { ok: false, error: signedOut() ? "belum login Gemini" : "kotak ketik Gemini tidak ditemukan" };
     // Clear any leftover active generation (Stop button) from a previous timed-out run on a reused tab
     if (streaming()) {
-      const sb = first(SEL.stop);
+      const sb = stopButton();
       if (sb) {
         tr("hentikan respons sebelumnya yg masih berjalan");
         (typeof realClick === "function" ? realClick : (x) => x.click())(sb);
@@ -606,6 +621,8 @@
       }
     }
     const before = document.querySelectorAll(SEL.responses).length;
+    const uqBefore = document.querySelectorAll("user-query").length;
+    const wasStreaming = streaming();
     setInput(input, text || " ");
     await sleep(45);
     tr("prompt diketik len=" + (input.innerText || "").trim().length + "/" + (text || "").trim().length);
@@ -627,7 +644,9 @@
     let resend = 0;
     let sendLoops = 0;
     const isSent = () => document.querySelectorAll(SEL.responses).length > before ||
-      !((first(SEL.input)?.innerText || "").trim()) || streaming();
+      document.querySelectorAll("user-query").length > uqBefore ||
+      !((first(SEL.input)?.innerText || "").trim()) ||
+      (!wasStreaming && streaming());
     while (!isSent()) {
       if (window.__gwbStopFlag) {
         window.__gwbStopFlag = false;
@@ -670,7 +689,7 @@
     // wait for a new model-response node to appear (fail over cleanly if stalled before streaming starts)
     const t0 = Date.now();
     const isHeavy = hasVideo || hasMedia || ["hydrogen", "neon", "pro", "thinking"].includes(mode?.model);
-    const respLimit = hasVideo ? 150000 : isHeavy ? 75000 : 45000;
+    const respLimit = hasVideo ? 150000 : isHeavy ? 150000 : 90000;
     const thoughtsBefore = document.querySelectorAll("model-thoughts, .thoughts-container, [data-test-id='thoughts']").length;
     let lastThinkingSig = "";
     let lastThinkingAt = t0;
@@ -701,7 +720,7 @@
     while (document.querySelectorAll(SEL.responses).length <= before) {
       if (window.__gwbStopFlag) {
         window.__gwbStopFlag = false;
-        const sb = first(SEL.stop);
+        const sb = stopButton();
         if (sb) (typeof realClick === "function" ? realClick : (x) => x.click())(sb);
         tr("dihentikan manual saat menunggu respons pertama");
         return { ok: false, cancelled: true, error: "Dibatalkan manual oleh pengguna" };
@@ -775,16 +794,17 @@
           return { ok: false, error: toast ? `Gemini tidak membalas (${toast.slice(0, 100)})` : "Gemini tidak membalas (balasan kosong)" };
         }
         if (strm && Date.now() - emptySince > (isHeavy ? 55000 : 30000)) {
-          const sb = first(SEL.stop);
+          const sb = stopButton();
           if (sb) (typeof realClick === "function" ? realClick : (x) => x.click())(sb);
           tr(`emptyStreamStuck ${Math.round((Date.now() - emptySince) / 1000)}s`);
           return { ok: false, error: "Gemini tidak membalas (stream kosong macet)" };
         }
       }
-      // Break stuck streams where response text, thoughts, and media haven't changed at all for 100s
-      if (strm && !mLoad && !hasMedia && Date.now() - stableSince > 100000) {
-        tr(`stream macet 100s di cur=${cur.length} -> hentikan`);
-        const sb = first(SEL.stop);
+      // Break stuck streams where response text, thoughts, and media haven't changed at all for 35s (if text exists) or 75s
+      const stuckLimitMs = cur.length > 0 ? 35000 : 75000;
+      if (strm && !mLoad && !hasMedia && Date.now() - stableSince > stuckLimitMs) {
+        tr(`stream macet ${Math.round(stuckLimitMs / 1000)}s di cur=${cur.length} -> hentikan`);
+        const sb = stopButton();
         if (sb) (typeof realClick === "function" ? realClick : (x) => x.click())(sb);
         await sleep(300);
         if (!cur) return { ok: false, error: "stream Gemini macet (100s)" };
@@ -1225,18 +1245,23 @@
     }
     if (!isChecked(pick)) {
       realClick(pick);
-      await sleep(180);
+      await sleep(260);
     }
-    if (want.effort) {
-      // menu may have closed after picking the model -> reopen
+    if (want.effort && want.model !== "auto" && EFFORT_RE[want.effort]) {
+      // menu may have closed after picking the model -> reopen and retry once if submenu hasn't rendered
       let opts = menuOptions(r.btn);
-      if (!opts.some((o) => EFFORT_RE[want.effort].test(txt(o)))) {
-        closeMenu(); await sleep(90);
+      let ef = opts.find((o) => !o.getAttribute("data-mode-id") && EFFORT_RE[want.effort].test(txt(o)));
+      for (let attempt = 0; attempt < 2 && !ef; attempt++) {
+        closeMenu();
+        await sleep(110 + attempt * 80);
         r = await openModeMenu();
         opts = r?.opts || [];
+        ef = opts.find((o) => !o.getAttribute("data-mode-id") && EFFORT_RE[want.effort].test(txt(o)));
       }
-      const ef = opts.find((o) => !o.getAttribute("data-mode-id") && EFFORT_RE[want.effort].test(txt(o)));
-      if (ef && !isChecked(ef)) { realClick(ef); await sleep(140); }
+      if (ef && !isChecked(ef)) {
+        realClick(ef);
+        await sleep(200);
+      }
     }
     closeMenu();
     await sleep(40);
@@ -1475,7 +1500,7 @@
       if (msg?.type === "GWB_ACCOUNTS") return await listAccounts();
       if (msg?.type === "GWB_CHATS") return await listChats(msg.limit || 200);
       if (msg?.type === "GWB_DELCHATS") return await deleteChats(msg.cids || []);
-      if (msg?.type === "GWB_STOP") { window.__gwbStopFlag = true; const b = first(SEL.stop); if (b) realClick(b); return { ok: true, stopped: !!b }; }
+      if (msg?.type === "GWB_STOP") { window.__gwbStopFlag = true; const b = stopButton(); if (b) realClick(b); return { ok: true, stopped: !!b }; }
       if (msg?.type === "GWB_RUN") { window.__gwbStopFlag = false; return await handleRun(msg, tr); }
       return { ok: false, error: "unknown msg type" };
     })().then(send).catch((e) => send({ ok: false, error: String(e?.message || e) }));
@@ -1852,7 +1877,7 @@
       }
       if (msg?.type === "GWB_STOP") {
         window.__gwbStopFlag = true;
-        const b = first(SEL.stop);
+        const b = stopButton();
         if (b) realClick(b);
         reply({ ok: true, stopped: !!b });
         return false;
