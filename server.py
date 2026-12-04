@@ -3305,17 +3305,71 @@ def find_conv(hashes: list[str]) -> dict | None:
 
 
 # ============================================================== tool-call parsing
-_FENCE_ANY = re.compile(r"```[ \t]*([A-Za-z_\-]*)[ \t]*\n(.*?)```", re.S)
-_XML_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.S | re.I)
+# Lenient fence: any label (Gemini localises it: "cuplikan", "JSON", "Cuplikan kode"...), unclosed last fence allowed.
+_FENCE_ANY = re.compile(r"```[ \t]*([^\n`]*)\n(.*?)(?:```|\Z)", re.S)
+_XML_RE = re.compile(r"<(tool_call|function_call|tool_use|toolcall|tool-call)>\s*(.*?)\s*(?:</\1>|\Z)", re.S | re.I)
+_TOOL_NAME_KEYS = ("name", "tool", "tool_name", "toolName", "function_name", "functionName")
+_TOOL_ARG_KEYS = ("arguments", "parameters", "args", "input", "params", "tool_input", "kwargs")
+_BARE_CALL_START = re.compile(r'[\[{]\s*\{?\s*"(?:name|tool|tool_name|toolName|function|function_name|type)"\s*:', re.S)
+_TRUNC_NAME_HEAD = re.compile(r'^\s*\{?\s*"?([A-Za-z0-9_.\-]*)"\s*,\s*"(arguments|parameters|args|input)"\s*:', re.S)
+_NAME_PREFIX_PAT = re.compile(r"^(?:functions|function|default_api|tools?|api|mcp)[.:/]+", re.I)
+
+
+def _close_json(s: str) -> str:
+    """Strip trailing commas and append missing closing quote/brackets (string-aware) for truncated LLM JSON."""
+    out, stack, in_str, esc = [], [], False, False
+    for ch in s:
+        out.append(ch)
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]" and stack:
+            stack.pop()
+    tail = "".join(out)
+    if in_str:
+        # cut off mid-string = real data loss (e.g. half a write_file content) -> never "repair" into a runnable call
+        return ""
+    tail = re.sub(r",\s*$", "", tail.rstrip())
+    tail = re.sub(r'"\s*:\s*$', '": null', tail)
+    return tail + "".join(reversed(stack))
 
 
 def _loads_loose(s: str):
-    s = s.strip()
-    for cand in (s, re.sub(r'\\(?![\\/"bfnrtu])', r"\\\\", s)):
+    s = (s or "").strip().lstrip("\ufeff")
+    if not s:
+        return None
+    esc = re.sub(r'\\(?![\\/"bfnrtu])', r"\\\\", s)
+    cands = [s, esc]
+    for base in (s, esc):
+        fixed = re.sub(r",\s*([}\]])", r"\1", base)
+        cands.append(fixed)
+        cands.append(_close_json(fixed))
+    seen = set()
+    for cand in cands:
+        if cand in seen:
+            continue
+        seen.add(cand)
         try:
-            return json.loads(cand)
+            return json.loads(cand, strict=False)
         except Exception:
             pass
+    # Python-ish dicts: single quotes / True / None
+    try:
+        import ast
+        py = ast.literal_eval(re.sub(r"\btrue\b", "True", re.sub(r"\bfalse\b", "False", re.sub(r"\bnull\b", "None", s))))
+        if isinstance(py, (dict, list)):
+            return py
+    except Exception:
+        pass
     return None
 
 
@@ -3323,14 +3377,13 @@ def _decode_items(s: str) -> list:
     obj = _loads_loose(s)
     if obj is not None:
         return obj if isinstance(obj, list) else [obj]
-    dec = json.JSONDecoder()
+    dec = json.JSONDecoder(strict=False)
     items = []
     for cand in (s.strip(), re.sub(r'\\(?![\\/"bfnrtu])', r"\\\\", s.strip())):
         pos, n = 0, len(cand)
         parsed = []
-        ok = True
         while pos < n:
-            while pos < n and cand[pos].isspace():
+            while pos < n and (cand[pos].isspace() or cand[pos] == ","):
                 pos += 1
             if pos >= n:
                 break
@@ -3339,12 +3392,90 @@ def _decode_items(s: str) -> list:
                 parsed.extend(val if isinstance(val, list) else [val])
                 pos = end
             except Exception:
-                ok = False
+                # last object truncated / malformed -> try repairing the remainder once
+                rest = _loads_loose(cand[pos:])
+                if rest is not None:
+                    parsed.extend(rest if isinstance(rest, list) else [rest])
                 break
-        if ok and parsed:
+        if parsed:
             items = parsed
             break
     return items
+
+
+def _resolve_tool_name(name, tool_names: set[str]):
+    if not isinstance(name, str):
+        return None
+    n = name.strip().strip("`'\" ")
+    if not n:
+        return None
+    if not tool_names or n in tool_names:
+        return n
+    base = _NAME_PREFIX_PAT.sub("", n)
+    for cand in (base, "gwb_" + base, base[4:] if base.startswith("gwb_") else None):
+        if cand and cand in tool_names:
+            return cand
+    low = base.lower().replace("-", "_").replace(" ", "_")
+    for t in tool_names:
+        if t.lower() == low or t.lower() == "gwb_" + low:
+            return t
+    return None
+
+
+def _call_from_obj(it, tool_names: set[str]):
+    """Accept {"name","arguments"} plus OpenAI/Anthropic/alias shapes and {"tool_name": {...args}}."""
+    if not isinstance(it, dict):
+        return None
+    if isinstance(it.get("tool_call"), dict):
+        it = it["tool_call"]
+    name, args = None, None
+    fn = it.get("function")
+    if isinstance(fn, dict):
+        name = fn.get("name")
+        args = fn.get("arguments", fn.get("parameters", fn.get("args")))
+    else:
+        if isinstance(fn, str):
+            name = fn
+        for k in _TOOL_NAME_KEYS:
+            if name is None and isinstance(it.get(k), str):
+                name = it[k]
+        for k in _TOOL_ARG_KEYS:
+            if k in it:
+                args = it[k]
+                break
+    resolved = _resolve_tool_name(name, tool_names)
+    if resolved is None and len(it) == 1 and tool_names:
+        (k, v), = it.items()
+        r2 = _resolve_tool_name(k, tool_names)
+        if r2 and isinstance(v, dict):
+            resolved, args = r2, v
+    if resolved is None:
+        return None
+    if isinstance(args, str):
+        args = _loads_loose(args) if args.strip() else {}
+        args = args if isinstance(args, dict) else {}
+    if args is None:
+        args = {k: v for k, v in it.items() if k not in _TOOL_NAME_KEYS and k not in ("type", "id", "function")} if fn is None else {}
+    if not isinstance(args, dict):
+        args = {}
+    return resolved, args
+
+
+def _recover_truncated_head(body: str, tool_names: set[str]) -> str | None:
+    """Gemini DOM sometimes drops the head of a code block ('d_file", "arguments": ...'); rebuild if unambiguous."""
+    m = _TRUNC_NAME_HEAD.match(body or "")
+    if not m or not tool_names:
+        return None
+    frag = m.group(1)
+    if frag in tool_names:
+        cands = [frag]
+    elif len(frag) >= 3:
+        cands = [t for t in tool_names if t.endswith(frag)]
+    else:
+        return None
+    if len(cands) != 1:
+        return None
+    return '{"name": "' + cands[0] + '", "' + m.group(2) + '":' + body[m.end():]
 
 
 def _normalize_clarify_args(args: dict) -> dict:
@@ -3383,35 +3514,90 @@ def _normalize_clarify_args(args: dict) -> dict:
 
 
 def parse_tool_calls(text: str, tool_names: set[str]):
-    t = text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
+    t = (text or "").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"').replace("&amp;", "&")
     calls, spans = [], []
-    for m in list(_FENCE_ANY.finditer(t)) + list(_XML_RE.finditer(t)):
-        body = m.group(2) if m.re is _FENCE_ANY else m.group(1)
-        # Gemini web localises/relabels the fence language (e.g. "cuplikan", "JSON", "Snippet"),
-        # so accept any label as long as the body is JSON naming a known tool.
-        items = _decode_items(body)
+
+    def _add(items) -> bool:
         got = False
         for it in items:
-            if not isinstance(it, dict) or not isinstance(it.get("name"), str):
+            res = _call_from_obj(it, tool_names)
+            if not res:
                 continue
-            if tool_names and it["name"] not in tool_names:
-                continue
-            args = it.get("arguments", it.get("parameters", {}))
-            if isinstance(args, str):
-                args = _loads_loose(args) or {}
-            if it["name"] == "clarify" and isinstance(args, dict):
+            name, args = res
+            if name == "clarify" and isinstance(args, dict):
                 args = _normalize_clarify_args(args)
             calls.append({"id": "call_" + uuid.uuid4().hex[:24], "type": "function",
-                          "function": {"name": it["name"], "arguments": json.dumps(args, ensure_ascii=False)}})
+                          "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}})
             got = True
-        if got:
+        return got
+
+    # 1) fenced blocks + XML-ish wrappers. Gemini relabels fences (cuplikan/JSON/Snippet), so any label is accepted
+    #    as long as the body is JSON naming a known tool.
+    for m in sorted(list(_FENCE_ANY.finditer(t)) + list(_XML_RE.finditer(t)), key=lambda x: x.start()):
+        if any(a <= m.start() < b for a, b in spans):
+            continue
+        body = m.group(2)
+        items = _decode_items(body)
+        if not any(_call_from_obj(i, tool_names) for i in items):
+            fixed = _recover_truncated_head(body, tool_names)
+            if fixed:
+                items = _decode_items(fixed)
+        if _add(items):
             spans.append(m.span())
+
+    # 2) bare (unfenced) JSON calls in prose, e.g. '{"name": "read_file", "arguments": {...}}'
+    dec = json.JSONDecoder(strict=False)
+    for m in _BARE_CALL_START.finditer(t):
+        st = m.start()
+        if any(a <= st < b for a, b in spans):
+            continue
+        end = None
+        try:
+            val, end = dec.raw_decode(t, st)
+        except Exception:
+            # truncated/malformed: repair up to the next blank line / fence / end
+            stop = len(t)
+            for pat in ("\n\n", "```"):
+                k = t.find(pat, st + 1)
+                if k != -1:
+                    stop = min(stop, k)
+            val = _loads_loose(t[st:stop])
+            end = stop if val is not None else None
+        if end is None:
+            continue
+        if _add(val if isinstance(val, list) else [val]):
+            spans.append((st, end))
+
     if not calls:
         return [], text
     clean = t
     for a, b in sorted(spans, reverse=True):
         clean = clean[:a] + clean[b:]
+    clean = re.sub(r"```[^\n`]*\n?\s*```", "", clean)
+    clean = re.sub(r"\n{3,}", "\n\n", clean)
     return calls, clean.strip()
+
+
+_TOOLISH_NAME_PAT = re.compile(r'"(?:name|tool|tool_name|function)"\s*:\s*"([A-Za-z0-9_.\-]+)"', re.I)
+_TOOLISH_ARGS_PAT = re.compile(r'"(?:arguments|parameters|args|input)"\s*:', re.I)
+_TOOLISH_WRAP_PAT = re.compile(r"```[ \t]*tool_call|<tool_call>", re.I)
+
+
+def looks_like_broken_tool_call(text: str, tool_names: set[str]) -> bool:
+    """True when the reply clearly tried to call a tool but nothing parsed (so ask Gemini to re-emit valid JSON)."""
+    if not text or not tool_names:
+        return False
+    if _TOOLISH_WRAP_PAT.search(text):
+        return True
+    if not _TOOLISH_ARGS_PAT.search(text):
+        return False
+    if any(_resolve_tool_name(m.group(1), tool_names) for m in _TOOLISH_NAME_PAT.finditer(text)):
+        return True
+    # head of the block lost by the DOM scraper: 'd_file", "arguments": {...'
+    for m in re.finditer(r'([A-Za-z0-9_]{3,})"\s*,\s*"(?:arguments|parameters|args)"\s*:', text):
+        if any(t.endswith(m.group(1)) for t in tool_names):
+            return True
+    return False
 
 
 LIMIT_PAT = re.compile(r"(reached your limit|limit for|usage limit|try again (later|tomorrow)|batas (penggunaan|harian)|"
@@ -3927,7 +4113,42 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
             record(acct, False, dt, len(prompt), 0, ran_internal, kind, last_err[:120])
             continue
 
-        nudge_names = ext_names | (local_tools.LOCAL_TOOL_NAMES if use_local else always_local) | (_BRIDGE_SKILL_NAMES if allow_tools else set())
+        # Gemini tried to call a tool but the JSON was malformed/truncated/odd-wrapped -> nothing ran and the raw
+        # JSON would leak to Hermes as text. Ask Gemini (same chat) to re-emit valid tool_call blocks, max 2x.
+        for _fix_try in range(2):
+            if calls or media_items or not res.get("chatUrl") or not looks_like_broken_tool_call(text, all_names):
+                break
+            log(f"u{acct} tool_call tidak terbaca (percobaan {_fix_try + 1}) -> minta Gemini kirim ulang JSON valid")
+            fix_prompt = (
+                "Host Client: your previous tool call could NOT be parsed (invalid, truncated, or wrongly wrapped JSON), so NOTHING was executed on the PC. "
+                "Re-send it right now as strictly valid JSON — one ```tool_call``` block per call, exact tool name, double-quoted keys/strings, "
+                "escaped backslashes, all braces closed, no prose, no explanation, do not ask the user anything:\n"
+                "```tool_call\n{\"name\": \"TOOL_NAME\", \"arguments\": {...}}\n```"
+                + f"\nAvailable tools: {', '.join(sorted(all_names)[:45])}."
+            )
+            async with acct_lock(acct):
+                S.running[acct] = time.time()
+                set_progress(acct, "Memperbaiki format tool_call", "Gemini mengirim JSON tool rusak, meminta format ulang…", "tool")
+                try:
+                    res_f = await run_job(acct, fix_prompt, res.get("chatUrl"), False, mode=gemini_mode(model))
+                finally:
+                    clear_progress(acct)
+                    S.last_activity = time.time()
+            dt = time.time() - t0
+            if not (res_f.get("ok") and (res_f.get("text") or "").strip()):
+                break
+            f_txt = res_f.get("text") or ""
+            f_calls, f_clean = parse_tool_calls(f_txt, all_names)
+            res, text, media_items = res_f, f_txt, res_f.get("media") or []
+            if f_calls:
+                res, text, media_items, calls, clean, ran_more, dt = await _run_internal_tool_loop(
+                    acct, model, tools, use_local, all_names, internal_names, res, text, media_items, t0, last_user_text=last_u_plain
+                )
+                ran_internal += ran_more
+            else:
+                calls, clean = [], f_clean.strip()
+
+        nudge_names =ext_names | (local_tools.LOCAL_TOOL_NAMES if use_local else always_local) | (_BRIDGE_SKILL_NAMES if allow_tools else set())
         if not imgs and _is_any_refusal(text, calls, media_items):
             recovered = False
             last_u_for_nudge = next((_clean_user_intent_text(_content_to_text(m.get("content"))) for m in reversed(messages) if m.get("role") == "user"), "")
