@@ -747,7 +747,7 @@
         tr(`silentNoNode elapsed=${Math.round(elapsed / 1000)}s toast=${toast || "-"}`);
         return { ok: false, error: toast ? `Gemini tidak membalas (${toast.slice(0, 100)})` : "Gemini tidak membalas (respons berhenti tanpa output)" };
       }
-      const noThoughtLimit = (isHeavy && !hasMedia) ? 75000 : 0;
+      const noThoughtLimit = (isHeavy && !hasMedia) ? 45000 : 0;
       if (noThoughtLimit && elapsed > noThoughtLimit && !thRaw && !sentThoughtText) {
         tr(`noThoughtTimeout elapsed=${Math.round(elapsed / 1000)}s`);
         return { ok: false, error: `Gemini tidak membalas (${Math.round(elapsed / 1000)}s)` };
@@ -1245,9 +1245,10 @@
     const pool = unlocked.length ? unlocked : items;
     const fallbacks = want.model === "neon" ? ["neon", "auto", "hydrogen"] : want.model === "hydrogen" ? ["hydrogen", "auto", "neon"] : ["auto", "hydrogen", "neon"];
     let pick = null;
+    let pickedAuto = false;
     for (const mName of fallbacks) {
       pick = matchModelOption(pool, mName);
-      if (pick) break;
+      if (pick) { pickedAuto = mName === "auto"; break; }
     }
     if (!pick && unlocked.length) pick = unlocked[0];
     if (!pick || /upsell/i.test(pick.getAttribute("data-mode-id") || "")) {
@@ -1258,7 +1259,7 @@
       realClick(pick);
       await sleep(140);
     }
-    if (want.effort && want.model !== "auto" && EFFORT_RE[want.effort]) {
+    if (want.effort && want.model !== "auto" && !pickedAuto && EFFORT_RE[want.effort]) {
       // menu may have closed after picking the model -> reopen and retry once if submenu hasn't rendered
       let opts = menuOptions(r.btn);
       let ef = opts.find((o) => !o.getAttribute("data-mode-id") && EFFORT_RE[want.effort].test(txt(o)));

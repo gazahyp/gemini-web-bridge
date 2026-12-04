@@ -1505,7 +1505,7 @@ body.app-reloading { animation: winReloadOut .20s cubic-bezier(.4, 0, .2, 1) for
 .update-banner.is-error {
   box-shadow: 0 0 0 1px rgba(239,91,107,.58), 0 10px 24px rgba(239,91,107,.16);
 }
-.upd-avail-row { display: flex; align-items: center; gap: 11px; }
+.upd-avail-row { display: grid; grid-template-columns: 34px 1fr; gap: 8px 11px; align-items: start; }
 .upd-avail-row[hidden], .upd-live-box[hidden], .upd-err-acts[hidden] { display: none; }
 .update-banner .update-ic {
   flex: none; width: 34px; height: 34px; border-radius: 12px; display: grid; place-items: center;
@@ -1515,9 +1515,9 @@ body.app-reloading { animation: winReloadOut .20s cubic-bezier(.4, 0, .2, 1) for
 .update-banner.is-done .update-ic { background: rgba(52,195,143,.18); color: var(--green); }
 .update-banner.is-error .update-ic { background: rgba(239,91,107,.18); color: var(--red); }
 .update-banner .update-ic svg { width: 17px; height: 17px; }
-.update-banner .update-body { flex: 1; min-width: 0; }
-.update-banner .hint { line-height: 1.38; margin-top: 2px; word-break: break-word; }
-.update-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.update-banner .update-body { min-width: 0; }
+.update-banner .hint { line-height: 1.38; margin-top: 3px; word-break: break-word; }
+.update-actions { grid-column: 2; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .upd-head { display: flex; align-items: center; gap: 10px; }
 .upd-head-txt { flex: 1; min-width: 0; }
 .upd-title-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
