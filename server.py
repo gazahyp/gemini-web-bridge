@@ -2103,6 +2103,18 @@ async def ext_action(req: Request):
         if eng is not None:
             await asyncio.to_thread(eng.submit_job, {"id": f"gptd_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_GPT_DROP", "account": acct}, 10)
         return {"ok": True, "slots": S.settings["gpt_slots"]}
+    if act == "gpt_reorder":
+        order = data.get("slots") or []
+        clean = [int(x) for x in order if str(x).isdigit() and int(x) in gpt_slots()]
+        for x in gpt_slots():
+            if x not in clean:
+                clean.append(x)
+        S.settings["gpt_slots"] = clean or [0]
+        save_settings()
+        return {"ok": True, "slots": S.settings["gpt_slots"]}
+    if act == "gpt_reset_stats":
+        S.gpt_acct_stats[acct] = {"ok": 0, "fail": 0, "chars_in": 0, "chars_out": 0}
+        return {"ok": True, "account": acct}
     if act == "gpt_stop":
         eng = active_engine()
         if eng is not None:

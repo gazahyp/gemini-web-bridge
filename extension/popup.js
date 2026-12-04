@@ -5354,6 +5354,10 @@ function renderGptPanel() {
       : a.logged_in ? "Siap" : "Perlu Login";
     const stCls = !enabled ? "st-off" : a.busy ? "st-busy" : a.cooldown_s > 0 ? "st-warn" : a.logged_in ? "st-ok" : "st-warn";
     const okCount = Number(a.stats?.ok || 0);
+    const tokIn = Math.round(Number(a.stats?.chars_in || 0) / 4);
+    const tokOut = Math.round(Number(a.stats?.chars_out || 0) / 4);
+    const tokTotal = tokIn + tokOut;
+    const tokStr = tokTotal >= 1000 ? `${(tokTotal / 1000).toFixed(1)}k tok` : `${tokTotal} tok`;
     const drawerOpen = openGptModelsAcct === idx;
     const rawModels = Array.isArray(a.models) && a.models.length
       ? a.models.filter((m) => !String(m).includes("reserved_gate"))
@@ -5361,6 +5365,7 @@ function renderGptPanel() {
     const chipIds = rawModels.map((m) => (m === "auto" ? "gpt-web-auto" : m.startsWith("gpt-web-") ? m : `gpt-web-${m}`));
     const tr = gptTestResults[idx];
     const tesLbl = gptTesting[idx] ? "Menguji…" : tr ? (tr.ok ? `OK (${tr.dt}s)` : "Gagal") : "Tes";
+    const upBtn = accts.length > 1 && idx !== accts[0].index ? `<button type="button" class="mini-pill" data-gpt-up="${idx}" title="Naikkan prioritas">↑</button>` : "";
     const delBtn = idx > 0 ? `<button type="button" class="mini-pill danger" data-gpt-del="${idx}" title="Hapus akun #${idx + 1}">Hapus</button>` : "";
 
     return `<section class="card acct-card gpt-card ${stCls}${isPinned ? " is-pinned" : ""}" data-gpt-acct="${idx}">
@@ -5373,10 +5378,10 @@ function renderGptPanel() {
             <span class="mini-st">${stText}</span>
           </div>
           <div class="email"><span class="mq">${esc(email)}</span></div>
-          <div class="meta">${okCount} ok · #${idx + 1}${isPinned ? " · Diprioritaskan" : ""}</div>
+          <div class="meta">${okCount} ok · ${tokStr} · #${idx + 1}${isPinned ? " · Dipakai" : ""}</div>
         </div>
         <div class="acct-top-right">
-          ${delBtn}
+          ${upBtn}${delBtn}
           <label class="switch" title="Aktifkan / nonaktifkan akun ini"><input type="checkbox" data-gpt-toggle="${idx}" ${enabled ? "checked" : ""} /><span></span></label>
         </div>
       </div>
@@ -5475,6 +5480,16 @@ function renderGptPanel() {
       toast(`Akun ChatGPT #${idx + 1} dihapus`);
       if (typeof refresh === "function") await refresh();
     } catch (e) { toast("Gagal menghapus: " + (e?.message || e)); }
+  }));
+  wrap.querySelectorAll("[data-gpt-up]").forEach((b) => b.addEventListener("click", async () => {
+    const idx = Number(b.dataset.gptUp);
+    const cur = accts.map((x) => Number(x.index));
+    const pos = cur.indexOf(idx);
+    if (pos > 0) {
+      [cur[pos - 1], cur[pos]] = [cur[pos], cur[pos - 1]];
+      await api("/ext/action", { action: "gpt_reorder", slots: cur });
+      if (typeof refresh === "function") await refresh();
+    }
   }));
 }
 

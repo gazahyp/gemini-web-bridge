@@ -2558,7 +2558,7 @@ html:has(body.cs-lock), body.cs-lock { overflow: hidden; }
 }
 
 body.provider-gpt #accounts,
-body.provider-gpt .toolbar,
+body.provider-gpt .toolbar:not(.gpt-toolbar),
 body.provider-gpt #clientSetupCard,
 body.provider-gpt #modeCard,
 body.provider-gpt #toolsCard { display: none !important; }
