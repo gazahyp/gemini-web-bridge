@@ -750,7 +750,7 @@
         tr(`silentNoNode elapsed=${Math.round(elapsed / 1000)}s toast=${toast || "-"}`);
         return { ok: false, error: toast ? `Gemini tidak membalas (${toast.slice(0, 100)})` : "Gemini tidak membalas (respons berhenti tanpa output)" };
       }
-      const noThoughtLimit = (isHeavy && !hasMedia) ? 45000 : 0;
+      const noThoughtLimit = (hasVideo || hasMedia) ? 0 : (isHeavy ? 45000 : 40000);
       if (noThoughtLimit && elapsed > noThoughtLimit && !thRaw && !sentThoughtText) {
         tr(`noThoughtTimeout elapsed=${Math.round(elapsed / 1000)}s`);
         return { ok: false, error: `Gemini tidak membalas (${Math.round(elapsed / 1000)}s)` };
@@ -808,8 +808,9 @@
           return { ok: false, error: "Gemini tidak membalas (stream kosong macet)" };
         }
       }
-      // Break stuck streams where response text, thoughts, and media haven't changed at all for 10s (if text exists) or 60s
-      const stuckLimitMs = cur.length > 0 ? 10000 : 60000;
+      // Break stuck streams: allow 35s if inside an open code fence / short start so tool_calls aren't cut off, else 14s
+      const inOpenFence = (cur.match(/```/g) || []).length % 2 === 1;
+      const stuckLimitMs = cur.length > 0 ? ((inOpenFence || cur.length < 120) ? 35000 : 14000) : 60000;
       if (strm && !mLoad && !hasMedia && Date.now() - stableSince > stuckLimitMs) {
         tr(`stream macet ${Math.round(stuckLimitMs / 1000)}s di cur=${cur.length} -> hentikan`);
         const sb = stopButton();

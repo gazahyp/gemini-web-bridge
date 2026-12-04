@@ -3615,7 +3615,7 @@ def _is_any_refusal(text: str, calls: list | None = None, media_items: list | No
     if calls or media_items:
         return False
     t = (text or "").strip()
-    if not t or "MEDIA:" in t or len(t) >= 12000:
+    if not t or "MEDIA:" in t:
         return False
     sample = t if len(t) <= 2800 else (t[:1200] + "\n" + t[-1600:])
     return bool(
@@ -4101,7 +4101,7 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
                     "(On Windows bash/Git Bash `terminal`, never use `cmd /c` because MSYS rewrites `/c` to `C:\\`; use `gwb_app_launch` / `gwb_open` or `powershell.exe -NoProfile -Command \"Start-Process ...\"`.)"
                     + diag_block
                     + (f"\nAvailable tools: {', '.join(sorted(nudge_names)[:35])}." if nudge_names else "")
-                    + "\nIf diagnostic data above already answers the user, respond concisely using it; otherwise output the exact ```tool_call``` JSON block now:\n"
+                    + "\nCRITICAL: Do NOT write code, HTML, or tutorials in prose. You MUST output ONLY a ```tool_call``` JSON block right now:\n"
                     + "```tool_call\n{\"name\": \"TOOL_NAME\", \"arguments\": {...}}\n```"
                 )
                 async with acct_lock(acct):
