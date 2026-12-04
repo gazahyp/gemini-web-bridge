@@ -1923,6 +1923,9 @@ async def ext_action(req: Request):
         return {"ok": True, "hermes": res}
     if act == "setup_client":
         client = str(data.get("client") or "").strip().lower()
+        if client == "hermes":
+            res = await sync_hermes(force=True)
+            return {"ok": True, "client": "hermes", "message": "Hermes Desktop otomatis disetup", "hermes": res}
         return await asyncio.to_thread(_setup_client_config, client)
     if act == "request_admin":
         return await asyncio.to_thread(local_tools.execute, "gwb_privileges", {"action": "request_admin"})
