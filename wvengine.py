@@ -466,9 +466,9 @@ class WebViewEngine:
         self.log(f"wvengine: worker u{acct} dilepas ({reason}), akan dibuat ulang saat request berikutnya")
 
     def _worker_alive(self, win: webview.Window) -> bool:
-        return any(w is win for w in list(self.workers.values()))
+        return any(w is win for w in [*self.workers.values(), *self.gpt_workers.values()])
 
-    def _call_any_js(self, win: webview.Window, msg: dict, timeout: float = 900.0):
+    def _call_any_js(self, win: webview.Window, msg: dict, timeout: float = 900.0, provider: str | None = None):
         jid = msg.get("id") or uuid.uuid4().hex
         msg["id"] = jid
         ev = threading.Event()
@@ -476,7 +476,11 @@ class WebViewEngine:
         with self._pending_lock:
             self._pending[jid] = (ev, box)
         try:
-            self._inject(win)
+            is_gpt = (provider == "chatgpt") or any(w is win for w in list(self.gpt_workers.values()))
+            if is_gpt:
+                self._inject_gpt(win)
+            else:
+                self._inject(win)
             payload = json.dumps(msg, ensure_ascii=False)
             ok = win.evaluate_js(f"window.__gwbWvHandle && window.__gwbWvHandle({payload})")
             if not ok:
@@ -594,7 +598,8 @@ class WebViewEngine:
             return self._gpt_locks[acct]
 
     def _wait_ready_gpt_tab(self, win: webview.Window, acct: int, timeout: float = 30.0) -> dict:
-        deadline = time.time() + timeout
+        t0 = time.time()
+        deadline = t0 + timeout
         while time.time() < deadline and not self.quitting:
             url = ""
             try:
@@ -610,21 +615,21 @@ class WebViewEngine:
                             self.gpt_needs_captcha = True
                             self.gpt_needs_login = False
                             raise RuntimeError("ChatGPT meminta verifikasi Cloudflare — buka tab ChatGPT di aplikasi")
-                        if info.get("signedOut"):
-                            self.gpt_needs_login = True
-                            raise RuntimeError("Belum login akun ChatGPT — buka tab ChatGPT di aplikasi untuk login")
-                        if info.get("ready") and (info.get("hasInput") or (deadline - time.time() < 6.0)):
+                        if info.get("hasInput") or (info.get("ready") and not info.get("signedOut") and (deadline - time.time() < 2.0)):
                             self.gpt_needs_login = False
                             self.gpt_needs_captcha = False
                             return info
+                        if info.get("signedOut") and (time.time() - t0 > 4.0):
+                            self.gpt_needs_login = True
+                            raise RuntimeError("Belum login akun ChatGPT — buka tab ChatGPT di aplikasi untuk login")
                 except RuntimeError:
                     raise
                 except Exception:
                     pass
-            elif "auth.openai.com" in url or "login" in url.lower():
+            elif ("auth.openai.com" in url or "/auth/login" in url.lower()) and (time.time() - t0 > 3.0):
                 self.gpt_needs_login = True
                 raise RuntimeError("Belum login akun ChatGPT — buka tab ChatGPT di aplikasi untuk login")
-            time.sleep(0.15)
+            time.sleep(0.18)
         raise RuntimeError("halaman ChatGPT di WebView2 lambat / belum siap")
 
     def _ensure_gpt_worker(self, acct: int = 0, target_url: str | None = None, new_chat: bool = False, show: bool = False) -> webview.Window:
@@ -713,7 +718,7 @@ class WebViewEngine:
         with self._gpt_lock_for(0):
             try:
                 w = self._ensure_gpt_worker(0, show=show)
-                res = self._call_any_js(w, {"type": "GWB_MODES"}, timeout=20.0)
+                res = self._call_any_js(w, {"type": "GWB_MODES"}, timeout=20.0, provider="chatgpt")
                 if isinstance(res, dict) and res.get("ok"):
                     self.server.S.gpt_account = {
                         "logged_in": bool(res.get("loggedIn")),
@@ -1716,7 +1721,7 @@ class WebViewEngine:
                     except Exception as e:
                         self.log("wvengine: gagal mode stealth:", repr(e))
                 try:
-                    res = self._call_any_js(w, msg, timeout=timeout)
+                    res = self._call_any_js(w, msg, timeout=timeout, provider="chatgpt")
                 finally:
                     if stealth:
                         try:
@@ -1798,8 +1803,6 @@ class WebViewEngine:
         try:
             with self._gpt_lock_for(acct):
                 show = not bool(self.server.S.settings.get("hidden_browser", True))
-                if kind == "run":
-                    self.server.set_progress(acct, "Membuka ChatGPT", "Memuat halaman chatgpt.com…", "prep")
                 w = self._ensure_gpt_worker(
                     acct,
                     target_url=None if kind in ("chats", "modes") else job.get("chatUrl"),
@@ -1818,11 +1821,10 @@ class WebViewEngine:
                         "mode": job.get("mode"),
                         "images": job.get("images") or [],
                     }
-                res = self._call_any_js(w, msg, timeout=timeout)
+                res = self._call_any_js(w, msg, timeout=timeout, provider="chatgpt")
                 if not isinstance(res, dict):
                     res = {"ok": False, "error": "respons worker ChatGPT tidak valid"}
                 if isinstance(res.get("media"), list) and res["media"]:
-                    self.server.set_progress(acct, "Mengunduh media hasil", "Menyimpan gambar dari ChatGPT…", "media")
                     res["media"] = self._resolve_media_with_cookies(w, res["media"])
                 res["id"] = job.get("id")
                 return res

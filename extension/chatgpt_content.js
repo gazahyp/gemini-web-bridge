@@ -4,7 +4,15 @@
   if (window.__gwbChatGptInstalled) return;
   window.__gwbChatGptInstalled = true;
 
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const sleep = async (ms) => {
+    if (document.hidden && window.pywebview?.api?.gwb_sleep) {
+      try {
+        await window.pywebview.api.gwb_sleep(ms);
+        return;
+      } catch (_) {}
+    }
+    await new Promise((r) => setTimeout(r, ms));
+  };
 
   function isVisible(el) {
     if (!el || !el.isConnected) return false;
@@ -52,22 +60,32 @@
     ];
     for (const sel of selectors) {
       const el = document.querySelector(sel);
-      if (el && isVisible(el)) return el;
+      if (!el || !el.isConnected) continue;
+      if (!document.hidden && !isVisible(el)) continue;
+      return el;
     }
     return null;
+  }
+
+  function elActive(el) {
+    if (!el || !el.isConnected) return false;
+    if (!document.hidden) return isVisible(el);
+    const st = getComputedStyle(el);
+    return st.display !== "none" && st.visibility !== "hidden";
   }
 
   function findSendButton() {
     const selectors = [
       'button[data-testid="send-button"]',
-      'button[aria-label*="Send prompt"]',
-      'button[aria-label*="Send message"]',
+      '#composer-submit-button',
+      'button[aria-label*="Send prompt" i]',
+      'button[aria-label*="Send message" i]',
+      'button[aria-label*="Kirim" i]',
       'button[aria-label="Send"]',
-      'form button[type="submit"]',
     ];
     for (const sel of selectors) {
       const el = document.querySelector(sel);
-      if (el && isVisible(el)) return el;
+      if (elActive(el)) return el;
     }
     return null;
   }
@@ -75,19 +93,23 @@
   function findStopButton() {
     const selectors = [
       'button[data-testid="stop-button"]',
-      'button[aria-label*="Stop streaming"]',
-      'button[aria-label*="Stop generating"]',
+      'button[aria-label*="Stop streaming" i]',
+      'button[aria-label*="Stop generating" i]',
+      'button[aria-label*="Hentikan" i]',
       'button[aria-label="Stop"]',
     ];
     for (const sel of selectors) {
       const el = document.querySelector(sel);
-      if (el && isVisible(el)) return el;
+      if (elActive(el)) return el;
     }
     return null;
   }
 
   function isSignedOut() {
     if (findInput()) return false;
+    if (document.querySelector('button[data-testid="profile-button"], button[aria-label*="profil" i], button[aria-label*="profile" i]')) {
+      return false;
+    }
     const loginBtn = document.querySelector(
       'button[data-testid="login-button"], a[href*="/auth/login"], button[data-testid="welcome-login-button"]'
     );
@@ -111,7 +133,7 @@
       else if (/\bChatGPT\s+Plus\b/i.test(bodyTxt)) tier = "plus";
       else if (/\bChatGPT\s+Team\b/i.test(bodyTxt)) tier = "team";
       else if (/\bChatGPT\s+Go\b/i.test(bodyTxt)) tier = "go";
-      else if (/\bUpgrade\s+(?:plan|to\s+Plus)\b/i.test(bodyTxt)) tier = "free";
+      else if (/\bUpgrade\s+(?:plan|to\s+Plus)\b|\bTingkatkan\b/i.test(bodyTxt)) tier = "free";
     } catch (_) {}
     return { tier, currentModel };
   }
@@ -141,6 +163,13 @@
           if (plan.includes("go")) { meta.tier = "go"; break; }
           if (plan.includes("free") && !meta.tier) meta.tier = "free";
         }
+      }
+    } catch (_) {}
+    try {
+      const prof = document.querySelector('button[data-testid="profile-button"], button[aria-label*="profil" i], button[aria-label*="profile" i]');
+      if (prof && !meta.name) {
+        const txt = (prof.innerText || "").replace(/\s+/g, " ").trim();
+        if (txt && txt.length <= 24) meta.name = `Akun (${txt})`;
       }
     } catch (_) {}
     return meta;
@@ -286,6 +315,9 @@
     if (!msgEl) return "";
     const md = msgEl.querySelector(".markdown, .prose") || msgEl;
     const clone = md.cloneNode(true);
+    for (const h of clone.querySelectorAll("h5, h6")) {
+      if (/^ChatGPT\s*(berkata|said)\s*:?$/i.test((h.innerText || h.textContent || "").trim())) h.remove();
+    }
     // Format code blocks cleanly as fenced markdown
     for (const pre of clone.querySelectorAll("pre")) {
       const code = pre.querySelector("code");
@@ -296,7 +328,9 @@
       const fence = document.createTextNode(`\n\`\`\`${lang}\n${body.replace(/\n$/, "")}\n\`\`\`\n`);
       pre.replaceWith(fence);
     }
-    return (clone.innerText || clone.textContent || "").trim();
+    return (clone.innerText || clone.textContent || "")
+      .replace(/^ChatGPT\s*(?:berkata|said)\s*:?\s*/i, "")
+      .trim();
   }
 
   function extractMedia(msgEl) {
@@ -313,6 +347,38 @@
     return out;
   }
 
+  function getAssistantEls() {
+    let els = Array.from(document.querySelectorAll('[data-message-author-role="assistant"]'));
+    if (els.length) return els;
+    els = Array.from(document.querySelectorAll('article[data-turn="assistant"], [data-turn="assistant"]'));
+    if (els.length) return els;
+    els = Array.from(document.querySelectorAll("main .markdown, main .prose")).filter(
+      (el) => !el.classList.contains("hidden") && !el.closest('header, nav, form, [data-message-author-role="user"], [data-turn="user"]')
+    );
+    return els;
+  }
+
+  function extractFromBodyTail() {
+    const raw = (document.body?.innerText || "").trim();
+    const re = /ChatGPT\s*(?:berkata|said)\s*:?\s*/gi;
+    let m, lastIdx = -1;
+    while ((m = re.exec(raw)) !== null) lastIdx = m.index + m[0].length;
+    if (lastIdx < 0) return "";
+    let chunk = raw.slice(lastIdx);
+    const stopMarkers = [
+      /\n\s*Sejauh ini,\s*apakah/i,
+      /\n\s*ChatGPT bisa membuat kesalahan/i,
+      /\n\s*ChatGPT can make mistakes/i,
+      /\n\s*Respons terbaru/i,
+      /\n\s*Berpikir\s*$/i,
+    ];
+    for (const sm of stopMarkers) {
+      const hit = chunk.search(sm);
+      if (hit >= 0) chunk = chunk.slice(0, hit);
+    }
+    return chunk.trim();
+  }
+
   async function handleRun(msg, tr) {
     if (hasChallenge()) {
       return { ok: false, challenge: true, error: "ChatGPT meminta verifikasi Cloudflare — buka tab ChatGPT di aplikasi" };
@@ -323,7 +389,7 @@
       return { ok: false, error: "Kolom input ChatGPT belum siap" };
     }
 
-    const beforeMsgs = document.querySelectorAll('[data-message-author-role="assistant"]').length;
+    const beforeMsgs = getAssistantEls().length;
     tr("memilih model");
     if (msg.mode) await selectModel(msg.mode);
 
@@ -334,14 +400,29 @@
 
     tr("mengirim prompt");
     await setInputText(inp, String(msg.text || ""));
-    await sleep(180);
+    await sleep(380);
 
     const btn = findSendButton();
+    const inpLen = ((inp.innerText || inp.value || "") + "").trim().length;
+    tr(`siap kirim inpLen=${inpLen} btn=${btn ? (btn.getAttribute("data-testid") || btn.id || btn.getAttribute("aria-label") || "ok") : "none"} disabled=${!!btn?.disabled}`);
     if (btn && !btn.disabled) {
       realClick(btn);
     } else {
-      inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+      inp.focus();
+      inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      inp.dispatchEvent(new KeyboardEvent("keypress", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      inp.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
     }
+    await sleep(900);
+    const btnAfter = findSendButton();
+    if (btnAfter && !btnAfter.disabled && ((inp.innerText || inp.value || "") + "").trim().length > 0) {
+      realClick(btnAfter);
+      await sleep(500);
+    }
+    const postInp = ((findInput()?.innerText || findInput()?.value || "") + "").trim().length;
+    const postAsst = document.querySelectorAll('[data-message-author-role="assistant"]').length;
+    const postUser = document.querySelectorAll('[data-message-author-role="user"]').length;
+    tr(`postSend inpLen=${postInp} user=${postUser} asst=${postAsst} stop=${!!findStopButton()} url=${location.pathname}`);
 
     // Wait for assistant message to appear and finish streaming
     tr("menunggu respons ChatGPT");
@@ -358,21 +439,21 @@
       const stopBtn = findStopButton();
       if (stopBtn) sawStreaming = true;
 
-      const msgs = document.querySelectorAll('[data-message-author-role="assistant"]');
+      const msgs = getAssistantEls();
       const lastEl = msgs.length > beforeMsgs ? msgs[msgs.length - 1] : null;
-      const curText = lastEl ? extractAssistantText(lastEl) : "";
+      const curText = lastEl ? extractAssistantText(lastEl) : (!stopBtn && sawStreaming ? extractFromBodyTail() : "");
 
       if (curText.length > lastLen) {
         lastLen = curText.length;
         stableTicks = 0;
         if (Date.now() - lastTraceAt > 2500) {
           lastTraceAt = Date.now();
-          tr(`mengetik (${curText.length} karakter)`);
+          tr(`mengetik (${curText.length} karakter) src=${lastEl ? (lastEl.tagName + "." + String(lastEl.className || "").slice(0, 40)) : "tail"}`);
         }
-      } else if (lastEl && !stopBtn && (curText.length > 0 || sawStreaming)) {
+      } else if ((lastEl || curText.length > 0) && !stopBtn && (curText.length > 0 || sawStreaming)) {
         stableTicks++;
-        if (stableTicks >= 5) {
-          const media = extractMedia(lastEl);
+        if (stableTicks >= 4) {
+          const media = lastEl ? extractMedia(lastEl) : [];
           return {
             ok: true,
             text: curText,
@@ -380,6 +461,11 @@
             media,
           };
         }
+      } else if (Date.now() - lastTraceAt > 4000) {
+        lastTraceAt = Date.now();
+        const tids = Array.from(document.querySelectorAll("[data-testid]")).map((e) => e.getAttribute("data-testid")).slice(0, 20).join(",");
+        const btxt = (document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(-240);
+        tr(`poll msgs=${msgs.length} stop=${!!stopBtn} tids=[${tids}] tail="${btxt}"`);
       }
       await sleep(220);
     }

@@ -2074,8 +2074,10 @@ async def ext_action(req: Request):
     if act == "gpt_test":
         t0 = time.time()
         try:
-            text, _ = await _generate_gpt("gpt-web-auto", [{"role": "user", "content": "Balas singkat dengan tepat: OK"}], None, allow_local=False, allow_tools=False)
-            return {"ok": True, "reply": (text or "").strip()[:300], "dt": round(time.time() - t0, 2)}
+            res = await run_job(0, "Balas singkat dengan tepat: OK", None, True, mode={"model": "auto"}, images=[], provider="chatgpt")
+            if not res.get("ok"):
+                return {"ok": False, "error": res.get("error") or "ChatGPT Web gagal", "dt": round(time.time() - t0, 2)}
+            return {"ok": True, "reply": (res.get("text") or "").strip()[:300], "dt": round(time.time() - t0, 2)}
         except Exception as e:
             return {"ok": False, "error": str(e), "dt": round(time.time() - t0, 2)}
     if act == "stop_ask_hermes":

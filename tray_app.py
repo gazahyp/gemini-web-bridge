@@ -721,7 +721,7 @@ def _make_tray_menu_renderer():
             sf = sd.StringFormat()
             sf.LineAlignment = sd.StringAlignment.Center
             tbr = sd.SolidBrush(FG)
-            g.DrawString("Gemini Web Bridge", f_title, tbr, sd.RectangleF(28, 0, item.Width - 110, item.Height), sf)
+            g.DrawString("AI Web Bridge", f_title, tbr, sd.RectangleF(28, 0, item.Width - 110, item.Height), sf)
             tbr.Dispose()
             f_title.Dispose()
             # status pill on right
@@ -775,7 +775,7 @@ def _register_app_user_model_id():
         import winreg
         icon_path = ICON_128 if ICON_128.exists() else ICON_PNG
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\AppUserModelId\Gaza.GeminiWebBridge") as k:
-            winreg.SetValueEx(k, "DisplayName", 0, winreg.REG_SZ, "Gemini Web Bridge")
+            winreg.SetValueEx(k, "DisplayName", 0, winreg.REG_SZ, "AI Web Bridge")
             if icon_path.exists():
                 winreg.SetValueEx(k, "IconUri", 0, winreg.REG_SZ, str(icon_path))
             winreg.SetValueEx(k, "IconBackgroundColor", 0, winreg.REG_SZ, "00000000")
@@ -1073,7 +1073,7 @@ def main():
     x, y = (-32000, -32000) if start_hidden else _popup_pos()
     api = PopupApi(hide_popup, drag_begin, drag_move, drag_end)
     win = webview.create_window(
-        "Gemini Web Bridge",
+        "AI Web Bridge",
         url=f"http://127.0.0.1:{server.PORT}/ui{'?tray=1' if start_hidden else ''}",
         js_api=api,
         width=WIN_W,
@@ -1185,7 +1185,7 @@ def main():
                 elif tray_holder[0]:
                     ver = upd.get("current_version") or ""
                     sha = (upd.get("current_sha") or "")[:7]
-                    tray_holder[0].notify(f"Aplikasi sudah versi terbaru (v{ver} {sha}).", "Gemini Web Bridge")
+                    tray_holder[0].notify(f"Aplikasi sudah versi terbaru (v{ver} {sha}).", "AI Web Bridge")
             except Exception:
                 pass
         threading.Thread(target=_run, daemon=True).start()
@@ -1296,7 +1296,7 @@ def main():
                 sep.Height = 9
                 m.Items.Add(sep)
 
-            _add_item("Gemini Web Bridge", f"status:{st_key}:{pill_txt}", h=34)
+            _add_item("AI Web Bridge", f"status:{st_key}:{pill_txt}", h=34)
             _add_item("Sembunyikan Popup" if visible_flag[0] else "Buka Popup", "popup", h=32, bold=True, on_click=lambda _s, _e: toggle_popup())
             _add_sep()
 
@@ -1356,7 +1356,7 @@ def main():
             _open_on_ui()
 
     img = Image.open(ICON_PNG)
-    tray = pystray.Icon("gemini-web-bridge", img, "Gemini Web Bridge", pystray.Menu(
+    tray = pystray.Icon("gemini-web-bridge", img, "AI Web Bridge", pystray.Menu(
         pystray.MenuItem("Buka Popup", toggle_popup, default=True),
     ))
 
@@ -1372,7 +1372,7 @@ def main():
         def _notify_with_icon(message, title=None):
             """Tampilkan notifikasi Windows dengan ikon aplikasi (hBalloonIcon + NIIF_USER)."""
             msg = str(message or "")[:255]
-            ttl = str(title or ic.title or "Gemini Web Bridge")[:63]
+            ttl = str(title or ic.title or "AI Web Bridge")[:63]
             hbal = 0
             try:
                 if ICON_ICO.exists():

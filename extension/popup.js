@@ -1322,7 +1322,7 @@ function render() {
   renderBootSplash(s);
   const engName = (s.engine_mode || s.engine) === "brave" ? "Brave" : "WebView2";
   const subEl = $("#sub");
-  if (subEl) subEl.textContent = `Hermes ↔ Gemini · ${engName}`;
+  if (subEl) subEl.textContent = activeProvider === "chatgpt" ? `Hermes ↔ ChatGPT Web · ${engName}` : `Hermes ↔ Gemini · ${engName}`;
   if (s.settings.paused) {
     setConnPill("dijeda", "warn", `Dijeda · Engine: ${engName} · klik untuk ganti mode`);
   } else if (s.browser_sleeping) {
