@@ -413,6 +413,9 @@ class WebViewEngine:
             self._cache_loaded_at = ts
             if self.server.S.google_accounts and tier_ver >= 4:
                 self._last_reg_ok = ts
+            gpt_acc = data.get("gpt_account")
+            if isinstance(gpt_acc, dict):
+                self.server.S.gpt_account.update(gpt_acc)
         except Exception:
             pass
 
@@ -423,6 +426,7 @@ class WebViewEngine:
                 "tier_ver": 4,
                 "google_accounts": self.server.S.google_accounts,
                 "accounts": {str(k): v for k, v in self.server.S.accounts.items()},
+                "gpt_account": self.server.S.gpt_account,
             }
             import crashguard
             crashguard.atomic_write_json(self._cache_file, payload, indent=None)
@@ -618,6 +622,14 @@ class WebViewEngine:
                         if info.get("hasInput") or (info.get("ready") and not info.get("signedOut") and (deadline - time.time() < 2.0)):
                             self.gpt_needs_login = False
                             self.gpt_needs_captcha = False
+                            if info.get("hasInput"):
+                                self.server.S.gpt_account["logged_in"] = True
+                                self.server.S.gpt_account["error"] = ""
+                                self.server.S.gpt_account["last_seen"] = time.time()
+                                if info.get("tier"):
+                                    self.server.S.gpt_account["tier"] = info["tier"]
+                                if info.get("currentModel"):
+                                    self.server.S.gpt_account["current_model"] = info["currentModel"]
                             return info
                         if info.get("signedOut") and (time.time() - t0 > 4.0):
                             self.gpt_needs_login = True
@@ -732,6 +744,7 @@ class WebViewEngine:
                     }
                     self.gpt_needs_login = not bool(res.get("loggedIn"))
                     self.gpt_needs_captcha = False
+                    self._save_accounts_cache()
                     return {"ok": True, **self.server.S.gpt_account}
                 err = (res or {}).get("error") or "Gagal memeriksa akun ChatGPT"
                 self.server.S.gpt_account["error"] = err

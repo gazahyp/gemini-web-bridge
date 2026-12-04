@@ -1322,7 +1322,7 @@ function render() {
   renderBootSplash(s);
   const engName = (s.engine_mode || s.engine) === "brave" ? "Brave" : "WebView2";
   const subEl = $("#sub");
-  if (subEl) subEl.textContent = activeProvider === "chatgpt" ? `Hermes ↔ ChatGPT Web · ${engName}` : `Hermes ↔ Gemini · ${engName}`;
+  if (subEl) subEl.textContent = activeProvider === "chatgpt" ? `ChatGPT Web · ${engName}` : `Hermes ↔ Gemini · ${engName}`;
   if (s.settings.paused) {
     setConnPill("dijeda", "warn", `Dijeda · Engine: ${engName} · klik untuk ganti mode`);
   } else if (s.browser_sleeping) {
@@ -5268,6 +5268,8 @@ function initAccountDrag() {
 // ---------- Multi-provider switcher (Gemini | ChatGPT | Claude soon)
 let activeProvider = localStorage.getItem("gwb_provider") || "gemini";
 if (activeProvider !== "chatgpt") activeProvider = "gemini";
+let lastGptModelsKey = "";
+let gptAutoProbed = false;
 
 function applyProviderTab(prov) {
   activeProvider = prov === "chatgpt" ? "chatgpt" : "gemini";
@@ -5279,12 +5281,21 @@ function applyProviderTab(prov) {
     b.classList.toggle("on", b.dataset.prov === activeProvider);
   });
   const sub = $("#sub");
-  if (sub) sub.textContent = activeProvider === "chatgpt" ? "Hermes \u2194 ChatGPT Web" : "Hermes \u2194 Gemini";
+  const engName = (state?.engine_mode || state?.engine) === "brave" ? "Brave" : "WebView2";
+  if (sub) sub.textContent = activeProvider === "chatgpt" ? `ChatGPT Web · ${engName}` : `Hermes ↔ Gemini · ${engName}`;
   renderGptPanel();
+  if (activeProvider === "chatgpt" && !gptAutoProbed && state && !state.gpt?.logged_in && !state.gpt?.busy) {
+    gptAutoProbed = true;
+    api("/ext/action", { action: "gpt_refresh" }).then(() => { if (typeof refresh === "function") refresh(); }).catch(() => {});
+  }
 }
 
 function renderGptPanel() {
   const g = state?.gpt || {};
+  if (activeProvider === "chatgpt" && !gptAutoProbed && state && !g.logged_in && !g.busy && !g.last_seen) {
+    gptAutoProbed = true;
+    api("/ext/action", { action: "gpt_refresh" }).then(() => { if (typeof refresh === "function") refresh(); }).catch(() => {});
+  }
   const dot = $("#gptTabDot");
   if (dot) {
     dot.classList.toggle("ok", !!g.logged_in && !g.needs_login && !g.needs_captcha);
@@ -5320,18 +5331,22 @@ function renderGptPanel() {
     const ids = Array.isArray(g.models_api) && g.models_api.length
       ? g.models_api
       : ["gpt-web-auto", "gpt-web-5", "gpt-web-5-thinking", "gpt-web-4o", "gpt-web-o3", "gpt-web-o4-mini"];
-    grid.innerHTML = ids.map((id, i) =>
-      `<button type="button" class="amd-chip ok" style="--i:${i}" data-gpt-model="${id}"><i></i><span>${id}</span></button>`
-    ).join("");
-    grid.querySelectorAll("[data-gpt-model]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const m = btn.dataset.gptModel;
-        try { await navigator.clipboard.writeText(m); } catch (_) {}
-        btn.classList.add("copied");
-        toast(`Disalin: ${m}`);
-        setTimeout(() => btn.classList.remove("copied"), 1100);
+    const key = ids.join("|");
+    if (key !== lastGptModelsKey) {
+      lastGptModelsKey = key;
+      grid.innerHTML = ids.map((id, i) =>
+        `<button type="button" class="amd-chip ok" style="--i:${i}" data-gpt-model="${id}"><i></i><span>${id}</span></button>`
+      ).join("");
+      grid.querySelectorAll("[data-gpt-model]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const m = btn.dataset.gptModel;
+          try { await navigator.clipboard.writeText(m); } catch (_) {}
+          btn.classList.add("copied");
+          toast(`Disalin: ${m}`);
+          setTimeout(() => btn.classList.remove("copied"), 1100);
+        });
       });
-    });
+    }
   }
 }
 

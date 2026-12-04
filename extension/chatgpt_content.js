@@ -168,8 +168,8 @@
     try {
       const prof = document.querySelector('button[data-testid="profile-button"], button[aria-label*="profil" i], button[aria-label*="profile" i]');
       if (prof && !meta.name) {
-        const txt = (prof.innerText || "").replace(/\s+/g, " ").trim();
-        if (txt && txt.length <= 24) meta.name = `Akun (${txt})`;
+        const txt = (prof.innerText || "").replace(/\s+/g, " ").replace(/^Memuat profil\s*/i, "").trim();
+        if (txt && txt.length <= 24) meta.name = `Akun ${txt}`;
       }
     } catch (_) {}
     return meta;

@@ -2636,3 +2636,9 @@ body.provider-gpt .ask-send {
   background: linear-gradient(135deg, #10a37f, #19c37d);
   border-color: rgba(25,195,125,.55);
 }
+
+body.provider-gpt header h1 {
+  background: linear-gradient(90deg, #ecfdf5, #34d399);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}

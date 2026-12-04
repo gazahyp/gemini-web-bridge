@@ -2077,6 +2077,9 @@ async def ext_action(req: Request):
             res = await run_job(0, "Balas singkat dengan tepat: OK", None, True, mode={"model": "auto"}, images=[], provider="chatgpt")
             if not res.get("ok"):
                 return {"ok": False, "error": res.get("error") or "ChatGPT Web gagal", "dt": round(time.time() - t0, 2)}
+            S.gpt_account["logged_in"] = True
+            S.gpt_account["error"] = ""
+            S.gpt_account["last_seen"] = time.time()
             return {"ok": True, "reply": (res.get("text") or "").strip()[:300], "dt": round(time.time() - t0, 2)}
         except Exception as e:
             return {"ok": False, "error": str(e), "dt": round(time.time() - t0, 2)}
@@ -4734,6 +4737,9 @@ async def _generate_gpt(
     S.gpt_stats["ok"] = int(S.gpt_stats.get("ok") or 0) + 1
     S.gpt_stats["chars_in"] = int(S.gpt_stats.get("chars_in") or 0) + len(prompt)
     S.gpt_stats["chars_out"] = int(S.gpt_stats.get("chars_out") or 0) + len(clean)
+    S.gpt_account["logged_in"] = True
+    S.gpt_account["error"] = ""
+    S.gpt_account["last_seen"] = time.time()
 
     cu = str(res.get("chatUrl") or "").split("?")[0].strip()
     if cu and not calls:
