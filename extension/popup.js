@@ -4599,6 +4599,7 @@ $("#cfgPresetBar")?.addEventListener("click", async (ev) => {
   const kind = btn.dataset.cfg;
   let txt = url;
   if (kind === "hermes") {
+    try { await api("/ext/action", { action: "sync_hermes" }); } catch (_) {}
     txt = JSON.stringify({ provider: "gemini-web-bridge", base_url: url, api_key: "local-bridge", model: "gemini-web-auto" }, null, 2);
   } else if (kind === "openbot") {
     txt = `Base URL: ${url}\nAPI Key: local-bridge\nModels: gemini-web-auto, gemini-web-neon-medium, gemini-web-hydrogen-medium`;
@@ -4608,7 +4609,8 @@ $("#cfgPresetBar")?.addEventListener("click", async (ev) => {
   await navigator.clipboard.writeText(txt).catch(() => {});
   btn.classList.add("copied");
   setTimeout(() => btn.classList.remove("copied"), 1400);
-  toast(`Konfigurasi ${btn.textContent.trim()} disalin`);
+  toast(kind === "hermes" ? "Hermes disetup & konfig disalin" : `Setup ${btn.textContent.trim()} disalin`);
+  if (kind === "hermes") refresh();
 });
 
 paintStatic();
