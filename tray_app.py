@@ -1070,7 +1070,7 @@ def main():
         nonlocal drag_state
         drag_state = None
 
-    x, y = _popup_pos()
+    x, y = (-32000, -32000) if start_hidden else _popup_pos()
     api = PopupApi(hide_popup, drag_begin, drag_move, drag_end)
     win = webview.create_window(
         "Gemini Web Bridge",
@@ -1085,7 +1085,7 @@ def main():
         easy_drag=False,
         shadow=True,
         on_top=True,
-        hidden=start_hidden,
+        hidden=False,
         background_color="#0f1117",
     )
     win_holder[0] = win
@@ -1101,10 +1101,6 @@ def main():
         _allow_local_mic(win)
         px, py = _popup_pos()
         try:
-            win.move(px, py)
-        except Exception:
-            pass
-        try:
             def _layout():
                 native = getattr(win, "native", None)
                 wv = getattr(native, "webview", None) if native else None
@@ -1116,6 +1112,18 @@ def main():
             _run_on_ui(win, _layout)
         except Exception:
             pass
+        if start_hidden and not visible_flag[0]:
+            try:
+                win.hide()
+                win.move(px, py)
+                _set_opacity(win, 1.0)
+            except Exception:
+                pass
+        else:
+            try:
+                win.move(px, py)
+            except Exception:
+                pass
 
     def on_minimized():
         visible_flag[0] = False
@@ -1133,7 +1141,7 @@ def main():
         if not quitting[0]:
             _exit_note("main window closed while quitting=False")
 
-    win.events.before_show += lambda: (_prestyle_window(win), _allow_local_mic(win))
+    win.events.before_show += lambda: (_set_opacity(win, 0.0) if (start_hidden and not visible_flag[0]) else None, _prestyle_window(win), _allow_local_mic(win))
     win.events.closing += on_closing
     win.events.closed += on_closed
     win.events.loaded += on_loaded
