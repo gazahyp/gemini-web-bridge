@@ -395,11 +395,14 @@ $AppDir = '{app_dir_str}'
 $SrcDir = '{src_dir_str}'
 $WorkDir = '{work_dir_str}'
 $Skip = @({skip_ps})
+$LogFile = Join-Path $AppDir 'update_apply.log'
+"[$(Get-Date -Format 'HH:mm:ss')] apply.ps1 started" | Out-File -FilePath $LogFile -Encoding utf8
 
 Start-Sleep -Milliseconds 600
-Get-CimInstance Win32_Process -Filter "Name='wscript.exe'" | Where-Object {{ $_.CommandLine -match 'Gemini[- ]Web[- ]Bridge\\.vbs' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}
+Get-CimInstance Win32_Process -Filter "Name='wscript.exe'" | Where-Object {{ $_.CommandLine -match 'Gemini[- ]Web[- ]Bridge\\.vbs' }} | ForEach-Object {{ & taskkill.exe /F /PID $_.ProcessId 2>$null | Out-Null }}
+& taskkill.exe /F /IM "Gemini Web Bridge.exe" 2>$null | Out-Null
 Get-Process -Name 'Gemini Web Bridge' | Stop-Process -Force
-Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" | Where-Object {{ $_.CommandLine -match [regex]::Escape($AppDir) -and $_.CommandLine -match 'tray_app|server\\.py' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}
+Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" | Where-Object {{ $_.CommandLine -match [regex]::Escape($AppDir) -and $_.CommandLine -match 'tray_app|server\\.py' }} | ForEach-Object {{ & taskkill.exe /F /PID $_.ProcessId 2>$null | Out-Null }}
 Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object {{ $_.CommandLine -match 'webview-data' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}
 Start-Sleep -Seconds 2
 
@@ -412,6 +415,7 @@ Get-ChildItem -LiteralPath $SrcDir -Force | ForEach-Object {{
         Copy-Item -LiteralPath $_.FullName -Destination $dst -Force
     }}
 }}
+"[$(Get-Date -Format 'HH:mm:ss')] files copied" | Out-File -FilePath $LogFile -Append -Encoding utf8
 
 $setupPs = Join-Path $AppDir 'setup.ps1'
 if (Test-Path $setupPs) {{
@@ -422,6 +426,7 @@ if (Test-Path $setupPs) {{
         Start-Process wscript.exe -ArgumentList '//B', "`"$vbs`"", '--tray' -WorkingDirectory $AppDir
     }}
 }}
+"[$(Get-Date -Format 'HH:mm:ss')] restart triggered" | Out-File -FilePath $LogFile -Append -Encoding utf8
 Remove-Item -LiteralPath $WorkDir -Recurse -Force
 """
         ps_script.write_text(ps_body, encoding="utf-8")
@@ -433,10 +438,23 @@ Remove-Item -LiteralPath $WorkDir -Recurse -Force
 
         subprocess.Popen(
             ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(ps_script)],
-            creationflags=(0x08000000 | 0x00000008) if os.name == "nt" else 0,
+            creationflags=(0x08000000 | 0x00000200) if os.name == "nt" else 0,
             close_fds=True,
         )
         _LOG("updater: pemasang pembaruan diluncurkan, aplikasi akan restart...")
+
+        def _watchdog():
+            time.sleep(20)
+            with _LOCK:
+                if _STATE.get("applying") and _STATE.get("phase") == "restarting":
+                    _STATE["applying"] = False
+                    _STATE["phase"] = "error"
+                    _STATE["progress"] = 0
+                    _STATE["stage"] = ""
+                    _STATE["error"] = "Restart otomatis gagal — tutup dan buka ulang aplikasi secara manual"
+                    _LOG("updater: watchdog: proses tidak restart dalam 20 detik")
+
+        threading.Thread(target=_watchdog, daemon=True, name="gwb-upd-watchdog").start()
     except Exception as e:
         err_s = str(e)[:150]
         with _LOCK:
