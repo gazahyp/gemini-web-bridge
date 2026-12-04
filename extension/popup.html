@@ -81,24 +81,14 @@
     </div>
   </section>
 
-  <section class="card gpt-panel" id="gptPanel" hidden>
-    <div class="gpt-head">
-      <div>
-        <div class="label">ChatGPT Web <span class="tier-pill" id="gptTierPill" hidden></span></div>
-        <div class="hint" id="gptSub">Multi-akun terisolasi · rotasi otomatis</div>
-      </div>
-      <div class="gpt-head-right">
-        <span class="pill" id="gptStatePill">Siap</span>
-        <button type="button" class="mini-pill" id="gptAddBtn">+ Akun</button>
-      </div>
+  <section id="gptPanel" hidden>
+    <div class="toolbar gpt-toolbar">
+      <button type="button" class="mini-pill primary" id="gptAddBtn">+ Tambah Akun</button>
+      <button type="button" class="mini-pill" id="gptRefreshAllBtn">Cek Semua</button>
+      <button type="button" class="mini-pill" id="gptAutoBtn">Rotasi: Auto</button>
     </div>
-    <div class="gpt-accts-list" id="gptAcctsList"></div>
     <div class="gpt-note" id="gptNote" hidden></div>
-    <div class="gpt-models-wrap">
-      <div class="gpt-models-title">Model GPT Web (klik untuk salin ID)</div>
-      <div class="amd-grid" id="gptModelsGrid"></div>
-    </div>
-    <div class="hint gpt-ep">Endpoint sama: <code>http://127.0.0.1:38480/v1</code></div>
+    <div id="gptAccounts"></div>
   </section>
 
   <section class="card crash-banner" id="crashBanner" hidden>

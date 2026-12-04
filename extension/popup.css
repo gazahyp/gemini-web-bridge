@@ -2692,3 +2692,30 @@ body.prov-anim #modeCard {
   border-color: rgba(25,195,125,.6); color: #fff;
 }
 .gpt-acct-btns .mini-pill.danger { color: #ff9aa6; border-color: rgba(239,91,107,.28); }
+
+/* Gemini-style ChatGPT account cards & emerald accents */
+.gpt-toolbar { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+.gpt-toolbar .mini-pill.primary {
+  background: linear-gradient(135deg, #10a37f, #159472);
+  border-color: rgba(25,195,125,.6); color: #fff;
+}
+body.provider-gpt .acct-card.gpt-card { border-color: rgba(255,255,255,.08); }
+body.provider-gpt .acct-card.gpt-card:hover { border-color: rgba(16,163,127,.42); }
+body.provider-gpt .acct-card.gpt-card.is-pinned {
+  border-color: rgba(25,195,125,.6);
+  box-shadow: 0 0 0 1px rgba(16,163,127,.25), 0 8px 24px rgba(16,163,127,.12);
+}
+body.provider-gpt .avatar.gpt-av {
+  background: linear-gradient(135deg, #10a37f, #0d7660);
+  color: #ecfdf5; font-weight: 700;
+}
+body.provider-gpt .models-btn.on {
+  background: rgba(16,163,127,.22); border-color: rgba(25,195,125,.55); color: #d7fff0;
+}
+body.provider-gpt .acct-models-drawer {
+  border-color: rgba(16,163,127,.28);
+}
+body.provider-gpt .amd-scan {
+  border-color: rgba(16,163,127,.38); background: rgba(16,163,127,.14); color: #d7fff0;
+}
+body.provider-gpt .amd-ep { color: #6ee7b7; }

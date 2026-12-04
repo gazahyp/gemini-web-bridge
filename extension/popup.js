@@ -5299,12 +5299,16 @@ function applyProviderTab(prov) {
 }
 
 let lastGptAcctsKey = "";
+let openGptModelsAcct = null;
+let gptProbing = {};
+let gptTesting = {};
+let gptTestResults = {};
 
 function renderGptPanel() {
   const g = state?.gpt || {};
   const accts = Array.isArray(g.accounts) && g.accounts.length
     ? g.accounts
-    : [{ index: 0, logged_in: g.logged_in, name: g.name, email: g.email, tier: g.tier, busy: g.busy, error: g.error }];
+    : [{ index: 0, logged_in: g.logged_in, name: g.name, email: g.email, tier: g.tier, models: g.models || [], enabled: true, busy: g.busy, error: g.error }];
   const anyReady = accts.some((a) => a.logged_in);
   if (activeProvider === "chatgpt" && !gptAutoProbed && state && !anyReady && !g.busy && !g.last_seen) {
     gptAutoProbed = true;
@@ -5315,121 +5319,184 @@ function renderGptPanel() {
     dot.classList.toggle("ok", anyReady && !g.needs_captcha);
     dot.classList.toggle("warn", !!(g.needs_login || g.needs_captcha));
   }
-  const pill = $("#gptStatePill");
-  if (pill) {
-    const readyCount = accts.filter((a) => a.logged_in).length;
-    pill.textContent = g.busy ? "Sedang berjalan…"
-      : g.needs_captcha ? "Perlu Verifikasi"
-      : readyCount ? `${readyCount}/${accts.length} Siap`
-      : g.needs_login ? "Perlu Login" : "Belum dicek";
-  }
-  const tierPill = $("#gptTierPill");
-  if (tierPill) {
-    const t = String(accts[0]?.tier || g.tier || "").toUpperCase();
-    tierPill.hidden = !t;
-    tierPill.textContent = t;
-  }
-  const sub = $("#gptSub");
-  if (sub) {
-    sub.textContent = `${accts.length} akun · rotasi otomatis saat limit`;
+  const gptMode = String(g.mode || "auto");
+  const autoBtn = $("#gptAutoBtn");
+  if (autoBtn) {
+    autoBtn.textContent = gptMode.startsWith("u") ? `Dipakai: #${Number(gptMode.slice(1)) + 1} (Reset Auto)` : "Rotasi: Auto";
+    autoBtn.classList.toggle("on", gptMode.startsWith("u"));
   }
 
-  const listEl = $("#gptAcctsList");
-  if (listEl) {
-    const aKey = JSON.stringify(accts.map((a) => [a.index, !!a.logged_in, a.name || "", a.email || "", a.tier || "", !!a.busy, a.cooldown_s || 0, a.error || ""]));
-    if (aKey !== lastGptAcctsKey) {
-      lastGptAcctsKey = aKey;
-      listEl.innerHTML = accts.map((a) => {
-        const idx = Number(a.index || 0);
-        const label = a.email || a.name || `Akun ChatGPT #${idx + 1}`;
-        const st = a.busy ? "Berjalan…" : a.cooldown_s > 0 ? `Jeda ${a.cooldown_s}d` : a.logged_in ? "Siap" : "Perlu Login";
-        const tierBadge = a.tier ? `<span class="tier-pill">${String(a.tier).toUpperCase()}</span>` : "";
-        const delBtn = idx > 0 ? `<button type="button" class="mini-pill danger" data-gpt-del="${idx}">Hapus</button>` : "";
-        return `<div class="gpt-acct-card">
-          <div class="gpt-acct-top">
-            <div class="gpt-acct-name"><span class="gpt-acct-idx">#${idx + 1}</span><span>${esc(label)}</span>${tierBadge}</div>
-            <span class="pill">${st}</span>
+  const wrap = $("#gptAccounts");
+  if (!wrap) return;
+  const aKey = JSON.stringify({
+    accts: accts.map((a) => [a.index, !!a.logged_in, a.name || "", a.email || "", a.tier || "", (a.models || []).length, a.enabled !== false, !!a.busy, a.cooldown_s || 0, a.stats?.ok || 0, a.error || ""]),
+    open: openGptModelsAcct,
+    probe: gptProbing,
+    test: gptTesting,
+    res: gptTestResults,
+    mode: gptMode,
+  });
+  if (aKey === lastGptAcctsKey) return;
+  lastGptAcctsKey = aKey;
+
+  wrap.innerHTML = accts.map((a) => {
+    const idx = Number(a.index || 0);
+    const enabled = a.enabled !== false;
+    const isPinned = gptMode === `u${idx}`;
+    const name = a.name || `Akun ChatGPT #${idx + 1}`;
+    const email = a.email || (a.logged_in ? "Sesi ChatGPT aktif" : "Belum login — klik Tab untuk masuk");
+    const initials = (name.replace(/^Akun\s+/i, "").match(/\b\w/g) || ["G"]).slice(0, 2).join("").toUpperCase();
+    const tier = String(a.tier || "").toLowerCase();
+    const tierPill = tier ? `<span class="tier-pill tier-${esc(tier)}">${esc(tier.toUpperCase())}</span>` : "";
+    const stText = !enabled ? "Nonaktif"
+      : a.busy ? "Sedang berjalan…"
+      : a.cooldown_s > 0 ? `Jeda ${a.cooldown_s}d`
+      : a.logged_in ? "Siap" : "Perlu Login";
+    const stCls = !enabled ? "st-off" : a.busy ? "st-busy" : a.cooldown_s > 0 ? "st-warn" : a.logged_in ? "st-ok" : "st-warn";
+    const okCount = Number(a.stats?.ok || 0);
+    const drawerOpen = openGptModelsAcct === idx;
+    const rawModels = Array.isArray(a.models) && a.models.length
+      ? a.models.filter((m) => !String(m).includes("reserved_gate"))
+      : ["auto", "gpt-5", "gpt-5-thinking", "gpt-4o", "o3", "o4-mini"];
+    const chipIds = rawModels.map((m) => (m === "auto" ? "gpt-web-auto" : m.startsWith("gpt-web-") ? m : `gpt-web-${m}`));
+    const tr = gptTestResults[idx];
+    const tesLbl = gptTesting[idx] ? "Menguji…" : tr ? (tr.ok ? `OK (${tr.dt}s)` : "Gagal") : "Tes";
+    const delBtn = idx > 0 ? `<button type="button" class="mini-pill danger" data-gpt-del="${idx}" title="Hapus akun #${idx + 1}">Hapus</button>` : "";
+
+    return `<section class="card acct-card gpt-card ${stCls}${isPinned ? " is-pinned" : ""}" data-gpt-acct="${idx}">
+      <div class="acct-top">
+        <div class="avatar gpt-av">${esc(initials)}<i></i></div>
+        <div class="acct-info">
+          <div class="name-row">
+            <span class="acct-name">${esc(name)}</span>
+            ${tierPill}
+            <span class="mini-st">${stText}</span>
           </div>
-          <div class="gpt-acct-btns">
-            <button type="button" class="mini-pill primary" data-gpt-open="${idx}">Buka Tab / Login</button>
-            <button type="button" class="mini-pill" data-gpt-check="${idx}">Cek</button>
-            <button type="button" class="mini-pill" data-gpt-test="${idx}">Tes</button>
-            ${delBtn}
-          </div>
-        </div>`;
-      }).join("");
-      listEl.querySelectorAll("[data-gpt-open]").forEach((b) => b.addEventListener("click", async () => {
-        const idx = Number(b.dataset.gptOpen);
-        try {
-          await api("/ext/action", { action: "gpt_open", account: idx });
-          toast(`Tab ChatGPT #${idx + 1} dibuka`);
-        } catch (e) { toast("Gagal: " + (e?.message || e)); }
-      }));
-      listEl.querySelectorAll("[data-gpt-check]").forEach((b) => b.addEventListener("click", async () => {
-        const idx = Number(b.dataset.gptCheck);
-        const note = $("#gptNote");
-        b.disabled = true;
-        if (note) { note.hidden = false; note.classList.remove("err"); note.textContent = `Memeriksa akun #${idx + 1}…`; }
-        try {
-          const r = await api("/ext/action", { action: "gpt_refresh", account: idx });
-          if (note) {
-            note.classList.toggle("err", !r?.ok);
-            note.textContent = r?.ok ? `Akun #${idx + 1} siap: ${r.email || r.name || "ChatGPT"}` : (r?.error || "Belum login");
-          }
-          if (typeof refresh === "function") await refresh();
-        } catch (e) {
-          if (note) { note.classList.add("err"); note.textContent = e?.message || String(e); }
-        } finally { b.disabled = false; }
-      }));
-      listEl.querySelectorAll("[data-gpt-test]").forEach((b) => b.addEventListener("click", async () => {
-        const idx = Number(b.dataset.gptTest);
-        const note = $("#gptNote");
-        b.disabled = true;
-        if (note) { note.hidden = false; note.classList.remove("err"); note.textContent = `Menguji ChatGPT #${idx + 1}…`; }
-        try {
-          const r = await api("/ext/action", { action: "gpt_test", account: idx });
-          if (note) {
-            note.classList.toggle("err", !r?.ok);
-            note.textContent = r?.ok ? `Tes #${idx + 1} sukses (${r.dt}s): ${r.reply || "OK"}` : `Tes #${idx + 1} gagal: ${r?.error || "error"}`;
-          }
-          if (typeof refresh === "function") await refresh();
-        } catch (e) {
-          if (note) { note.classList.add("err"); note.textContent = e?.message || String(e); }
-        } finally { b.disabled = false; }
-      }));
-      listEl.querySelectorAll("[data-gpt-del]").forEach((b) => b.addEventListener("click", async () => {
-        const idx = Number(b.dataset.gptDel);
-        try {
-          await api("/ext/action", { action: "gpt_remove_account", account: idx });
-          toast(`Akun ChatGPT #${idx + 1} dihapus`);
-          if (typeof refresh === "function") await refresh();
-        } catch (e) { toast("Gagal menghapus: " + (e?.message || e)); }
-      }));
+          <div class="email"><span class="mq">${esc(email)}</span></div>
+          <div class="meta">${okCount} ok · #${idx + 1}${isPinned ? " · Diprioritaskan" : ""}</div>
+        </div>
+        <div class="acct-top-right">
+          ${delBtn}
+          <label class="switch" title="Aktifkan / nonaktifkan akun ini"><input type="checkbox" data-gpt-toggle="${idx}" ${enabled ? "checked" : ""} /><span></span></label>
+        </div>
+      </div>
+      <div class="acct-effort-row">
+        <span class="effort-lbl">Model tersedia (${chipIds.length})</span>
+        <div class="acct-effort-right">
+          <button type="button" class="models-btn${drawerOpen ? " on" : ""}" data-gpt-models="${idx}">
+            <span>Model</span><span class="ef-chev">▾</span>
+          </button>
+        </div>
+      </div>
+      ${drawerOpen ? `<div class="acct-models-drawer">
+        <div class="amd-head">
+          <span>Model aktif di akun #${idx + 1} (klik untuk salin)</span>
+          <button type="button" class="amd-scan" data-gpt-scan="${idx}" ${gptProbing[idx] ? "disabled" : ""}>${gptProbing[idx] ? "Memindai…" : "Scan ulang"}</button>
+        </div>
+        <div class="amd-grid">
+          ${chipIds.map((id, i) => `<button type="button" class="amd-chip ok" style="--i:${i}" data-gpt-copy="${esc(id)}"><i></i><span>${esc(id)}</span></button>`).join("")}
+        </div>
+        <div class="amd-foot">
+          <span class="amd-ep">http://127.0.0.1:38480/v1</span>
+        </div>
+      </div>` : ""}
+      <div class="acct-actions">
+        <button type="button" class="act-btn${isPinned ? " on" : ""}" data-gpt-pin="${idx}">${isPinned ? "Dipakai" : "Pakai"}</button>
+        <button type="button" class="act-btn" data-gpt-open="${idx}">Tab</button>
+        <button type="button" class="act-btn" data-gpt-scan="${idx}" ${gptProbing[idx] ? "disabled" : ""}>${gptProbing[idx] ? "Cek…" : "Cek"}</button>
+        <button type="button" class="act-btn" data-gpt-test="${idx}" ${gptTesting[idx] ? "disabled" : ""}>${tesLbl}</button>
+      </div>
+    </section>`;
+  }).join("");
+
+  wrap.querySelectorAll("[data-gpt-toggle]").forEach((cb) => cb.addEventListener("change", async () => {
+    const idx = Number(cb.dataset.gptToggle);
+    await api("/ext/action", { action: "gpt_toggle", account: idx, enabled: cb.checked });
+    if (typeof refresh === "function") await refresh();
+  }));
+  wrap.querySelectorAll("[data-gpt-pin]").forEach((b) => b.addEventListener("click", async () => {
+    const idx = Number(b.dataset.gptPin);
+    const next = gptMode === `u${idx}` ? "auto" : `u${idx}`;
+    await api("/ext/action", { action: "gpt_mode", mode: next });
+    toast(next === "auto" ? "Rotasi ChatGPT kembali ke Auto" : `Memprioritaskan ChatGPT #${idx + 1}`);
+    if (typeof refresh === "function") await refresh();
+  }));
+  wrap.querySelectorAll("[data-gpt-models]").forEach((b) => b.addEventListener("click", () => {
+    const idx = Number(b.dataset.gptModels);
+    openGptModelsAcct = openGptModelsAcct === idx ? null : idx;
+    renderGptPanel();
+  }));
+  wrap.querySelectorAll("[data-gpt-copy]").forEach((b) => b.addEventListener("click", async () => {
+    const m = b.dataset.gptCopy;
+    try { await navigator.clipboard.writeText(m); } catch (_) {}
+    b.classList.add("copied");
+    toast(`Disalin: ${m}`);
+    setTimeout(() => b.classList.remove("copied"), 1100);
+  }));
+  wrap.querySelectorAll("[data-gpt-open]").forEach((b) => b.addEventListener("click", async () => {
+    const idx = Number(b.dataset.gptOpen);
+    try {
+      await api("/ext/action", { action: "gpt_open", account: idx });
+      toast(`Tab ChatGPT #${idx + 1} dibuka`);
+    } catch (e) { toast("Gagal: " + (e?.message || e)); }
+  }));
+  wrap.querySelectorAll("[data-gpt-scan]").forEach((b) => b.addEventListener("click", async () => {
+    const idx = Number(b.dataset.gptScan);
+    gptProbing[idx] = true;
+    renderGptPanel();
+    try {
+      const r = await api("/ext/action", { action: "gpt_refresh", account: idx });
+      toast(r?.ok ? `Akun #${idx + 1}: ${r.email || r.name || "Siap"} (${(r.tier || "").toUpperCase() || "OK"})` : (r?.error || "Belum login"));
+      if (typeof refresh === "function") await refresh();
+    } catch (e) { toast("Gagal cek: " + (e?.message || e)); }
+    finally { delete gptProbing[idx]; renderGptPanel(); }
+  }));
+  wrap.querySelectorAll("[data-gpt-test]").forEach((b) => b.addEventListener("click", async () => {
+    const idx = Number(b.dataset.gptTest);
+    gptTesting[idx] = true;
+    renderGptPanel();
+    try {
+      const r = await api("/ext/action", { action: "gpt_test", account: idx });
+      gptTestResults[idx] = { ok: !!r?.ok, dt: r?.dt || 0 };
+      toast(r?.ok ? `Tes #${idx + 1} OK (${r.dt}s): ${r.reply || "OK"}` : `Tes #${idx + 1} gagal: ${r?.error || "error"}`);
+      if (typeof refresh === "function") await refresh();
+    } catch (e) {
+      gptTestResults[idx] = { ok: false, dt: 0 };
+      toast("Tes gagal: " + (e?.message || e));
+    } finally {
+      delete gptTesting[idx];
+      renderGptPanel();
     }
-  }
-  const grid = $("#gptModelsGrid");
-  if (grid) {
-    const ids = Array.isArray(g.models_api) && g.models_api.length
-      ? g.models_api
-      : ["gpt-web-auto", "gpt-web-5", "gpt-web-5-thinking", "gpt-web-4o", "gpt-web-o3", "gpt-web-o4-mini"];
-    const key = ids.join("|");
-    if (key !== lastGptModelsKey) {
-      lastGptModelsKey = key;
-      grid.innerHTML = ids.map((id, i) =>
-        `<button type="button" class="amd-chip ok" style="--i:${i}" data-gpt-model="${id}"><i></i><span>${id}</span></button>`
-      ).join("");
-      grid.querySelectorAll("[data-gpt-model]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const m = btn.dataset.gptModel;
-          try { await navigator.clipboard.writeText(m); } catch (_) {}
-          btn.classList.add("copied");
-          toast(`Disalin: ${m}`);
-          setTimeout(() => btn.classList.remove("copied"), 1100);
-        });
-      });
-    }
-  }
+  }));
+  wrap.querySelectorAll("[data-gpt-del]").forEach((b) => b.addEventListener("click", async () => {
+    const idx = Number(b.dataset.gptDel);
+    try {
+      await api("/ext/action", { action: "gpt_remove_account", account: idx });
+      toast(`Akun ChatGPT #${idx + 1} dihapus`);
+      if (typeof refresh === "function") await refresh();
+    } catch (e) { toast("Gagal menghapus: " + (e?.message || e)); }
+  }));
 }
+
+$("#gptRefreshAllBtn")?.addEventListener("click", async () => {
+  const btn = $("#gptRefreshAllBtn");
+  if (btn) btn.disabled = true;
+  try {
+    const accts = state?.gpt?.accounts || [{ index: 0 }];
+    for (const a of accts) {
+      await api("/ext/action", { action: "gpt_refresh", account: Number(a.index || 0) });
+    }
+    if (typeof refresh === "function") await refresh();
+    toast("Semua akun ChatGPT diperbarui");
+  } catch (e) { toast("Gagal cek: " + (e?.message || e)); }
+  finally { if (btn) btn.disabled = false; }
+});
+
+$("#gptAutoBtn")?.addEventListener("click", async () => {
+  await api("/ext/action", { action: "gpt_mode", mode: "auto" });
+  if (typeof refresh === "function") await refresh();
+  toast("Rotasi ChatGPT diatur ke Auto");
+});
 
 document.querySelectorAll("#providerTabs .ptab[data-prov]").forEach((b) => {
   b.addEventListener("click", () => {
