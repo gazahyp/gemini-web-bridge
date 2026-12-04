@@ -5388,6 +5388,10 @@ function renderGptPanel() {
     const tokTotal = Math.round((Number(a.stats?.chars_in || 0) + Number(a.stats?.chars_out || 0)) / 4);
     const tokStr = tokTotal >= 1000 ? `${(tokTotal / 1000).toFixed(1)}k tok` : `${tokTotal} tok`;
     const qPct = a.cooldown_s > 0 ? Math.max(5, 100 - Math.round(a.cooldown_s / 18)) : (a.logged_in ? 100 : 0);
+    const rCirc = 2 * Math.PI * 9.5;
+    const qOff = (rCirc * (1 - qPct / 100)).toFixed(2);
+    const qColor = qPct >= 60 ? "#10a37f" : qPct >= 25 ? "#f59e0b" : "#ef5b6b";
+    const badgeCls = !enabled ? "off" : (a.cooldown_s > 0 || !a.logged_in) ? "warn" : "ok";
     const drawerOpen = openGptModelsAcct === idx;
     const rawModels = Array.isArray(a.models) && a.models.length
       ? a.models.filter((m) => !String(m).includes("reserved_gate"))
@@ -5405,11 +5409,11 @@ function renderGptPanel() {
         <div class="acct-info">
           <div class="name-row">
             <span class="acct-name">${esc(shortTitle)}</span>
-            <span class="gpt-qring" title="Sisa kuota ${qPct}%">${qPct}</span>
+            <span class="qring" title="Sisa kuota ${qPct}%"><svg viewBox="0 0 24 24"><circle class="qbg" cx="12" cy="12" r="9.5"/><circle class="qfg" cx="12" cy="12" r="9.5" stroke="${qColor}" stroke-dasharray="${rCirc.toFixed(2)}" stroke-dashoffset="${qOff}"/></svg><b style="color:${qColor}">${qPct}</b></span>
             ${upBtn}${delBtn}
           </div>
           <div class="name-row" style="margin-top:3px">
-            <span class="mini-st">${stText}</span>
+            <span class="badge ${badgeCls}">${stText}</span>
             ${tierPill}
             <span class="meta">${okCount} ok · ${tokStr}</span>
           </div>
@@ -5442,10 +5446,10 @@ function renderGptPanel() {
         </div>
       </div>` : ""}
       <div class="acct-actions">
-        <button type="button" class="act-btn${isPinned ? " on" : ""}" data-gpt-pin="${idx}">${icPin}<span>${isPinned ? "Dipakai" : "Pakai"}</span></button>
-        <button type="button" class="act-btn" data-gpt-open="${idx}">${icTab}<span>Tab</span></button>
-        <button type="button" class="act-btn" data-gpt-scan="${idx}" ${gptProbing[idx] ? "disabled" : ""}>${icChat}<span>${gptProbing[idx] ? "Cek…" : "Sesi"}</span></button>
-        <button type="button" class="act-btn" data-gpt-test="${idx}" ${gptTesting[idx] ? "disabled" : ""}>${icTes}<span>${tesLbl}</span></button>
+        <button type="button" class="act${isPinned ? " on" : ""}" data-gpt-pin="${idx}">${icPin}<span>${isPinned ? "Dipakai" : "Pakai"}</span></button>
+        <button type="button" class="act" data-gpt-open="${idx}">${icTab}<span>Tab</span></button>
+        <button type="button" class="act" data-gpt-scan="${idx}" ${gptProbing[idx] ? "disabled" : ""}>${icChat}<span>${gptProbing[idx] ? "Cek…" : "Sesi"}</span></button>
+        <button type="button" class="act" data-gpt-test="${idx}" ${gptTesting[idx] ? "disabled" : ""}>${icTes}<span>${tesLbl}</span></button>
       </div>
     </section>`;
   }).join("");

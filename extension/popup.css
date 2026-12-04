@@ -2756,3 +2756,38 @@ body.provider-gpt #gptPresetSeg button.on {
 .gpt-card .swap-btn:hover { color: #e9fff7; border-color: rgba(25,195,125,.5); background: rgba(16,163,127,.18); }
 .gpt-card .act-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
 .gpt-card .act-btn svg { width: 12px; height: 12px; flex: none; }
+
+/* Full Gemini-parity details & consistent ChatGPT emerald theme */
+body.provider-gpt .mode-add:hover {
+  border-color: rgba(25,195,125,.55);
+  background: rgba(16,163,127,.16);
+  color: #ecfdf5;
+}
+body.provider-gpt .ask-seg button.on,
+body.provider-gpt .ask-pill.on {
+  background: linear-gradient(135deg, #10a37f, #159472) !important;
+  border-color: rgba(25,195,125,.6) !important;
+  color: #ffffff !important;
+  box-shadow: 0 3px 10px rgba(16,163,127,.3) !important;
+}
+body.provider-gpt .act.on,
+body.provider-gpt .act:hover:not(:disabled) {
+  border-color: rgba(25,195,125,.5);
+  background: rgba(16,163,127,.16);
+  color: #e9fff7;
+}
+body.provider-gpt .badge.ok {
+  background: rgba(16,163,127,.2);
+  color: #6ee7b7;
+  border: 1px solid rgba(25,195,125,.35);
+}
+body.provider-gpt .badge.warn {
+  background: rgba(245,158,11,.16);
+  color: #fcd34d;
+  border: 1px solid rgba(245,158,11,.32);
+}
+body.provider-gpt .badge.off {
+  background: rgba(255,255,255,.06);
+  color: var(--muted);
+  border: 1px solid rgba(255,255,255,.1);
+}
