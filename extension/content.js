@@ -202,7 +202,7 @@
     return false;
   }
 
-  async function waitForInput(ms = 30000) {
+  async function waitForInput(ms = 12000) {
     const t0 = Date.now();
     while (Date.now() - t0 < ms) {
       const el = first(SEL.input);
@@ -762,7 +762,7 @@
         tr("dihentikan manual oleh pengguna via stop flag");
         return { ok: false, cancelled: true, error: "Dibatalkan manual oleh pengguna" };
       }
-      await sleep(220);
+      await sleep(150);
       emitLiveThoughts(false);
       const lrNow = lastResponse();
       const cur = responseText(lrNow);
@@ -800,21 +800,21 @@
           return { ok: false, error: "Gemini tidak membalas (stream kosong macet)" };
         }
       }
-      // Break stuck streams where response text, thoughts, and media haven't changed at all for 35s (if text exists) or 75s
-      const stuckLimitMs = cur.length > 0 ? 35000 : 75000;
+      // Break stuck streams where response text, thoughts, and media haven't changed at all for 10s (if text exists) or 60s
+      const stuckLimitMs = cur.length > 0 ? 10000 : 60000;
       if (strm && !mLoad && !hasMedia && Date.now() - stableSince > stuckLimitMs) {
         tr(`stream macet ${Math.round(stuckLimitMs / 1000)}s di cur=${cur.length} -> hentikan`);
         const sb = stopButton();
         if (sb) (typeof realClick === "function" ? realClick : (x) => x.click())(sb);
-        await sleep(300);
-        if (!cur) return { ok: false, error: "stream Gemini macet (100s)" };
+        for (let w = 0; w < 6 && streaming(); w++) await sleep(200);
+        if (!cur) return { ok: false, error: "stream Gemini macet (60s)" };
         break;
       }
-      const minStable = cur.length < 35 ? 1000 : 650;
+      const minStable = cur.length < 35 ? 350 : 250;
       if (!busy && (cur || hasMedia || mediaTimedOut) && Date.now() - stableSince > minStable) break;
       if (Date.now() - t0 > 13 * 60 * 1000) return { ok: false, error: "timeout menunggu jawaban (13 menit)" };
     }
-    await sleep(80);
+    await sleep(40);
     emitLiveThoughts(true);
     const lr = lastResponse();
     const final = responseText(lr) || last;
@@ -825,7 +825,7 @@
     }
     tr("jawab len=" + final.length + " media=" + media.length + " busy=" + streaming());
     // chat URL becomes /app/<id> after the first answer
-    for (let i = 0; i < 8 && !/\/app\/[\w-]+/.test(location.pathname); i++) await sleep(120);
+    for (let i = 0; i < 3 && !/\/app\/[\w-]+/.test(location.pathname); i++) await sleep(100);
     return { ok: true, text: final, media, chatUrl: location.href.split("?")[0] };
   }
 
@@ -1205,13 +1205,19 @@
     const cur = modeButton();
     const curTxt = txt(cur);
     const modelShown = MODEL_RE[want.model].some((re) => re.test(curTxt));
-    if (modelShown && (!want.effort || lastMode === key)) return { ok: true, already: true, label: curTxt };
+    const effortShown = !want.effort || want.model === "auto" || (EFFORT_RE[want.effort] && EFFORT_RE[want.effort].test(curTxt));
+    if (modelShown && (lastMode === key || effortShown)) {
+      lastMode = key;
+      return { ok: true, already: true, label: curTxt };
+    }
 
     let r = null;
     for (let k = 0; k < 10; k++) { // tab may still be hydrating or resizing right after load
       const curNow = modeButton();
       const curNowTxt = txt(curNow);
-      if (curNowTxt && MODEL_RE[want.model].some((re) => re.test(curNowTxt)) && (!want.effort || lastMode === key)) {
+      const curEffortOk = !want.effort || want.model === "auto" || (EFFORT_RE[want.effort] && EFFORT_RE[want.effort].test(curNowTxt));
+      if (curNowTxt && MODEL_RE[want.model].some((re) => re.test(curNowTxt)) && (lastMode === key || curEffortOk)) {
+        lastMode = key;
         return { ok: true, already: true, label: curNowTxt };
       }
       if (k) {
@@ -1245,7 +1251,7 @@
     }
     if (!isChecked(pick)) {
       realClick(pick);
-      await sleep(260);
+      await sleep(140);
     }
     if (want.effort && want.model !== "auto" && EFFORT_RE[want.effort]) {
       // menu may have closed after picking the model -> reopen and retry once if submenu hasn't rendered
@@ -1253,18 +1259,18 @@
       let ef = opts.find((o) => !o.getAttribute("data-mode-id") && EFFORT_RE[want.effort].test(txt(o)));
       for (let attempt = 0; attempt < 2 && !ef; attempt++) {
         closeMenu();
-        await sleep(110 + attempt * 80);
+        await sleep(60 + attempt * 60);
         r = await openModeMenu();
         opts = r?.opts || [];
         ef = opts.find((o) => !o.getAttribute("data-mode-id") && EFFORT_RE[want.effort].test(txt(o)));
       }
       if (ef && !isChecked(ef)) {
         realClick(ef);
-        await sleep(200);
+        await sleep(100);
       }
     }
     closeMenu();
-    await sleep(40);
+    await sleep(20);
     lastMode = key;
     return { ok: true, label: txt(modeButton()) };
   }

@@ -81,7 +81,7 @@ h1 { margin: 0; font-size: 15px; font-weight: 650; background: var(--grad); -web
 .ef-med .ef-dot, .ef-med .ef-dot-lg { background: #6ea8fe; box-shadow: 0 0 8px rgba(110,168,254,.6); }
 .ef-high .ef-dot, .ef-high .ef-dot-lg { background: #c084fc; box-shadow: 0 0 9px rgba(192,132,252,.7); }
 .effort-menu {
-  position: absolute; right: 10px; top: 82px; width: 215px; z-index: 110;
+  position: fixed; width: 215px; z-index: 10050;
   background: linear-gradient(165deg, rgba(26,30,48,.98), rgba(15,18,29,.99));
   backdrop-filter: blur(14px);
   border: 1px solid rgba(155,114,203,.34); border-radius: 14px; padding: 6px;

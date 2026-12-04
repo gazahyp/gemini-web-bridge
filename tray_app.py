@@ -383,6 +383,15 @@ def _allow_local_mic(win: webview.Window):
                                 _crash_log(f"[{time.strftime('%H:%M:%S')}] POPUP WebView2 InitFailed: {getattr(args, 'InitializationException', '')}\n")
                                 return
                             _hook()
+                            try:
+                                c2 = getattr(wv, "CoreWebView2", None)
+                                src2 = str(getattr(wv, "Source", "") or "")
+                                if c2 is not None and ((not src2) or src2.startswith(("chrome-error://", "about:blank"))):
+                                    c2.Navigate(f"http://127.0.0.1:{server.PORT}/ui")
+                                wv.PerformLayout()
+                                wv.Invalidate(True)
+                            except Exception:
+                                pass
                         except Exception:
                             pass
                     wv.CoreWebView2InitializationCompleted += _on_init
@@ -432,6 +441,13 @@ def _allow_local_mic(win: webview.Window):
                         kind = str(getattr(args, "ProcessFailedKind", "unknown"))
                         _crash_log(f"[{time.strftime('%H:%M:%S')}] POPUP WebView2 ProcessFailed: {kind}\n")
                         if "BrowserProcessExited" in kind:
+                            def _reinit_wv():
+                                try:
+                                    _ensure_server()
+                                    wv.EnsureCoreWebView2Async(None)
+                                except Exception as ex:
+                                    _crash_log(f"[{time.strftime('%H:%M:%S')}] POPUP reinit error: {ex!r}\n")
+                            _run_on_ui(win, _reinit_wv)
                             return
                         core.Reload()
                     except Exception as e:
@@ -912,16 +928,30 @@ def main():
                             native.Show()
                         wv = getattr(native, "webview", None)
                         if wv is not None:
-                            wv.Visible = True
                             wv.Dock = wf.DockStyle.Fill
+                            wv.Visible = False
+                            wv.Visible = True
                             wv.BringToFront()
+                            # Force WebView2 CoreWebView2Controller to re-commit compositor surface after hidden startup
+                            try:
+                                cur_w = int(wv.Width)
+                                if cur_w > 2:
+                                    wv.Width = cur_w - 1
+                                    wv.Width = cur_w
+                            except Exception:
+                                pass
                             core = getattr(wv, "CoreWebView2", None)
                             if core is not None:
                                 src = str(getattr(wv, "Source", "") or "")
                                 if (not src) or src.startswith(("chrome-error://", "about:blank")):
                                     core.Navigate(f"http://127.0.0.1:{server.PORT}/ui")
                                 else:
-                                    core.ExecuteScriptAsync("requestAnimationFrame(()=>{document.body.style.opacity='1';document.body.offsetHeight;})")
+                                    core.ExecuteScriptAsync("window.dispatchEvent(new Event('resize'));requestAnimationFrame(()=>{document.body.style.opacity='1';document.body.offsetHeight;});")
+                            else:
+                                try:
+                                    wv.EnsureCoreWebView2Async(None)
+                                except Exception:
+                                    pass
                             wv.PerformLayout()
                             wv.Invalidate(True)
                             wv.Update()

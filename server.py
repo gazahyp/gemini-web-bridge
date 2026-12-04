@@ -1317,7 +1317,7 @@ async def status():
             "browser_mode": eng.browser_mode() if eng is not None else await asyncio.to_thread(autobrave.browser_mode),
             "browser_sleeping": S.sleeping,
             "seconds_since_poll": round(now - S.last_poll, 1) if S.last_poll else None,
-            "settings": S.settings, "accounts": accts, "google_accounts": glist,
+            "settings": {**S.settings, "autostart": _is_autostart_enabled()}, "accounts": accts, "google_accounts": glist,
             "hermes": hermes_sync.get_status(),
             "skills": skills_bridge.get_status(),
             "memory": memory_bridge.get_status(bool(S.settings.get("memory_bridge", True))),
@@ -1568,6 +1568,64 @@ def _ask_hermes_status_summary() -> dict[str, Any] | None:
     }
 
 
+def _startup_vbs_path() -> Path:
+    appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+    return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Gemini Web Bridge.vbs"
+
+
+def _is_autostart_enabled() -> bool:
+    if _startup_vbs_path().exists():
+        return True
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_READ) as k:
+            winreg.QueryValueEx(k, "Gemini Web Bridge")
+            return True
+    except Exception:
+        return False
+
+
+def _set_autostart(enabled: bool) -> bool:
+    vbs = _startup_vbs_path()
+    if not enabled:
+        try:
+            if vbs.exists():
+                vbs.unlink()
+        except Exception as e:
+            log("autostart: gagal hapus vbs:", repr(e))
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE) as k:
+                try:
+                    winreg.DeleteValue(k, "Gemini Web Bridge")
+                except FileNotFoundError:
+                    pass
+        except Exception:
+            pass
+        return _is_autostart_enabled()
+    try:
+        vbs.parent.mkdir(parents=True, exist_ok=True)
+        src_vbs = HERE / "Start-Gemini-Web-Bridge.vbs"
+        if src_vbs.exists():
+            txt = src_vbs.read_text(encoding="utf-8", errors="replace")
+            txt = txt.replace("d = fso.GetParentFolderName(WScript.ScriptFullName)", f'd = "{HERE}"')
+            txt = txt.replace('args = ""', 'args = " --tray"')
+        else:
+            txt = (
+                "' Gemini Web Bridge - autostart launcher\r\n"
+                "Option Explicit\r\n"
+                "Dim sh, q\r\n"
+                'Set sh = CreateObject("WScript.Shell")\r\n'
+                f'sh.CurrentDirectory = "{HERE}"\r\n'
+                "q = Chr(34)\r\n"
+                f'sh.Run q & "{HERE}\\Gemini Web Bridge.exe" & q & " --tray", 0, False\r\n'
+            )
+        vbs.write_text(txt, encoding="ascii", errors="ignore")
+    except Exception as e:
+        log("autostart: gagal tulis vbs:", repr(e))
+    return _is_autostart_enabled()
+
+
 @app.post("/ext/settings")
 async def ext_settings(req: Request):
     if not _is_ui_or_ext(req):
@@ -1620,6 +1678,8 @@ async def ext_settings(req: Request):
         S.settings["cooldown_min"] = max(1, min(240, int(data["cooldown_min"])))
     if "idle_sleep_min" in data:
         S.settings["idle_sleep_min"] = max(0, min(120, int(data["idle_sleep_min"])))
+    if "autostart" in data:
+        await asyncio.to_thread(_set_autostart, bool(data["autostart"]))
     save_settings()
     log("settings:", S.settings)
     cur_engine = str(S.settings.get("engine_mode", "webview2"))
@@ -1647,7 +1707,7 @@ async def ext_settings(req: Request):
         asyncio.get_running_loop().call_later(0.15, _rebind_callback)
     if isinstance(data.get("slots"), list):
         asyncio.create_task(sync_hermes(force=True))
-    return {"ok": True, "settings": S.settings}
+    return {"ok": True, "settings": {**S.settings, "autostart": _is_autostart_enabled()}}
 
 
 @app.post("/internal/activity")
@@ -2727,9 +2787,13 @@ def _tool_names_line(tools: list[dict] | None) -> str:
     return ", ".join(names[:60])
 
 
-def _render_msg(m: dict, max_tool_chars: int = 60000) -> str | None:
+def _render_msg(m: dict, max_tool_chars: int = 60000, max_msg_chars: int = 0) -> str | None:
     role = m.get("role")
     text = _content_to_text(m.get("content"))
+    if max_msg_chars > 200 and role in ("user", "assistant") and len(text) > max_msg_chars:
+        h = int(max_msg_chars * 0.65)
+        t = max(80, max_msg_chars - h - 24)
+        text = f"{text[:h].rstrip()}\n...[ringkas {len(text)} chars]...\n{text[-t:].lstrip()}"
     if role == "user":
         return f"[USER]\n{text}"
     if role == "assistant":
@@ -3135,6 +3199,7 @@ def build_full_prompt(
     max_sys_chars: int = 0,
     extra_sys_note: str = "",
     lean_mode: bool = False,
+    max_old_msg: int = 0,
 ) -> str:
     sys_parts = [_content_to_text(m.get("content")) for m in messages if m.get("role") in ("system", "developer")]
     raw_convo = [m for m in messages if m.get("role") not in ("system", "developer")]
@@ -3156,7 +3221,8 @@ def build_full_prompt(
     convo = []
     for idx, m in enumerate(raw_convo):
         cap = max_recent_tool if idx >= recent_cutoff else max_old_tool
-        rendered = _render_msg(m, max_tool_chars=cap)
+        m_cap = 0 if idx >= recent_cutoff else max_old_msg
+        rendered = _render_msg(m, max_tool_chars=cap, max_msg_chars=m_cap)
         if rendered:
             convo.append(rendered)
     out = []
@@ -3206,7 +3272,7 @@ def build_full_prompt(
         ct_lvl = int(compact_tools) if isinstance(compact_tools, int) and not isinstance(compact_tools, bool) else (1 if compact_tools else 0)
         if ct_lvl == 0 and (lean_mode or len(eff_tools) >= 8):
             ct_lvl = 2
-        t_desc = 140 if ct_lvl == 1 else 380
+        t_desc = 90 if ct_lvl >= 2 else (140 if ct_lvl == 1 else 380)
         out.append(TOOL_RULES + f"[RUNTIME HOST: {_host_env_banner()}]\n\n" + "\n".join(_compact_tool(t, max_desc=t_desc, minimal=(ct_lvl >= 2)) for t in eff_tools))
         out.append(
             "# YOUR TURN\n"
@@ -3236,16 +3302,25 @@ def build_fitted_full_prompt(
     lean_mode: bool = False,
 ) -> tuple[str, list[dict]]:
     prompt = build_full_prompt(messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools, lean_mode=lean_mode)
-    if len(prompt) <= 16000:
+    if len(prompt) <= 14000:
         return prompt, []
     orig_len = len(prompt)
 
-    # Fast-path inline compaction above 16k chars so Gemini Web responds quickly without 30k+ char bloat
+    # Fast-path inline compaction above 14k chars so Gemini Web responds fast without changing effort
     if orig_len <= MAX_COMPOSER_CHARS:
         cand = build_full_prompt(
             messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
-            max_recent_tool=8000, max_old_tool=350, include_skills=False, max_recent_turns=0, compact_tools=2, lean_mode=lean_mode,
+            max_recent_tool=3500, max_old_tool=250, include_skills=False, max_recent_turns=8,
+            compact_tools=2, max_sys_chars=5000, lean_mode=lean_mode, max_old_msg=1200,
         )
+        if len(cand) > 20000:
+            cand2 = build_full_prompt(
+                messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
+                max_recent_tool=2500, max_old_tool=150, include_skills=False, max_recent_turns=4,
+                compact_tools=2, max_sys_chars=4000, lean_mode=lean_mode, max_old_msg=600,
+            )
+            if len(cand2) < len(cand):
+                cand = cand2
         if len(cand) < orig_len and len(cand) <= MAX_COMPOSER_CHARS:
             log(f"prompt dipadatkan cepat: {orig_len} -> {len(cand)} chars")
             return cand, []
@@ -3301,7 +3376,8 @@ def build_fitted_full_prompt(
 
 
 def build_delta_prompt(delta: list[dict], tools: list[dict] | None, include_local: bool = False, image_hint: bool = False, allow_tools: bool = True) -> str:
-    parts = [r for m in delta if (r := _render_msg(m))]
+    n = len(delta)
+    parts = [r for idx, m in enumerate(delta) if (r := _render_msg(m, max_tool_chars=8000 if idx == n - 1 else 2500))]
     if not parts:
         return ""
     if image_hint:

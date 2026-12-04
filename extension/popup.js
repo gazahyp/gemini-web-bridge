@@ -220,6 +220,9 @@ function closeEffortMenu() {
     effortMenuAcct = null;
   }
 }
+window.addEventListener("scroll", (ev) => {
+  if (effortMenuAcct !== null && !ev.target?.closest?.(".effort-menu")) closeEffortMenu();
+}, { passive: true, capture: true });
 function openEffortMenu(acctIdx, btn) {
   const wasSame = effortMenuAcct === acctIdx;
   closeMenu();
@@ -241,14 +244,23 @@ function openEffortMenu(acctIdx, btn) {
         ${cur ? `<span class="ef-chk">${icon("check")}</span>` : ""}
       </button>`;
     }).join("");
-  card.appendChild(m);
+  document.body.appendChild(m);
+  const br = btn.getBoundingClientRect();
+  const mw = m.offsetWidth || 215;
+  const mh = m.offsetHeight || 220;
+  const left = Math.max(8, Math.min(window.innerWidth - mw - 8, br.right - mw));
+  const fitsBelow = br.bottom + 6 + mh <= window.innerHeight - 8;
+  const top = fitsBelow ? br.bottom + 6 : Math.max(8, br.top - mh - 6);
+  m.style.left = `${Math.round(left)}px`;
+  m.style.top = `${Math.round(top)}px`;
+  m.style.transformOrigin = fitsBelow ? "top right" : "bottom right";
 }
 
 // ---------- account switch & add menu
 function closeMenu() {
   document.querySelectorAll(".acct-menu, .effort-menu").forEach((m) => m.remove());
   document.querySelectorAll(".effort-btn.effort-open").forEach((b) => b.classList.remove("effort-open"));
-  document.querySelectorAll(\".card.menu-open\").forEach((c) => c.classList.remove(\"menu-open\"));
+  document.querySelectorAll(".card.menu-open").forEach((c) => c.classList.remove("menu-open"));
   menuSlot = null;
   effortMenuAcct = null;
   addMenuOpen = false;
@@ -1374,6 +1386,8 @@ function render() {
   renderUpdate(s.update);
   const au = $("#autoUpdate");
   if (au) au.checked = s.settings.auto_update !== false;
+  const as = $("#autostart");
+  if (as) as.checked = !!s.settings.autostart;
   const dn = $("#doneNotify");
   if (dn) dn.checked = s.settings.done_notify !== false;
   const ds = $("#doneSound");
@@ -4357,6 +4371,7 @@ document.addEventListener("change", (ev) => {
   if (t.id === "brainOn") return setSettings({ brain: t.checked }, t.checked ? "Otak perbaikan otomatis aktif" : "Otak perbaikan otomatis mati");
   if (t.id === "brainAi") return setSettings({ brain_ai: t.checked }, t.checked ? "Otak boleh tanya Gemini untuk error baru" : "Otak hanya pakai resep & ingatan");
   if (t.id === "autoUpdate") return setSettings({ auto_update: t.checked }, t.checked ? "Cek update otomatis aktif" : "Cek update otomatis mati");
+  if (t.id === "autostart") return setSettings({ autostart: t.checked }, t.checked ? "Startup otomatis Windows aktif" : "Startup otomatis Windows dimatikan");
   if (t.id === "doneNotify") return setSettings({ done_notify: t.checked }, t.checked ? "Notifikasi selesai aktif" : "Notifikasi selesai mati");
   if (t.id === "doneSound") {
     if (t.checked) {
@@ -4514,6 +4529,7 @@ function initTooltips() {
   };
 
   document.addEventListener("pointerover", (ev) => {
+    if (effortMenuAcct !== null || menuSlot !== null || addMenuOpen || connMenuOpen) return hide();
     const el = ev.target?.closest?.("[data-tip]");
     if (!el || !el.dataset.tip) return;
     if (el === cur) return;
