@@ -2719,3 +2719,13 @@ body.provider-gpt .amd-scan {
   border-color: rgba(16,163,127,.38); background: rgba(16,163,127,.14); color: #d7fff0;
 }
 body.provider-gpt .amd-ep { color: #6ee7b7; }
+
+.gpt-card .acct-top { display: flex; align-items: center; gap: 10px; }
+.gpt-card .acct-info { flex: 1 1 auto; min-width: 0; }
+.gpt-card .acct-top-right { display: flex; align-items: center; gap: 6px; flex: none; }
+.gpt-card .name-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.gpt-card .acct-name { font: 600 12px/1.2 var(--font); color: var(--fg); }
+.gpt-card .mini-st { font-size: 10.5px; color: #6ee7b7; font-weight: 600; }
+.gpt-card.st-warn .mini-st { color: #fbbf24; }
+.gpt-card.st-off .mini-st { color: var(--muted); }
+.gpt-card .acct-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; }
