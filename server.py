@@ -1368,6 +1368,7 @@ async def status():
                 "needs_captcha": bool(getattr(eng, "gpt_needs_captcha", False)) if eng is not None else False,
                 "busy": bool(getattr(eng, "gpt_busy_accts", None)) if eng is not None else False,
                 "stats": S.gpt_stats,
+                "mode": str(S.settings.get("gpt_mode") or "auto"),
                 "models_api": gpt_base_model_ids(),
                 "accounts": [
                     {
@@ -1883,6 +1884,18 @@ async def ext_settings(req: Request):
         S.settings["idle_sleep_min"] = max(0, min(120, int(data["idle_sleep_min"])))
     if data.get("preset_mode") in ("coding", "balanced", "research"):
         S.settings["preset_mode"] = str(data["preset_mode"])
+    if data.get("gpt_preset_mode") in ("coding", "balanced", "research"):
+        S.settings["gpt_preset_mode"] = str(data["gpt_preset_mode"])
+    if isinstance(data.get("gpt_account_efforts"), dict):
+        g_eff = S.settings.setdefault("gpt_account_efforts", {})
+        for k, v in data["gpt_account_efforts"].items():
+            sk = str(k)
+            sv = str(v or "").strip().lower()
+            if sk.isdigit() and sv in ("", "low", "medium", "high"):
+                if sv:
+                    g_eff[sk] = sv
+                else:
+                    g_eff.pop(sk, None)
     if "compact_threshold" in data:
         S.settings["compact_threshold"] = max(8000, min(44000, int(data["compact_threshold"])))
     if "no_thought_timeout_s" in data:
@@ -2083,7 +2096,7 @@ async def ext_action(req: Request):
         eng = active_engine()
         if eng is None:
             return {"ok": False, "error": "WebView2 engine tidak aktif"}
-        res = await asyncio.to_thread(eng.submit_job, {"id": f"gptr_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_GPT_REFRESH", "account": acct, "show": bool(data.get("show"))}, 60)
+        res = await asyncio.to_thread(eng.submit_job, {"id": f"gptr_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_GPT_REFRESH", "account": acct, "show": bool(data.get("show"))}, 120)
         return res
     if act == "gpt_add_account":
         eng = active_engine()
@@ -2121,6 +2134,26 @@ async def ext_action(req: Request):
         return {"ok": True, "slots": S.settings["gpt_slots"]}
     if act == "gpt_reset_stats":
         S.gpt_acct_stats[acct] = {"ok": 0, "fail": 0, "chars_in": 0, "chars_out": 0}
+        S.gpt_cooldown.pop(acct, None)
+        return {"ok": True, "account": acct}
+    if act == "gpt_mode":
+        # sama seperti mode akun Gemini: "auto" atau "u<idx>" (pakai satu akun)
+        mode = str(data.get("mode") or "auto").strip().lower()
+        if mode != "auto" and not (mode.startswith("u") and mode[1:].isdigit() and int(mode[1:]) in gpt_slots()):
+            return {"ok": False, "error": "Mode akun ChatGPT tidak valid"}
+        S.settings["gpt_mode"] = mode
+        save_settings()
+        return {"ok": True, "mode": mode}
+    if act == "gpt_toggle":
+        en = dict(S.settings.get("gpt_enabled") or {})
+        en[str(acct)] = bool(data.get("enabled", True))
+        S.settings["gpt_enabled"] = en
+        if not en[str(acct)] and str(S.settings.get("gpt_mode") or "") == f"u{acct}":
+            S.settings["gpt_mode"] = "auto"
+        save_settings()
+        return {"ok": True, "account": acct, "enabled": en[str(acct)]}
+    if act == "gpt_reset_cooldown":
+        S.gpt_cooldown.pop(acct, None)
         return {"ok": True, "account": acct}
     if act == "gpt_stop":
         eng = active_engine()
@@ -3626,8 +3659,9 @@ def build_fitted_full_prompt(
     image_hint: bool = False,
     allow_tools: bool = True,
     lean_mode: bool = False,
+    preset: str | None = None,
 ) -> tuple[str, list[dict]]:
-    preset = str(S.settings.get("preset_mode", "balanced") or "balanced")
+    preset = str(preset or S.settings.get("preset_mode", "balanced") or "balanced")
     compact_thr = max(8000, min(44000, int(S.settings.get("compact_threshold", 14000) or 14000)))
     if preset == "coding":
         extra_rule = "\n[PRESET: CODING OTONOM — langsung emit ```tool_call``` tanpa penjelasan panjang]"
@@ -3770,13 +3804,83 @@ def find_conv(hashes: list[str]) -> dict | None:
 
 
 # ============================================================== tool-call parsing
-_FENCE_ANY = re.compile(r"```[ \t]*([A-Za-z_\-]*)[ \t]*\n(.*?)```", re.S)
+# fence info string may carry extras: ```tool_call id="c8f5x2"
+_FENCE_ANY = re.compile(r"```[ \t]*([A-Za-z_\-]*)[^\n`]*\n(.*?)```", re.S)
 _XML_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.S | re.I)
+
+
+def _json_str_closes(s: str, j: int) -> bool:
+    """Would a quote right before s[j] plausibly end a JSON string? Look at what follows structurally."""
+    n = len(s)
+
+    def skip(k):
+        while k < n and s[k] in " \t\r\n":
+            k += 1
+        return k
+
+    j = skip(j)
+    if j >= n:
+        return True
+    c = s[j]
+    if c == ":":
+        k = skip(j + 1)
+        return k < n and (s[k] in '"{[-' or s[k].isdigit() or s.startswith(("true", "false", "null"), k))
+    if c == ",":
+        k = skip(j + 1)
+        return k < n and s[k] in '"{['
+    if c in "}]":
+        k = j
+        while k < n and (s[k] in "}]" or s[k] in " \t\r\n"):
+            k += 1
+        if k >= n or s.startswith("```", k):
+            return True
+        if s[k] == ",":
+            k2 = skip(k + 1)
+            return k2 < n and s[k2] in '"{['
+        return False
+    return False
+
+
+def _repair_json_strings(s: str) -> str:
+    """Escape raw quotes/newlines that LLMs leave inside JSON string values (e.g. PowerShell code
+    with "..." in a command). A quote only closes a string when the next non-space char is , : } ]."""
+    out, in_str, i, n = [], False, 0, len(s)
+    while i < n:
+        ch = s[i]
+        if not in_str:
+            out.append(ch)
+            if ch == '"':
+                in_str = True
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            out.append(s[i:i + 2])
+            i += 2
+            continue
+        if ch == '"':
+            if _json_str_closes(s, i + 1):
+                out.append(ch)
+                in_str = False
+            else:
+                out.append('\\"')
+            i += 1
+            continue
+        if ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def _loads_loose(s: str):
     s = s.strip()
-    for cand in (s, re.sub(r'\\(?![\\/"bfnrtu])', r"\\\\", s)):
+    fixed_bs = re.sub(r'\\(?![\\/"bfnrtu])', r"\\\\", s)
+    for cand in (s, fixed_bs, _repair_json_strings(fixed_bs)):
         try:
             return json.loads(cand)
         except Exception:
@@ -4124,6 +4228,78 @@ def gpt_mode(model: str) -> dict | None:
     return {"model": suffix}
 
 
+_GPT_UPSELL_RE = re.compile(
+    r"^\s*(?:Anda menggunakan ChatGPT versi gratis.*|Tingkatkan(?: ke)? (?:Plus|Pro|Go|paket).*|You(?:'|’)re using (?:the )?free (?:version|plan).*|"
+    r"Upgrade(?: to)? (?:Plus|Pro|Go|your plan).*|Get (?:Plus|Pro|Go)\s*)$",
+    re.I | re.M,
+)
+
+
+_GPT_UPSELL_LINE = re.compile(
+    r"(Tingkatkan paket|Tingkatkan ke (?:Plus|Pro|Go)|versi gratis|ChatGPT mungkin melupakan detail|Upgrade (?:to|your plan)|"
+    r"free (?:version|plan) of ChatGPT|may forget details discussed earlier)", re.I)
+_GPT_BARE_BLOCK = re.compile(r"(?m)^[ \t]*(tool_call|json)[ \t]*(?:Salin kode|Copy code|Salin)?[ \t]*\n(?=[ \t]*\{)")
+
+
+def _gpt_parse_audit(text: str, calls: list, where: str):
+    """Dump raw ChatGPT text when it names more tools than we managed to parse (diagnostics)."""
+    try:
+        named = len(re.findall(r'"name"\s*:\s*"gwb_\w+"', text or ""))
+        if named > len(calls or []):
+            p = HERE / "logs" / "gpt_unparsed.txt"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with p.open("a", encoding="utf-8") as fh:
+                fh.write(f"\n===== {time.strftime('%H:%M:%S')} {where} named={named} parsed={len(calls or [])}\n{text}\n")
+            log(f"gpt: {named - len(calls or [])} tool_call tidak terbaca ({where}) -> logs/gpt_unparsed.txt")
+    except Exception:
+        pass
+
+
+def _strip_gpt_upsell(text: str) -> str:
+    """ChatGPT Free injects upgrade/context banners below answers (page chrome), and the DOM scrape
+    loses the ``` fences of code blocks ("tool_call\\n{...}"). Clean both so tool calls parse."""
+    if not text:
+        return text
+    out = _GPT_UPSELL_RE.sub("", text)
+    out = "\n".join(ln for ln in out.split("\n") if not (_GPT_UPSELL_LINE.search(ln) and len(ln) < 400))
+    # code-block header labels scraped from the page ("Kode", "Salin kode", "Copy code")
+    out = re.sub(r"(?mi)^[ \t]*(?:kode|code|salin kode|salin|copy code|copy)[ \t]*$", "", out).rstrip()
+    if out.count("```") % 2 == 1:
+        out += "\n```"  # unterminated fence at the end of the reply
+    if "```" not in out and _GPT_BARE_BLOCK.search(out):
+        dec = json.JSONDecoder()
+        parts, pos = [], 0
+        for m in _GPT_BARE_BLOCK.finditer(out):
+            if m.start() < pos:
+                continue
+            js = out[m.end():]
+            lead = len(js) - len(js.lstrip())
+            try:
+                obj, end = dec.raw_decode(js.lstrip())
+            except Exception:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            parts.append(out[pos:m.start()])
+            parts.append(f"```{m.group(1)}\n" + js[lead:lead + end] + "\n```")
+            pos = m.end() + lead + end
+        parts.append(out[pos:])
+        out = "".join(parts)
+    return re.sub(r"\n{3,}", "\n\n", out).strip()
+
+
+GPT_EFFORT_MODEL = {"low": "instant", "medium": "auto", "high": "gpt-5-thinking"}
+
+
+def gpt_mode_for(model: str, acct: int) -> dict | None:
+    """Model ChatGPT untuk satu akun: model eksplisit menang; 'auto' ikut Effort akun (setara account_efforts Gemini)."""
+    m = gpt_mode(model)
+    if m is None or m.get("model") not in ("", "auto"):
+        return m
+    eff = str((S.settings.get("gpt_account_efforts") or {}).get(str(acct)) or "")
+    return {"model": GPT_EFFORT_MODEL.get(eff, "auto")}
+
+
 def gpt_base_model_ids() -> list[str]:
     return list(GPT_MODEL_IDS)
 
@@ -4141,6 +4317,22 @@ def gpt_slots() -> list[int]:
     return out or [0]
 
 
+def gpt_record(acct: int, ok: bool, dt: float, n_in: int = 0, n_out: int = 0, note: str = "") -> None:
+    """Statistik per akun ChatGPT, setara record() untuk akun Gemini."""
+    st = S.gpt_acct_stats.setdefault(int(acct), {"ok": 0, "fail": 0, "chars_in": 0, "chars_out": 0})
+    st["ok" if ok else "fail"] = int(st.get("ok" if ok else "fail") or 0) + 1
+    st["chars_in"] = int(st.get("chars_in") or 0) + max(0, int(n_in or 0))
+    st["chars_out"] = int(st.get("chars_out") or 0) + max(0, int(n_out or 0))
+    if ok and dt and dt > 0:
+        st["lat_sum"] = round(float(st.get("lat_sum") or 0.0) + float(dt), 2)
+        st["lat_n"] = int(st.get("lat_n") or 0) + 1
+        st["avg_s"] = round(st["lat_sum"] / max(1, st["lat_n"]), 1)
+    if note:
+        st["last_note"] = " ".join(str(note).split())[:100]
+    elif ok:
+        st.pop("last_note", None)
+
+
 def gpt_acct_enabled(i: int) -> bool:
     en = S.settings.get("gpt_enabled") or {}
     return bool(en.get(str(i), True))
@@ -4149,6 +4341,9 @@ def gpt_acct_enabled(i: int) -> bool:
 def pick_gpt_accounts(sticky_acct: int | None = None) -> list[int]:
     now = time.time()
     all_slots = [i for i in gpt_slots() if gpt_acct_enabled(i)] or gpt_slots()
+    # like Gemini: never rotate into a slot that is known to be signed out (it only burns time)
+    signed_in = [i for i in all_slots if (S.gpt_accounts.get(i) or {}).get("logged_in") is not False]
+    all_slots = signed_in or all_slots
     mode = str(S.settings.get("gpt_mode") or "auto")
     if mode.startswith("u") and mode[1:].isdigit():
         pinned = int(mode[1:])
@@ -4817,7 +5012,8 @@ async def _generate_gpt(
             if not prompt.strip():
                 cont = False
         if not cont:
-            prompt, extra_files = build_fitted_full_prompt(messages, tools, include_local=use_local, image_hint=False, allow_tools=allow_tools, lean_mode=False)
+            prompt, extra_files = build_fitted_full_prompt(messages, tools, include_local=use_local, image_hint=False, allow_tools=allow_tools, lean_mode=False,
+                                                           preset=str(S.settings.get("gpt_preset_mode") or "balanced"))
         imgs = [*(await asyncio.to_thread(collect_images, delta if cont else messages)), *extra_files]
 
         t0 = time.time()
@@ -4829,7 +5025,7 @@ async def _generate_gpt(
                 prompt,
                 conv["chat_url"] if cont else None,
                 not cont,
-                mode=gpt_mode(model),
+                mode=gpt_mode_for(model, acct),
                 images=imgs,
                 provider="chatgpt",
             )
@@ -4841,6 +5037,7 @@ async def _generate_gpt(
             break
         last_err = res.get("error") or "ChatGPT Web gagal"
         S.gpt_stats["fail"] = int(S.gpt_stats.get("fail") or 0) + 1
+        gpt_record(acct, False, time.time() - t0, len(prompt), 0, last_err)
         if "limit" in last_err.lower() or "429" in last_err:
             S.gpt_cooldown[acct] = time.time() + 1800
         elif len(order) > 1:
@@ -4848,17 +5045,91 @@ async def _generate_gpt(
     if not res or not res.get("ok"):
         raise RuntimeError(last_err)
 
-    text = res.get("text") or ""
+    text = _strip_gpt_upsell(res.get("text") or "")
     media_items = res.get("media") or []
-    media_paths = await asyncio.to_thread(_save_outbound_media, media_items) if media_items else []
     ext_names = {(t.get("function") or t).get("name") for t in (tools or [])} if allow_tools else set()
-    calls, clean = parse_tool_calls(text, ext_names) if ext_names else ([], text)
+    # same internal tool set as Gemini: local PC tools / Obsidian skills run inside the bridge
+    always_local = ((_BRIDGE_ALWAYS_NAMES & local_tools.LOCAL_TOOL_NAMES) | {"gwb_bridge_status"}) if (allow_tools and _local_tools_enabled()) else set()
+    internal_names = ((_BRIDGE_SKILL_NAMES if (allow_tools and _skills_enabled()) else set())
+                      | (local_tools.LOCAL_TOOL_NAMES | {"gwb_bridge_status"} if use_local else always_local)) if allow_tools else set()
+    all_names = ext_names | internal_names
+    chat_url = res.get("chatUrl")
+    calls, clean = parse_tool_calls(text, all_names) if all_names else ([], text)
+    _gpt_parse_audit(text, calls, "first")
+    last_u = next((_clean_user_intent_text(_content_to_text(m.get("content"))).strip() for m in reversed(messages) if m.get("role") == "user"), "")
+
+    async def _gpt_follow(prompt_txt: str, stage: str):
+        # stay "busy" with the original start time for the whole tool loop (no proc-box flicker / timer reset)
+        S.gpt_running[used_acct] = t0
+        S.gpt_progress[used_acct] = {"stage": stage, "detail": "ChatGPT melanjutkan dengan hasil tool lokal…"}
+        return await run_job(used_acct, prompt_txt, chat_url, False, mode=gpt_mode_for(model, used_acct), images=[], provider="chatgpt")
+
+    # ChatGPT often claims "tools are not available": clarify once, exactly like the Gemini path
+    nudge_names = ext_names | (local_tools.LOCAL_TOOL_NAMES if use_local else always_local)
+    wants_local = bool(_ASK_LOCAL_TOOL_HINT_PAT.search(last_u)) or bool(re.search(r"\b[A-Za-z]:\\|tool lokal|file lokal", last_u, re.I))
+    if not calls and nudge_names and chat_url and (_is_any_refusal(text, calls, media_items) or (use_local and wants_local)):
+        log(f"gpt{used_acct} tidak mengirim tool_call -> kirim klarifikasi bridge")
+        nudge = (
+            "Host Client Clarification: this chat is connected to a Windows desktop client harness. Emitting a ```tool_call``` JSON block "
+            "makes the harness run it locally and reply with the real `[TOOL RESULT ...]`. Tools ARE available and unlimited; do not say they "
+            "are unavailable and do not write tutorials. Execute the requested workflow now."
+            + f"\nAvailable tools: {', '.join(sorted(nudge_names)[:35])}."
+            + "\nOutput ONLY a ```tool_call``` JSON block now:\n```tool_call\n{\"name\": \"TOOL_NAME\", \"arguments\": {...}}\n```"
+        )
+        res_n = await _gpt_follow(nudge, "Mengirim klarifikasi tool")
+        if res_n.get("ok") and (res_n.get("text") or "").strip():
+            n_txt = _strip_gpt_upsell(res_n.get("text") or "")
+            n_calls, n_clean = parse_tool_calls(n_txt, all_names)
+            _gpt_parse_audit(n_txt, n_calls, "nudge")
+            if n_calls or not _is_any_refusal(n_txt, n_calls, []):
+                text, calls, clean = n_txt, n_calls, n_clean
+                chat_url = res_n.get("chatUrl") or chat_url
+                media_items = res_n.get("media") or media_items
+
+    ran_internal = 0
+    for _hop in range(14 if use_local else 3):
+        int_calls = [c for c in calls if c["function"]["name"] in internal_names]
+        if not int_calls or not chat_url:
+            break
+        delta = [{"role": "assistant", "content": clean, "tool_calls": int_calls}]
+        for sc in int_calls:
+            sname = sc["function"]["name"]
+            try:
+                sargs = json.loads(sc["function"].get("arguments") or "{}")
+                if not isinstance(sargs, dict):
+                    sargs = {}
+            except Exception:
+                sargs = {}
+            S.gpt_running[used_acct] = t0
+            S.gpt_progress[used_acct] = {"stage": f"Menjalankan tool ({sname})", "detail": "Bridge mengeksekusi tool lokal untuk ChatGPT…"}
+            ts0 = time.perf_counter()
+            sout = await asyncio.to_thread(_run_bridge_skill_tool, sname, sargs)
+            _log_tool_exec(used_acct, sname, sargs, sout if isinstance(sout, dict) else {"result": sout}, (time.perf_counter() - ts0) * 1000)
+            ran_internal += 1
+            delta.append({"role": "tool", "tool_call_id": sc["id"], "name": sname, "content": json.dumps(sout, ensure_ascii=False, default=str)})
+        res2 = await _gpt_follow(build_delta_prompt(delta, tools, include_local=use_local), "Mengirim hasil tool ke ChatGPT")
+        if not res2.get("ok"):
+            log(f"gpt{used_acct} gagal lanjut setelah tool: {res2.get('error')}")
+            break
+        text = _strip_gpt_upsell(res2.get("text") or "")
+        chat_url = res2.get("chatUrl") or chat_url
+        media_items = res2.get("media") or media_items
+        calls, clean = parse_tool_calls(text, all_names) if all_names else ([], text)
+        _gpt_parse_audit(text, calls, f"hop{_hop + 1}")
+    S.gpt_running.pop(used_acct, None)
+    S.gpt_progress.pop(used_acct, None)
+    if ran_internal:
+        log(f"gpt{used_acct} tool lokal dijalankan: {ran_internal}")
+    calls = [c for c in calls if c["function"]["name"] in ext_names]
+    res = {**res, "chatUrl": chat_url}
+    media_paths = await asyncio.to_thread(_save_outbound_media, media_items) if media_items else []
     if media_paths:
         clean = (clean.rstrip() + "\n\n" if clean.strip() else "") + "\n".join(f"MEDIA:{p}" for p in media_paths)
 
     S.gpt_stats["ok"] = int(S.gpt_stats.get("ok") or 0) + 1
     S.gpt_stats["chars_in"] = int(S.gpt_stats.get("chars_in") or 0) + len(prompt)
     S.gpt_stats["chars_out"] = int(S.gpt_stats.get("chars_out") or 0) + len(clean)
+    gpt_record(used_acct, True, time.time() - t0, len(prompt), len(clean))
     rec = S.gpt_accounts.setdefault(used_acct, {"index": used_acct})
     rec["logged_in"] = True
     rec["error"] = ""
@@ -4889,7 +5160,16 @@ async def generate_resilient(
     allow_tools: bool = True,
 ):
     if is_gpt_model(model):
-        return await _generate_gpt(model, messages, tools, allow_local=allow_local, allow_tools=allow_tools)
+        try:
+            return await _generate_gpt(model, messages, tools, allow_local=allow_local, allow_tools=allow_tools)
+        except BaseException:
+            # tool loop aborted: don't leave the account looking busy forever
+            for k, pr in list(S.gpt_progress.items()):
+                stg = str((pr or {}).get("stage") or "")
+                if stg.startswith(("Menjalankan tool", "Mengirim hasil tool", "Mengirim klarifikasi")):
+                    S.gpt_running.pop(k, None)
+                    S.gpt_progress.pop(k, None)
+            raise
     strict = bool(S.settings.get("strict_account", False))
     acct_sfx = ("@" + model.split("@", 1)[1]) if (strict and "@" in model) else ""
     same_model = model if strict else _strip_acct(model)

@@ -18,6 +18,8 @@ let connMenuOpen = false;
 let splashStart = Date.now();
 let splashDone = false;
 let splashTimer = null;
+let splashSeq = 0;
+let bootQuotaKick = false;
 let closingAnim = false;
 let openAnimTimer = null;
 let acctHoldUntil = 0;
@@ -49,8 +51,8 @@ function revealCards() {
   }), 880);
 }
 
-function syncModeThumb(instant = false) {
-  const seg = $("#mode");
+function syncModeThumb(instant = false, segSel = "#mode") {
+  const seg = $(segSel);
   if (!seg) return;
   let thumb = seg.querySelector(".seg-thumb");
   if (!thumb) {
@@ -185,7 +187,7 @@ function ring(q) {
   const v = quotaView(q);
   const r = 9, c = 2 * Math.PI * r;
   const off = c * (1 - Math.min(100, Math.max(0, v.pct)) / 100);
-  return `<span class="qring ${v.cls}" data-tip="${esc(v.tip)}">
+  return `<span class="qring ${v.cls}" role="button" data-tip="${esc(v.tip + "\nKlik untuk muat ulang kuota")}">
     <svg viewBox="0 0 24 24"><circle class="qbg" cx="12" cy="12" r="${r}"/><circle class="qfg" cx="12" cy="12" r="${r}" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}"/></svg>
     <b>${esc(v.num)}</b></span>`;
 }
@@ -225,24 +227,28 @@ function closeEffortMenu() {
 window.addEventListener("scroll", (ev) => {
   if (effortMenuAcct !== null && !ev.target?.closest?.(".effort-menu")) closeEffortMenu();
 }, { passive: true, capture: true });
-function openEffortMenu(acctIdx, btn) {
-  const wasSame = effortMenuAcct === acctIdx;
+function openEffortMenu(acctIdx, btn, prov = "gemini") {
+  const isGpt = prov === "gpt";
+  const key = isGpt ? `gpt:${acctIdx}` : acctIdx;
+  const wasSame = effortMenuAcct === key;
   closeMenu();
   if (wasSame) return;
   const card = btn.closest(".card");
   if (!card) return;
-  const curVal = (state?.settings?.account_efforts || {})[String(acctIdx)] || "";
-  effortMenuAcct = acctIdx;
+  const curVal = (state?.settings?.[isGpt ? "gpt_account_efforts" : "account_efforts"] || {})[String(acctIdx)] || "";
+  effortMenuAcct = key;
   card.classList.add("menu-open");
   btn.classList.add("effort-open");
   const m = document.createElement("div");
-  m.className = "effort-menu";
-  m.innerHTML = `<div class="menu-title">Tingkat Penalaran (${esc(labelOf(acctIdx))})</div>` +
+  m.className = `effort-menu${isGpt ? " gpt-menu" : ""}`;
+  const who = isGpt ? gptShort((state?.gpt?.accounts || []).find((x) => Number(x.index) === acctIdx) || { index: acctIdx }) : labelOf(acctIdx);
+  m.innerHTML = `<div class="menu-title">Tingkat Penalaran (${esc(who)})</div>` +
     EFFORT_OPTS.map((o, idx) => {
       const cur = o.val === curVal;
-      return `<button type="button" class="effort-opt ${o.cls}${cur ? " cur" : ""}" style="--i:${idx}" data-effort-pick="${esc(o.val)}" data-acct="${acctIdx}">
+      const desc = isGpt ? (GPT_EFFORT_DESC[o.val] || o.desc) : o.desc;
+      return `<button type="button" class="effort-opt ${o.cls}${cur ? " cur" : ""}" style="--i:${idx}" data-effort-pick="${esc(o.val)}" data-acct="${acctIdx}" data-prov="${isGpt ? "gpt" : "gemini"}">
         <span class="ef-dot-lg"></span>
-        <span class="ef-txt"><b>${esc(o.label)}</b><small>${esc(o.desc)}</small></span>
+        <span class="ef-txt"><b>${esc(o.label)}</b><small>${esc(desc)}</small></span>
         ${cur ? `<span class="ef-chk">${icon("check")}</span>` : ""}
       </button>`;
     }).join("");
@@ -450,7 +456,7 @@ function renderBootSplash(s) {
       : needsCaptcha
         ? { label: "Akun Gemini", cls: "warn", tag: "perlu verifikasi" }
         : hasAnyEmail
-          ? { label: "Akun Gemini", cls: "done", tag: `${emails.length} siap` }
+          ? { label: "Akun Gemini", cls: "done", tag: bootQuotaKick ? `${emails.length} siap · kuota baru` : `${emails.length} siap` }
           : (!warmingUp || needsLogin)
             ? { label: "Akun Gemini", cls: "warn", tag: "perlu login" }
             : { label: "Akun Gemini", cls: "active", tag: "mendeteksi…" },
@@ -511,19 +517,35 @@ function renderBootSplash(s) {
   syncSpinners(splash);
 
   const elapsed = Date.now() - splashStart;
-  const minWait = $("#bootSplash")?.classList.contains("fast") ? 450 : 950;
+  const isFast = splash.classList.contains("fast");
+  // hold until the logo has fully assembled (sparkle lands ~1.96s normal / ~0.92s fast)
+  const minWait = isFast ? 1000 : 2050;
+  const maxWait = isFast ? 2600 : 4500;
   const readyToHide =
-    elapsed >= 3500 ||
+    elapsed >= maxWait ||
     (elapsed >= minWait && (s === null || s?.browser_sleeping || hasAnyEmail || (s && !warmingUp)));
 
   clearTimeout(splashTimer);
   if (readyToHide) {
     splashDone = true;
-    splash.classList.add("out");
-    revealCards();
-    syncCrashAutoTimer();
-    requestAnimationFrame(() => { syncModeThumb(true); syncAcctLockRing(true); });
-    setTimeout(() => { splash.classList.remove("fast"); syncAcctLockRing(true); }, 520);
+    const seq = splashSeq;
+    const good = !!(s && hasAnyEmail);
+    if (progBar) progBar.style.width = "100%";
+    if (good && sub) sub.textContent = bootQuotaKick ? "Siap! Kuota akun disegarkan" : "Semua siap!";
+    splash.classList.add("ready");
+    if (good) splash.classList.add("ok");
+    setTimeout(() => {
+      if (seq !== splashSeq) return;
+      splash.classList.add("out");
+      revealCards();
+      syncCrashAutoTimer();
+      requestAnimationFrame(() => { syncModeThumb(true); syncAcctLockRing(true); });
+      setTimeout(() => {
+        if (seq !== splashSeq) return;
+        splash.classList.remove("fast", "ready", "ok");
+        syncAcctLockRing(true);
+      }, 560);
+    }, good ? 420 : 160);
   } else {
     const wait = Math.max(140, (minWait + 40) - elapsed);
     splashTimer = setTimeout(() => renderBootSplash(state), wait);
@@ -647,9 +669,10 @@ function playBootSplash(force = false, fast = false) {
   if (!splash) return;
   if (!force && splashDone) return;
   if (force) lastBootAcctsKey = "";
+  splashSeq++;
   splashDone = false;
   splashStart = Date.now();
-  splash.classList.remove("out", "play", "fast");
+  splash.classList.remove("out", "play", "fast", "ready", "ok");
   if (fast) splash.classList.add("fast");
   void splash.offsetWidth;
   splash.classList.add("play");
@@ -1819,10 +1842,15 @@ function render() {
   }
 
   const ex = s.extra_stats || {};
-  const tot = s.accounts.reduce(
-    (o, a) => ({ ok: o.ok + a.stats.ok, fail: o.fail + a.stats.fail, tools: o.tools + a.stats.tools, out: o.out + a.stats.chars_out }),
-    { ok: ex.ok || 0, fail: ex.fail || 0, tools: ex.tools || 0, out: ex.chars_out || 0 }
-  );
+  const onGpt = document.body.classList.contains("provider-gpt");
+  const tot = onGpt
+    ? (s.gpt?.accounts || []).reduce(
+      (o, a) => ({ ok: o.ok + (a.stats?.ok || 0), fail: o.fail + (a.stats?.fail || 0), tools: o.tools + (a.stats?.tools || 0), out: o.out + (a.stats?.chars_out || 0) }),
+      { ok: 0, fail: 0, tools: 0, out: 0 })
+    : s.accounts.reduce(
+      (o, a) => ({ ok: o.ok + (a.stats?.ok || 0), fail: o.fail + (a.stats?.fail || 0), tools: o.tools + (a.stats?.tools || 0), out: o.out + (a.stats?.chars_out || 0) }),
+      { ok: ex.ok || 0, fail: ex.fail || 0, tools: ex.tools || 0, out: ex.chars_out || 0 }
+    );
   const statsEl = $("#stats");
   const statVals = [String(tot.ok), String(tot.fail), String(tot.tools), fmtK(tot.out)];
   if (statsEl.dataset.init !== "1") {
@@ -1870,6 +1898,22 @@ async function loadQrSvg() {
 
 let fastPollTimer = 0;
 let lastExpiredQuotaKick = 0;
+let lastManualQuotaKick = 0;
+// klik ring kuota = baca ulang kuota/token semua akun (tanpa matikan-nyalakan akun)
+async function reloadQuota(ringEl) {
+  if (!state?.extension_online || state?.browser_sleeping) { toast("Browser sedang tidur — bangunkan dulu untuk cek kuota"); return; }
+  if (Date.now() - lastManualQuotaKick < 4000) return;
+  lastManualQuotaKick = Date.now();
+  lastExpiredQuotaKick = Date.now();
+  document.querySelectorAll("#accounts .qring").forEach((r) => r.classList.add("q-reloading"));
+  toast("Memperbarui kuota akun…");
+  await sendExt({ type: "GWB_REGISTER", fresh: true });
+  for (let i = 0; i < 6; i++) {
+    await new Promise((res) => setTimeout(res, 700));
+    await refresh();
+  }
+  document.querySelectorAll("#accounts .qring.q-reloading").forEach((r) => r.classList.remove("q-reloading"));
+}
 async function refresh() {
   clearTimeout(fastPollTimer);
   fastPollTimer = 0;
@@ -2133,11 +2177,13 @@ document.addEventListener("click", async (ev) => {
   if (!ev.target.closest(".csel")) closeSelects();
   if (connMenuOpen && !ev.target.closest("#connMenu") && !ev.target.closest("#conn")) closeConnMenu();
   if (attachMenuOpen && !ev.target.closest("#attachPickMenu") && !ev.target.closest("#hermesMic") && !ev.target.closest("#hermesAttachMore")) closeAttachMenu();
+  const qr = ev.target.closest("#accounts .qring");
+  if (qr) return reloadQuota(qr);
   const b = ev.target.closest("button");
   if ((menuSlot !== null || addMenuOpen || effortMenuAcct !== null) && !ev.target.closest(".acct-menu, .effort-menu") && b?.dataset.act !== "menu" && b?.dataset.act !== "effort-menu" && b?.id !== "addAcctBtn") { closeMenu(); if (!b) return; }
   if (!b) return;
   if (b.dataset.act === "effort-menu") {
-    return openEffortMenu(Number(b.dataset.i), b);
+    return openEffortMenu(Number(b.dataset.i), b, b.dataset.prov || "gemini");
   }
   if (b.dataset.effortPick !== undefined) {
     const idx = Number(b.dataset.acct);
@@ -2145,6 +2191,10 @@ document.addEventListener("click", async (ev) => {
     const meta = effortMeta(val);
     acctHoldUntil = Date.now() + 450;
     closeEffortMenu();
+    if (b.dataset.prov === "gpt") {
+      await setSettings({ gpt_account_efforts: { [String(idx)]: val } }, `Effort ChatGPT #${idx + 1}: ${meta.label}`);
+      return refresh();
+    }
     await setSettings({ account_efforts: { [String(idx)]: val } }, `Effort ${labelOf(idx)}: ${meta.label}`);
     return refresh();
   }
@@ -4741,7 +4791,10 @@ initSelects();
 initTooltips();
 initSmoothScroll();
 initAccountDrag();
-window.addEventListener("resize", () => { syncModeThumb(true); syncAcctLockRing(true); syncPresetThumb($("#presetSeg")); });
+window.addEventListener("resize", () => {
+  syncModeThumb(true); syncAcctLockRing(true); syncPresetThumb($("#presetSeg"));
+  if (document.body.classList.contains("provider-gpt")) { syncModeThumb(true, "#gptModeSeg"); syncPresetThumb($("#gptPresetSeg")); }
+});
 let isSoftReload = false;
 const isTrayPreload = location.search.includes("tray=1");
 if (isTrayPreload) {
@@ -4755,22 +4808,30 @@ if (isTrayPreload) {
   splashDone = true;
   $("#bootSplash")?.classList.add("out");
 } else {
-  window.__gwbPlayOpen(true, isSoftReload, isSoftReload);
+  // reload (tombol ↻) memutar animasi pembuka penuh, bukan versi cepat
+  window.__gwbPlayOpen(true, false, isSoftReload);
 }
 render();
 // Hard safety net: never allow the dark boot splash to hang over the UI
 setTimeout(() => {
   if (!splashDone) {
+    splashSeq++;
+    $("#bootSplash")?.classList.remove("ready", "ok");
     splashDone = true;
     $("#bootSplash")?.classList.add("out");
     revealCards();
     syncCrashAutoTimer();
     requestAnimationFrame(() => { syncModeThumb(true); syncAcctLockRing(true); });
   }
-}, 3200);
+}, 5200);
 refresh().then(() => {
   if (!state?.accounts?.some((a) => a.email) && !state?.needs_captcha) {
     sendExt({ type: "GWB_REGISTER" });
+  } else if (isSoftReload && state?.extension_online && !state?.browser_sleeping && !state?.needs_captcha) {
+    // reload = baca ulang kuota/token semua akun, tanpa perlu matikan-nyalakan akun
+    bootQuotaKick = true;
+    lastExpiredQuotaKick = Date.now();
+    sendExt({ type: "GWB_REGISTER", fresh: true });
   }
 });
 setInterval(refresh, 850);
@@ -5038,9 +5099,14 @@ new MutationObserver(() => requestAnimationFrame(applyMarquee)).observe(document
 window.addEventListener("resize", applyMarquee);
 
 // ---------- click-and-hold vertical swipe reorder on account cards
-function initAccountDrag() {
-  const wrap = $("#accounts");
+function initAccountDrag(opt = {}) {
+  const wrap = $(opt.wrap || "#accounts");
   if (!wrap) return;
+  const CARD_SEL = opt.card || "section.card.acct-card[data-acct]";
+  const idOf = opt.idOf || ((c) => Number(c.dataset.acct));
+  const menuOpen = opt.menuOpen || (() => menuSlot !== null);
+  const countOf = opt.count || (() => state?.accounts?.length || 0);
+  const isGemini = !opt.onDone;
   const HOLD_MS = 220;
   const ARM_MS = 65;
   const CANCEL_DIST = 8;
@@ -5111,9 +5177,9 @@ function initAccountDrag() {
 
   const activateDrag = () => {
     if (!ses || ses.dragging) return;
-    const cards = [...wrap.querySelectorAll("section.card.acct-card[data-acct]")];
+    const cards = [...wrap.querySelectorAll(CARD_SEL)].filter((c) => c.parentElement === wrap);
     const startIdx = cards.indexOf(ses.dragCard);
-    if (cards.length < 2 || startIdx < 0 || menuSlot !== null) {
+    if (cards.length < 2 || startIdx < 0 || menuOpen()) {
       ses.dragCard.classList.remove("is-holding");
       ses = null;
       return;
@@ -5141,7 +5207,8 @@ function initAccountDrag() {
     document.body.classList.add("acct-reordering");
     document.getElementById("gwbTip")?.classList.remove("show");
     try { window.getSelection?.()?.removeAllRanges?.(); } catch (_) {}
-    acctHoldUntil = Date.now() + 30000;
+    if (isGemini) acctHoldUntil = Date.now() + 30000;
+    else opt.hold?.(30000);
     try { ses.dragCard.setPointerCapture(ses.pointerId); } catch (_) {}
     updateDrag(ses.curY);
   };
@@ -5161,7 +5228,7 @@ function initAccountDrag() {
     const moved = !cancelled && s.targetIdx !== s.startIdx;
     if (moved) {
       const perm = s.layouts[s.targetIdx].perm;
-      const newSlots = perm.map((c) => Number(c.dataset.acct));
+      const newSlots = perm.map(idOf);
       const visualTop = s.dragCard.getBoundingClientRect().top;
 
       for (const c of s.cards) {
@@ -5190,6 +5257,11 @@ function initAccountDrag() {
       requestAnimationFrame(() => { s.dragCard.style.transform = ""; });
       setTimeout(() => { s.dragCard.classList.remove("is-dropping"); }, 220);
 
+      if (!isGemini) {
+        opt.hold?.(400);
+        await opt.onDone(newSlots);
+        return;
+      }
       if (state?.accounts?.length) {
         const byIdx = new Map(state.accounts.map((a) => [a.index, { ...a }]));
         const reordered = newSlots.map((idx, pos) => {
@@ -5209,8 +5281,10 @@ function initAccountDrag() {
     s.dragCard.classList.remove("is-dragging");
     s.dragCard.classList.add("is-dropping");
     for (const c of s.cards) c.style.transform = "";
-    acctHoldUntil = Date.now() + 220;
-    syncAcctLockRing(false);
+    if (isGemini) {
+      acctHoldUntil = Date.now() + 220;
+      syncAcctLockRing(false);
+    } else opt.hold?.(220);
     setTimeout(() => {
       for (const c of s.cards) c.classList.remove("is-shifting", "is-dropping");
     }, 220);
@@ -5219,9 +5293,9 @@ function initAccountDrag() {
   wrap.addEventListener("pointerdown", (ev) => {
     if (ses) return;
     if (ev.pointerType === "mouse" && ev.button !== 0) return;
-    if (menuSlot !== null || !state?.accounts || state.accounts.length < 2) return;
-    if (ev.target?.closest?.("button, input, label, a, select, textarea, .switch, .acct-menu")) return;
-    const card = ev.target?.closest?.("section.card.acct-card[data-acct]");
+    if (menuOpen() || countOf() < 2) return;
+    if (ev.target?.closest?.("button, input, label, a, select, textarea, .switch, .acct-menu, .qring, .effort-menu")) return;
+    const card = ev.target?.closest?.(CARD_SEL);
     if (!card || card.parentElement !== wrap) return;
 
     const s = {
@@ -5291,7 +5365,14 @@ function applyProviderTab(prov) {
   const sub = $("#sub");
   const engName = (state?.engine_mode || state?.engine) === "brave" ? "Brave" : "WebView2";
   if (sub) sub.textContent = activeProvider === "chatgpt" ? `ChatGPT Web · ${engName}` : `Hermes ↔ Gemini · ${engName}`;
+  lastGptAcctsKey = "";
+  if (changed && state) { try { render(); } catch (_) {} }
   renderGptPanel();
+  // thumbs measured while hidden are 0-wide: re-measure after the panel becomes visible
+  requestAnimationFrame(() => {
+    if (activeProvider === "chatgpt") gptSyncThumbs();
+    else { syncModeThumb(true); syncPresetThumb($("#presetSeg")); syncAcctLockRing(true); }
+  });
   if (activeProvider === "chatgpt" && !gptAutoProbed && state && !state.gpt?.logged_in && !state.gpt?.busy) {
     gptAutoProbed = true;
     api("/ext/action", { action: "gpt_refresh", account: 0 }).then(() => { if (typeof refresh === "function") refresh(); }).catch(() => {});
@@ -5299,11 +5380,52 @@ function applyProviderTab(prov) {
 }
 
 let lastGptAcctsKey = "";
+let gptHoldUntil = 0;
 let openGptModelsAcct = null;
 let gptProbing = {};
 let gptTesting = {};
 let gptTestResults = {};
-let gptPreset = localStorage.getItem("gwb_gpt_preset") || "balanced";
+let gptPreset = "balanced";
+
+const GPT_EFFORT_DESC = {
+  "": "Model default ChatGPT",
+  low: "Instant: cepat & ringan",
+  medium: "Auto ChatGPT seimbang",
+  high: "Thinking: penalaran mendalam",
+};
+
+function gptShort(a) {
+  return (a?.email ? a.email.split("@")[0] : (a?.name || `gpt${Number(a?.index || 0) + 1}`)).slice(0, 14);
+}
+
+function gptState(a) {
+  if (a.enabled === false) return "disabled";
+  if (a.busy || gptTesting[Number(a.index || 0)]) return "busy";
+  if (a.cooldown_s > 0) return "limit";
+  if (a.logged_in) return "ready";
+  return "offline";
+}
+
+// ChatGPT Web tidak memberi angka kuota: ring = ketersediaan akun (turun saat jeda limit)
+function gptRing(a) {
+  const pct = !a.logged_in ? 0 : a.cooldown_s > 0 ? Math.max(5, 100 - Math.round(a.cooldown_s / 18)) : 100;
+  const cls = !a.logged_in ? "q-none" : pct > 50 ? "q-good" : pct > 20 ? "q-mid" : "q-low";
+  const tip = !a.logged_in
+    ? "Belum login ChatGPT"
+    : a.cooldown_s > 0
+      ? `Jeda limit, siap lagi ±${fmtDur(a.cooldown_s)}`
+      : "Siap dipakai (ChatGPT Web tidak menampilkan angka kuota)";
+  const r = 9, c = 2 * Math.PI * r;
+  const off = c * (1 - pct / 100);
+  return `<span class="qring ${cls}" role="button" data-gpt-ring="${Number(a.index || 0)}" data-tip="${esc(tip + "\nKlik untuk cek ulang akun")}">
+    <svg viewBox="0 0 24 24"><circle class="qbg" cx="12" cy="12" r="${r}"/><circle class="qfg" cx="12" cy="12" r="${r}" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}"/></svg>
+    <b>${a.logged_in ? pct : "–"}</b></span>`;
+}
+
+function gptSyncThumbs() {
+  syncModeThumb(true, "#gptModeSeg");
+  syncPresetThumb($("#gptPresetSeg"));
+}
 
 function renderGptPanel() {
   const g = state?.gpt || {};
@@ -5320,101 +5442,137 @@ function renderGptPanel() {
     dot.classList.toggle("ok", anyReady && !g.needs_captcha);
     dot.classList.toggle("warn", !!(g.needs_login || g.needs_captcha));
   }
-  const gptMode = String(g.mode || "auto");
-  const addBtn = $("#gptAddBtn");
-  if (addBtn) addBtn.textContent = `+ Tambah (${accts.length}/5)`;
+  const settings = state?.settings || {};
+  const gptMode = String(g.mode || settings.gpt_mode || "auto");
+  gptPreset = String(settings.gpt_preset_mode || gptPreset || "balanced");
+  const efforts = settings.gpt_account_efforts || {};
+  const count = accts.length;
 
-  const modeSeg = $("#gptModeSeg");
+  const addBtn = $("#gptAddBtn");
+  if (addBtn) {
+    addBtn.disabled = count >= 5;
+    const html = count >= 5 ? `${icon("check")}<span>5/5</span>` : `${icon("plus")}<span>Tambah (${count}/5)</span>`;
+    if (addBtn.innerHTML !== html) addBtn.innerHTML = html;
+  }
+
+  const busyAccts = accts.filter((a) => gptState(a) === "busy");
+  const modeCard = $("#gptModeCard");
+  if (modeCard) modeCard.classList.toggle("has-busy", busyAccts.length > 0);
   const modeHint = $("#gptModeHint");
   if (modeHint) {
-    modeHint.textContent = gptMode.startsWith("u")
-      ? `Pakai akun ChatGPT #${Number(gptMode.slice(1)) + 1} saja`
-      : "Otomatis pilih akun ChatGPT siap + pindah kalau kena limit";
+    modeHint.classList.toggle("is-live", busyAccts.length > 0);
+    if (busyAccts.length) {
+      const labels = busyAccts.map((a) => {
+        const stg = String(a.progress?.stage || "").replace(/\.+$/, "");
+        return busyAccts.length === 1 && stg ? `${gptShort(a)} (${stg})` : gptShort(a);
+      });
+      const liveSig = labels.join("|");
+      if (modeHint.dataset.liveSig !== liveSig) {
+        modeHint.dataset.liveSig = liveSig;
+        modeHint.innerHTML = `<span class="mode-live-pill"><i aria-hidden="true"></i>Bertugas</span><span class="mode-live-txt">${esc(labels.join(", "))}</span>`;
+      }
+    } else {
+      delete modeHint.dataset.liveSig;
+      const pinned = accts.find((a) => `u${Number(a.index || 0)}` === gptMode);
+      modeHint.textContent = gptMode === "auto"
+        ? "Otomatis pilih akun ChatGPT siap + pindah kalau kena limit"
+        : `Semua job ChatGPT dikunci ke ${pinned?.email || gptShort(pinned) || "satu akun"}`;
+    }
   }
-  document.querySelectorAll("#gptPresetSeg button").forEach((b) => {
+
+  document.querySelectorAll("#gptPresetSeg button[data-gpreset]").forEach((b) => {
     b.classList.toggle("on", b.dataset.gpreset === gptPreset);
   });
 
+  const modeSeg = $("#gptModeSeg");
+  if (modeSeg) {
+    const segKey = accts.map((a) => `${a.index}:${a.email || ""}:${a.tier || ""}`).join(",");
+    if (modeSeg.dataset.key !== segKey) {
+      modeSeg.dataset.key = segKey;
+      const total = 1 + count;
+      modeSeg.innerHTML = `<span class="seg-thumb"></span><button type="button" data-gmode="auto">${icon("sparkles")}<span>Auto</span></button>` +
+        accts.map((a) => {
+          const idx = Number(a.index || 0);
+          const tier = tierOf(a);
+          const tipTxt = a.email ? `${a.email}${tier ? ` (${tier.label})` : ""}` : `ChatGPT #${idx + 1}`;
+          return `<button type="button" data-gmode="u${idx}" data-tip="${esc(tipTxt)}"><span class="seg-dot" aria-hidden="true"></span><span>${esc(gptShort(a))}</span></button>`;
+        }).join("");
+      modeSeg.className = `seg has-thumb${total > 3 ? " grid-multi" : ""} grid-${Math.min(6, Math.max(2, total))}`;
+    }
+    const busyModes = new Set(busyAccts.map((a) => `u${Number(a.index || 0)}`));
+    modeSeg.querySelectorAll("button[data-gmode]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.gmode === gptMode);
+      b.classList.toggle("is-busy", busyModes.has(b.dataset.gmode));
+      b.classList.toggle("is-auto-busy", b.dataset.gmode === "auto" && busyAccts.length > 0 && gptMode === "auto");
+    });
+    modeSeg.classList.toggle("has-busy", busyAccts.length > 0);
+  }
+  if (activeProvider === "chatgpt") requestAnimationFrame(gptSyncThumbs);
+
+  if (gptMenu) return; // keep an open add/switch menu stable (same as Gemini)
+  if (Date.now() < gptHoldUntil) return; // mid-drag: don't rebuild cards
   const wrap = $("#gptAccounts");
   if (!wrap) return;
   const aKey = JSON.stringify({
-    accts: accts.map((a) => [a.index, !!a.logged_in, a.name || "", a.email || "", a.tier || "", (a.models || []).length, a.enabled !== false, !!a.busy, a.busy_s || 0, a.progress?.stage || "", a.cooldown_s || 0, a.stats?.ok || 0, a.stats?.chars_in || 0, a.stats?.chars_out || 0, a.error || ""]),
-    open: openGptModelsAcct,
-    probe: gptProbing,
-    test: gptTesting,
-    res: gptTestResults,
-    mode: gptMode,
-    preset: gptPreset,
+    // live fields (seconds, stage text, cooldown) are patched in place below — rebuilding every tick made the card flicker
+    accts: accts.map((a) => [a.index, !!a.logged_in, a.name || "", a.email || "", a.photo || "", a.tier || "", (a.models || []).length, a.enabled !== false, gptState(a), Math.ceil((a.cooldown_s || 0) / 60), a.stats || null, a.error || ""]),
+    open: openGptModelsAcct, probe: gptProbing, test: gptTesting, res: gptTestResults,
+    mode: gptMode, efforts, captcha: !!g.needs_captcha, menu: effortMenuAcct,
   });
-  if (aKey === lastGptAcctsKey) return;
+  if (aKey === lastGptAcctsKey) {
+    for (const a of accts) {
+      const card = wrap.querySelector(`section[data-gpt-acct="${Number(a.index || 0)}"]`);
+      const pb = card?.querySelector(".proc-box");
+      if (!pb) continue;
+      const pr = a.progress || {};
+      const sec = `${a.busy_s || 0}d`;
+      const sEl = pb.querySelector(".proc-sec");
+      if (sEl && sEl.textContent !== sec) sEl.textContent = sec;
+      const tEl = pb.querySelector(".proc-title b");
+      const stg = pr.stage || "Sedang memproses di ChatGPT…";
+      if (tEl && tEl.textContent !== stg) tEl.textContent = stg;
+      const dEl = pb.querySelector(".proc-desc");
+      const det = pr.detail || "Menunggu respons dari halaman ChatGPT Web…";
+      if (dEl && dEl.textContent !== det) dEl.textContent = det;
+    }
+    return;
+  }
   lastGptAcctsKey = aKey;
 
-  if (modeSeg) {
-    const segHtml = [
-      `<button type="button" data-gmode="auto" class="${gptMode === "auto" ? "on" : ""}">✨ Auto</button>`,
-      ...accts.map((a) => {
-        const idx = Number(a.index || 0);
-        const shortName = (a.email ? a.email.split("@")[0] : (a.name || `gpt${idx + 1}`)).slice(0, 12);
-        return `<button type="button" data-gmode="u${idx}" class="${gptMode === `u${idx}` ? "on" : ""}">${esc(shortName)}</button>`;
-      }),
-    ].join("");
-    modeSeg.innerHTML = segHtml;
-    modeSeg.querySelectorAll("button[data-gmode]").forEach((b) => b.addEventListener("click", async () => {
-      await api("/ext/action", { action: "gpt_mode", mode: b.dataset.gmode });
-      if (typeof refresh === "function") await refresh();
-    }));
-  }
-
-  const icPin = typeof icon === "function" ? icon("pin", "ic") : "📌";
-  const icTab = typeof icon === "function" ? icon("link", "ic") : "↗";
-  const icChat = typeof icon === "function" ? icon("chat", "ic") : "💬";
-  const icTes = typeof icon === "function" ? icon("flask", "ic") : "🧪";
-
-  wrap.innerHTML = accts.map((a) => {
+  wrap.innerHTML = accts.map((a, pos) => {
     const idx = Number(a.index || 0);
-    const enabled = a.enabled !== false;
-    const isPinned = gptMode === `u${idx}`;
-    const shortTitle = a.email ? a.email.split("@")[0] : (a.name || `Akun #${idx + 1}`);
-    const email = a.email || (a.logged_in ? "Sesi ChatGPT aktif" : "Belum login — klik Tab");
-    const initials = (shortTitle.slice(0, 2) || "GX").toUpperCase();
-    const tier = String(a.tier || "").toLowerCase();
-    const tierPill = tier ? `<span class="tier-pill tier-${esc(tier)}">${esc(tier.toUpperCase())}</span>` : "";
-    const stText = !enabled ? "nonaktif"
-      : a.busy ? "bekerja"
-      : a.cooldown_s > 0 ? `jeda ${a.cooldown_s}d`
-      : a.logged_in ? "siap" : "login";
-    const stCls = !enabled ? "st-off" : a.busy ? "st-busy" : a.cooldown_s > 0 ? "st-warn" : a.logged_in ? "st-ok" : "st-warn";
-    const okCount = Number(a.stats?.ok || 0);
-    const tokTotal = Math.round((Number(a.stats?.chars_in || 0) + Number(a.stats?.chars_out || 0)) / 4);
-    const tokStr = tokTotal >= 1000 ? `${(tokTotal / 1000).toFixed(1)}k tok` : `${tokTotal} tok`;
-    const qPct = a.cooldown_s > 0 ? Math.max(5, 100 - Math.round(a.cooldown_s / 18)) : (a.logged_in ? 100 : 0);
-    const rCirc = 2 * Math.PI * 9.5;
-    const qOff = (rCirc * (1 - qPct / 100)).toFixed(2);
-    const qColor = qPct >= 60 ? "#10a37f" : qPct >= 25 ? "#f59e0b" : "#ef5b6b";
-    const badgeCls = !enabled ? "off" : (a.cooldown_s > 0 || !a.logged_in) ? "warn" : "ok";
-    const drawerOpen = openGptModelsAcct === idx;
+    const st = gptState(a);
+    const tier = tierOf(a);
+    const locked = gptMode === `u${idx}`;
+    const shownName = gptShort(a);
+    const initial = esc((a.email || a.name || "G")[0].toUpperCase());
+    const extra = st === "limit" ? ` ${fmtDur(a.cooldown_s)}` : "";
+    const stats = a.stats || {};
+    const okN = Number(stats.ok || 0), failN = Number(stats.fail || 0);
+    const totReq = okN + failN;
+    const rateStr = totReq >= 2 ? ` · ${Math.round((okN / totReq) * 100)}%` : "";
+    const avgStr = stats.avg_s ? ` · ~${stats.avg_s}d` : "";
+    const efVal = efforts[String(idx)] || "";
+    const efMeta = effortMeta(efVal);
+    const mOpen = openGptModelsAcct === idx;
+    const tr = gptTestResults[idx];
     const rawModels = Array.isArray(a.models) && a.models.length
       ? a.models.filter((m) => !String(m).includes("reserved_gate"))
       : ["auto", "gpt-5", "gpt-5-thinking", "gpt-4o", "o3", "o4-mini"];
-    const chipIds = rawModels.map((m) => (m === "auto" ? "gpt-web-auto" : m.startsWith("gpt-web-") ? m : `gpt-web-${m}`));
-    const tr = gptTestResults[idx];
-    const upBtn = accts.length > 1 && idx !== accts[0].index ? `<button type="button" class="swap-btn" data-gpt-up="${idx}" title="Naikkan prioritas">⇄</button>` : "";
-    const delBtn = idx > 0 ? `<button type="button" class="mini-pill danger" data-gpt-del="${idx}" title="Hapus akun #${idx + 1}">✕</button>` : "";
-    const modeLabel = gptPreset === "fast" ? "Cepat" : gptPreset === "think" ? "Berpikir" : "Auto";
+    const chipIds = rawModels.map((m) => (m === "auto" ? "gpt-web-auto" : String(m).startsWith("gpt-web-") ? m : `gpt-web-${m}`));
+    const cls = `card acct-card gpt-card st-${st}${tier ? ` tier-${tier.id}` : ""}${locked ? " locked" : ""}${effortMenuAcct === `gpt:${idx}` ? " menu-open" : ""}`;
 
-    const procBox = a.busy ? (() => {
+    const procBox = st === "busy" && a.busy ? (() => {
       const pr = a.progress || {};
-      const stg = pr.stage || "Sedang memproses di ChatGPT…";
-      const det = pr.detail || "Menunggu respons dari halaman ChatGPT Web…";
       return `<div class="proc-box">
         <div class="proc-head">
-          <span class="proc-title">${icon("loader", "spin")}<b>${esc(stg)}</b></span>
+          <span class="proc-title">${icon("loader", "spin")}<b>${esc(pr.stage || "Sedang memproses di ChatGPT…")}</b></span>
           <div class="proc-right">
             <span class="proc-sec">${esc(a.busy_s || 0)}d</span>
-            <button type="button" class="proc-stop" data-gpt-stop="${idx}" title="Hentikan proses">${icon("square")}<span>Stop</span></button>
+            <button type="button" class="proc-stop" data-gpt-stop="${idx}" data-tip="Hentikan proses">${icon("square")}<span>Stop</span></button>
           </div>
         </div>
-        <div class="proc-desc">${esc(det)}</div>
+        <div class="proc-desc">${esc(pr.detail || "Menunggu respons dari halaman ChatGPT Web…")}</div>
         <div class="proc-bar"><span></span></div>
       </div>`;
     })() : "";
@@ -5422,7 +5580,7 @@ function renderGptPanel() {
     const testBox = tr ? `<div class="test-box ${tr.ok ? "" : "fail"}">
       <div class="test-head">
         <span class="test-title">${tr.ok ? icon("check") + "Tes OK" : icon("alert") + "Tes Gagal"}<em class="test-sec">${esc(tr.dt ?? "–")}d</em></span>
-        <button type="button" class="test-x" data-gpt-close-test="${idx}" title="Tutup">${icon("x")}</button>
+        <button type="button" class="test-x" data-gpt-close-test="${idx}" data-tip="Tutup">${icon("x")}</button>
       </div>
       <div class="test-reply">
         <div class="test-who">${icon("sparkles")}<span>ChatGPT</span></div>
@@ -5431,174 +5589,198 @@ function renderGptPanel() {
       <div class="test-bar"></div>
     </div>` : "";
 
-    return `<section class="card acct-card gpt-card ${stCls}${isPinned ? " is-pinned" : ""}" data-gpt-acct="${idx}">
-      <div class="acct-top">
-        <div class="avatar gpt-av">${esc(initials)}<i></i></div>
-        <div class="acct-info">
+    return `<section class="${cls}" data-gpt-acct="${idx}">
+      <div class="acct">
+        <div class="avatar">${avatarContent(a.photo, initial)}<i></i></div>
+        <div class="acct-main">
           <div class="name-row">
-            <span class="acct-name">${esc(shortTitle)}</span>
-            <span class="qring" title="Sisa kuota ${qPct}%"><svg viewBox="0 0 24 24"><circle class="qbg" cx="12" cy="12" r="9.5"/><circle class="qfg" cx="12" cy="12" r="9.5" stroke="${qColor}" stroke-dasharray="${rCirc.toFixed(2)}" stroke-dashoffset="${qOff}"/></svg><b style="color:${qColor}">${qPct}</b></span>
-            ${upBtn}${delBtn}
+            <div class="email"${a.email ? ` data-tip="${esc(a.email)}"` : ""}><span class="mq">${a.email || a.logged_in
+              ? `<span class="acct-name-fx ${tier ? `t-${tier.id}` : ""}" data-text="${esc(shownName)}">${esc(shownName)}</span>`
+              : "Belum login — klik Tab"}</span></div>
+            ${gptRing(a)}
+            ${g.needs_captcha ? `<button type="button" class="swap verify" data-gpt-open="${idx}" data-tip="ChatGPT minta verifikasi, klik untuk menyelesaikan">${icon("alert")}</button>` : ""}
+            <button type="button" class="swap" data-gpt-menu="${idx}" data-tip="Ganti / tukar akun ChatGPT">${icon("swap")}</button>
           </div>
-          <div class="name-row" style="margin-top:3px">
-            <span class="badge ${badgeCls}">${stText}</span>
-            ${tierPill}
-            <span class="meta">${okCount} ok · ${tokStr}</span>
+          <div class="meta">
+            <span class="badge b-${st}">${STATE_TXT[st]}<span>${esc(extra)}</span></span>
+            ${tier ? `<span class="tier-pill tier-${tier.id}">${tier.label}</span>` : ""}
+            ${locked ? '<span class="badge b-locked">dikunci</span>' : ""}
+            <span>${okN} ok${failN ? ` · ${failN} gagal` : ""}${rateStr}${avgStr}</span>
+            ${totReq ? `<button type="button" class="stats-rst" data-gpt-rst="${idx}" data-tip="Reset statistik akun ini">${icon("refresh")}</button>` : ""}
           </div>
+          ${stats.last_note && failN ? `<div class="acct-note" title="${esc(stats.last_note)}">${esc(stats.last_note)}</div>` : ""}
+          ${a.error && !a.logged_in ? `<div class="acct-note" title="${esc(a.error)}">${esc(a.error)}</div>` : ""}
         </div>
-        <div class="acct-top-right">
-          <label class="switch" title="Aktifkan / nonaktifkan akun ini"><input type="checkbox" data-gpt-toggle="${idx}" ${enabled ? "checked" : ""} /><span></span></label>
-        </div>
+        <label class="switch sm" data-tip="Aktif/nonaktif di mode Auto"><input type="checkbox" ${a.enabled !== false ? "checked" : ""} data-gpt-toggle="${idx}"/><span></span></label>
       </div>
       <div class="acct-effort-row">
-        <span class="effort-lbl">✨ Effort &amp; Model</span>
+        <span class="effort-lbl">${icon("sparkles")}<span>Effort &amp; Model</span></span>
         <div class="acct-effort-right">
-          <button type="button" class="models-btn${drawerOpen ? " on" : ""}" data-gpt-models="${idx}">
+          <button type="button" class="models-btn${mOpen ? " on" : ""}" data-gpt-models="${idx}" data-tip="Lihat model ChatGPT yang tersedia">
             <span>Model</span><span class="ef-chev">▾</span>
           </button>
-          <button type="button" class="models-btn" data-gpt-cycle-preset>
-            <span>• ${modeLabel}</span><span class="ef-chev">▾</span>
+          <button type="button" class="effort-btn ${efMeta.cls}${effortMenuAcct === `gpt:${idx}` ? " effort-open" : ""}" data-act="effort-menu" data-prov="gpt" data-i="${idx}" data-tip="Pilih tingkat penalaran default untuk akun ini">
+            <i class="ef-dot"></i><span>${esc(efMeta.label)}</span><span class="ef-chev">▾</span>
           </button>
         </div>
       </div>
-      ${drawerOpen ? `<div class="acct-models-drawer">
+      ${mOpen ? `<div class="acct-models-drawer">
         <div class="amd-head">
-          <span>Model tersedia di ${esc(shortTitle)} (${chipIds.length})</span>
-          <button type="button" class="amd-scan" data-gpt-scan="${idx}" ${gptProbing[idx] ? "disabled" : ""}>${gptProbing[idx] ? "Memindai…" : "Scan ulang"}</button>
+          <span>Model ChatGPT · ${esc(shownName)} (${chipIds.length})</span>
+          <button type="button" class="amd-scan" data-gpt-scan="${idx}" ${gptProbing[idx] ? "disabled" : ""} data-tip="Cek ulang login &amp; model akun ini">${gptProbing[idx] ? icon("loader", "spin") : icon("refresh")}<span>${gptProbing[idx] ? "Scan…" : "Scan"}</span></button>
         </div>
         <div class="amd-grid">
-          ${chipIds.map((id, i) => `<button type="button" class="amd-chip ok" style="--i:${i}" data-gpt-copy="${esc(id)}"><i></i><span>${esc(id)}</span></button>`).join("")}
+          ${chipIds.map((id, i) => `<button type="button" class="amd-chip ok" style="--i:${i}" data-gpt-copy="${esc(id)}" data-tip="Klik salin: ${esc(id)}"><i></i><span>${esc(id)}</span></button>`).join("")}
         </div>
         <div class="amd-foot">
-          <span class="amd-ep">${esc(email)} · :38480/v1</span>
+          <code class="amd-ep">http://127.0.0.1:38480/v1</code>
+          ${idx > 0 ? `<button type="button" class="mini-pill" data-gpt-del="${idx}" data-tip="Hapus akun ChatGPT ini dari Bridge">Hapus</button>` : ""}
         </div>
       </div>` : ""}
       <div class="acct-actions">
-        <button type="button" class="${isPinned ? "on" : ""}" data-gpt-pin="${idx}">${icPin}${isPinned ? "Dipakai" : "Pakai"}</button>
-        <button type="button" data-gpt-open="${idx}">${icTab}Tab</button>
-        <button type="button" data-gpt-scan="${idx}" ${gptProbing[idx] ? "disabled" : ""}>${gptProbing[idx] ? icon("loader", "spin") + "Sesi…" : icChat + "Sesi"}</button>
-        <button type="button" data-gpt-test="${idx}" ${gptTesting[idx] ? "disabled" : ""}>${gptTesting[idx] ? icon("loader", "spin") + "Tes…" : icTes + "Tes"}</button>
+        <button type="button" data-gpt-pin="${idx}" class="${locked ? "on" : ""}">${locked ? icon("sparkles") + "Auto" : icon("pin") + "Pakai"}</button>
+        <button type="button" data-gpt-open="${idx}">${icon("link")}Tab</button>
+        <button type="button" data-gpt-scan="${idx}" ${gptProbing[idx] ? "disabled" : ""} data-tip="Cek ulang sesi login ChatGPT">${gptProbing[idx] ? icon("loader", "spin") + "Sesi…" : icon("chat") + "Sesi"}</button>
+        <button type="button" data-gpt-test="${idx}" ${gptTesting[idx] ? "disabled" : ""}>${gptTesting[idx] ? icon("loader", "spin") + "Tes…" : icon("flask") + "Tes"}</button>
+        ${st === "limit" ? `<button type="button" data-gpt-reset-cd="${idx}">${icon("rotate")}Reset</button>` : ""}
       </div>
       ${procBox}
       ${testBox}
     </section>`;
   }).join("");
+  syncSpinners(wrap);
+}
 
-  wrap.querySelectorAll("[data-gpt-stop]").forEach((b) => b.addEventListener("click", async () => {
-    await api("/ext/action", { action: "gpt_stop", account: Number(b.dataset.gptStop) });
+// one delegated handler for every ChatGPT card / mode control (same actions as Gemini cards)
+async function gptAct(action, body = {}, okMsg = "") {
+  try {
+    const r = await api("/ext/action", { action, ...body });
+    if (r && r.ok === false && r.error) toast(r.error);
+    else if (okMsg) toast(okMsg);
+    return r;
+  } catch (e) {
+    toast("Gagal: " + (e?.message || e));
+    return null;
+  } finally {
     if (typeof refresh === "function") await refresh();
-  }));
-  wrap.querySelectorAll("[data-gpt-close-test]").forEach((b) => b.addEventListener("click", () => {
-    delete gptTestResults[Number(b.dataset.gptCloseTest)];
-    renderGptPanel();
-  }));
+  }
+}
 
-  wrap.querySelectorAll("[data-gpt-cycle-preset]").forEach((b) => b.addEventListener("click", () => {
-    const order = ["balanced", "fast", "think"];
-    gptPreset = order[(order.indexOf(gptPreset) + 1) % order.length];
-    try { localStorage.setItem("gwb_gpt_preset", gptPreset); } catch (_) {}
-    renderGptPanel();
-  }));
+$("#gptModeSeg")?.addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button[data-gmode]");
+  if (!b) return;
+  $("#gptModeSeg").querySelectorAll("button[data-gmode]").forEach((x) => x.classList.toggle("active", x === b));
+  syncModeThumb(false, "#gptModeSeg");
+  await gptAct("gpt_mode", { mode: b.dataset.gmode }, b.dataset.gmode === "auto" ? "Mode ChatGPT: Auto" : `Mode ChatGPT: ${b.textContent.trim()}`);
+});
 
-  wrap.querySelectorAll("[data-gpt-toggle]").forEach((cb) => cb.addEventListener("change", async () => {
-    const idx = Number(cb.dataset.gptToggle);
-    await api("/ext/action", { action: "gpt_toggle", account: idx, enabled: cb.checked });
-    if (typeof refresh === "function") await refresh();
-  }));
-  wrap.querySelectorAll("[data-gpt-pin]").forEach((b) => b.addEventListener("click", async () => {
-    const idx = Number(b.dataset.gptPin);
-    const next = gptMode === `u${idx}` ? "auto" : `u${idx}`;
-    await api("/ext/action", { action: "gpt_mode", mode: next });
-    toast(next === "auto" ? "Rotasi ChatGPT kembali ke Auto" : `Memprioritaskan ChatGPT #${idx + 1}`);
-    if (typeof refresh === "function") await refresh();
-  }));
-  wrap.querySelectorAll("[data-gpt-models]").forEach((b) => b.addEventListener("click", () => {
-    const idx = Number(b.dataset.gptModels);
-    openGptModelsAcct = openGptModelsAcct === idx ? null : idx;
-    renderGptPanel();
-  }));
-  wrap.querySelectorAll("[data-gpt-copy]").forEach((b) => b.addEventListener("click", async () => {
-    const m = b.dataset.gptCopy;
-    try { await navigator.clipboard.writeText(m); } catch (_) {}
-    b.classList.add("copied");
-    toast(`Disalin: ${m}`);
-    setTimeout(() => b.classList.remove("copied"), 1100);
-  }));
-  wrap.querySelectorAll("[data-gpt-open]").forEach((b) => b.addEventListener("click", async () => {
-    const idx = Number(b.dataset.gptOpen);
-    try {
-      await api("/ext/action", { action: "gpt_open", account: idx });
-      toast(`Tab ChatGPT #${idx + 1} dibuka`);
-    } catch (e) { toast("Gagal: " + (e?.message || e)); }
-  }));
-  wrap.querySelectorAll("[data-gpt-scan]").forEach((b) => b.addEventListener("click", async () => {
-    const idx = Number(b.dataset.gptScan);
+$("#gptPresetSeg")?.addEventListener("click", (ev) => {
+  const btn = ev.target.closest("button[data-gpreset]");
+  if (!btn) return;
+  const seg = $("#gptPresetSeg");
+  seg.querySelectorAll("button[data-gpreset]").forEach((b) => b.classList.toggle("on", b === btn));
+  syncPresetThumb(seg);
+  gptPreset = btn.dataset.gpreset;
+  const lbl = { coding: "Preset ChatGPT: Coding Otonom", balanced: "Preset ChatGPT: Seimbang", research: "Preset ChatGPT: Riset Mendalam" }[gptPreset] || "Preset disimpan";
+  setSettings({ gpt_preset_mode: gptPreset }, lbl);
+});
+
+$("#gptAccounts")?.addEventListener("change", async (ev) => {
+  const cb = ev.target.closest("input[data-gpt-toggle]");
+  if (!cb) return;
+  const idx = Number(cb.dataset.gptToggle);
+  await gptAct("gpt_toggle", { account: idx, enabled: cb.checked }, `ChatGPT #${idx + 1} ${cb.checked ? "aktif" : "nonaktif"}`);
+});
+
+$("#gptPanel")?.addEventListener("click", async (ev) => {
+  const ringEl = ev.target.closest("[data-gpt-ring]");
+  const b = ringEl || ev.target.closest("button");
+  if (!b || b.disabled) return;
+  const d = b.dataset;
+  const accts = state?.gpt?.accounts || [];
+  if (d.gptMenu !== undefined) return openGptAcctMenu(Number(d.gptMenu), b);
+  const fromMenu = !!b.closest(".gpt-acct-menu");
+  if (fromMenu) closeGptMenu(false);
+  if (d.gptAdd !== undefined) {
+    const r = await gptAct("gpt_add_account", {}, "");
+    if (r?.ok) toast(`Slot ChatGPT #${Number(r.account) + 1} dibuat — login di jendela yang terbuka`);
+    return;
+  }
+  if (d.gptSwapWith !== undefined) {
+    const a1 = Number(d.gptSwap), a2 = Number(d.gptSwapWith);
+    const cur = accts.map((x) => Number(x.index));
+    const p1 = cur.indexOf(a1), p2 = cur.indexOf(a2);
+    if (p1 < 0 || p2 < 0) return;
+    [cur[p1], cur[p2]] = [cur[p2], cur[p1]];
+    return gptAct("gpt_reorder", { slots: cur }, "Posisi akun ChatGPT ditukar");
+  }
+  if (d.gptRing !== undefined || d.gptScan !== undefined) {
+    const idx = Number(d.gptRing ?? d.gptScan);
+    if (gptProbing[idx]) return;
     gptProbing[idx] = true;
     renderGptPanel();
     try {
       const r = await api("/ext/action", { action: "gpt_refresh", account: idx });
-      toast(r?.ok ? `Akun #${idx + 1}: ${r.email || r.name || "Siap"} (${(r.tier || "").toUpperCase() || "OK"})` : (r?.error || "Belum login"));
-      if (typeof refresh === "function") await refresh();
+      toast(r?.ok ? `ChatGPT #${idx + 1}: ${r.email || r.name || "Siap"}${r.tier ? ` (${String(r.tier).toUpperCase()})` : ""}` : (r?.error || "Belum login"));
     } catch (e) { toast("Gagal cek: " + (e?.message || e)); }
-    finally { delete gptProbing[idx]; renderGptPanel(); }
-  }));
-  wrap.querySelectorAll("[data-gpt-test]").forEach((b) => b.addEventListener("click", async () => {
-    const idx = Number(b.dataset.gptTest);
+    finally { delete gptProbing[idx]; lastGptAcctsKey = ""; if (typeof refresh === "function") await refresh(); }
+    return;
+  }
+  if (d.gptPin !== undefined) {
+    const idx = Number(d.gptPin);
+    const next = String(state?.gpt?.mode || "auto") === `u${idx}` ? "auto" : `u${idx}`;
+    return gptAct("gpt_mode", { mode: next }, next === "auto" ? "Mode ChatGPT kembali ke Auto" : `Semua job ChatGPT dikunci ke #${idx + 1}`);
+  }
+  if (d.gptOpen !== undefined) return gptAct("gpt_open", { account: Number(d.gptOpen) }, `Tab ChatGPT #${Number(d.gptOpen) + 1} dibuka`);
+  if (d.gptStop !== undefined) return gptAct("gpt_stop", { account: Number(d.gptStop) }, "Proses ChatGPT dihentikan");
+  if (d.gptRst !== undefined) return gptAct("gpt_reset_stats", { account: Number(d.gptRst) }, "Statistik akun direset");
+  if (d.gptResetCd !== undefined) return gptAct("gpt_reset_cooldown", { account: Number(d.gptResetCd) }, "Jeda limit direset");
+  if (d.gptDel !== undefined) {
+    openGptModelsAcct = null;
+    return gptAct("gpt_remove_account", { account: Number(d.gptDel) }, `Akun ChatGPT #${Number(d.gptDel) + 1} dihapus`);
+  }
+  if (d.gptUp !== undefined) {
+    const idx = Number(d.gptUp);
+    const cur = accts.map((x) => Number(x.index));
+    const pos = cur.indexOf(idx);
+    if (pos > 0) {
+      [cur[pos - 1], cur[pos]] = [cur[pos], cur[pos - 1]];
+      return gptAct("gpt_reorder", { slots: cur }, "Urutan akun ChatGPT diperbarui");
+    }
+    return;
+  }
+  if (d.gptModels !== undefined) {
+    const idx = Number(d.gptModels);
+    openGptModelsAcct = openGptModelsAcct === idx ? null : idx;
+    return renderGptPanel();
+  }
+  if (d.gptCopy !== undefined) {
+    try { await navigator.clipboard.writeText(d.gptCopy); } catch (_) {}
+    b.classList.add("copied");
+    toast(`Disalin: ${d.gptCopy}`);
+    setTimeout(() => b.classList.remove("copied"), 1100);
+    return;
+  }
+  if (d.gptCloseTest !== undefined) {
+    delete gptTestResults[Number(d.gptCloseTest)];
+    return renderGptPanel();
+  }
+  if (d.gptTest !== undefined) {
+    const idx = Number(d.gptTest);
     gptTesting[idx] = true;
     renderGptPanel();
     try {
       const r = await api("/ext/action", { action: "gpt_test", account: idx });
       gptTestResults[idx] = { ok: !!r?.ok, dt: r?.dt || 0, reply: r?.reply || "", error: r?.error || "" };
-      toast(r?.ok ? `Tes #${idx + 1} OK (${r.dt}s): ${r.reply || "OK"}` : `Tes #${idx + 1} gagal: ${r?.error || "error"}`);
-      if (typeof refresh === "function") await refresh();
+      toast(r?.ok ? `Tes ChatGPT #${idx + 1} OK (${r.dt}d)` : `Tes ChatGPT #${idx + 1} gagal: ${r?.error || "error"}`);
     } catch (e) {
       gptTestResults[idx] = { ok: false, dt: 0, error: e?.message || String(e) };
-      toast("Tes gagal: " + (e?.message || e));
     } finally {
       delete gptTesting[idx];
       renderGptPanel();
-    }
-  }));
-  wrap.querySelectorAll("[data-gpt-del]").forEach((b) => b.addEventListener("click", async () => {
-    const idx = Number(b.dataset.gptDel);
-    try {
-      await api("/ext/action", { action: "gpt_remove_account", account: idx });
-      toast(`Akun ChatGPT #${idx + 1} dihapus`);
-      if (typeof refresh === "function") await refresh();
-    } catch (e) { toast("Gagal menghapus: " + (e?.message || e)); }
-  }));
-  wrap.querySelectorAll("[data-gpt-up]").forEach((b) => b.addEventListener("click", async () => {
-    const idx = Number(b.dataset.gptUp);
-    const cur = accts.map((x) => Number(x.index));
-    const pos = cur.indexOf(idx);
-    if (pos > 0) {
-      [cur[pos - 1], cur[pos]] = [cur[pos], cur[pos - 1]];
-      await api("/ext/action", { action: "gpt_reorder", slots: cur });
       if (typeof refresh === "function") await refresh();
     }
-  }));
-}
-
-$("#gptRefreshAllBtn")?.addEventListener("click", async () => {
-  const btn = $("#gptRefreshAllBtn");
-  if (btn) btn.disabled = true;
-  try {
-    const accts = state?.gpt?.accounts || [{ index: 0 }];
-    for (const a of accts) {
-      await api("/ext/action", { action: "gpt_refresh", account: Number(a.index || 0) });
-    }
-    if (typeof refresh === "function") await refresh();
-    toast("Semua akun ChatGPT diperbarui");
-  } catch (e) { toast("Gagal cek: " + (e?.message || e)); }
-  finally { if (btn) btn.disabled = false; }
-});
-
-document.querySelectorAll("#gptPresetSeg button[data-gpreset]").forEach((b) => {
-  b.addEventListener("click", () => {
-    gptPreset = b.dataset.gpreset || "balanced";
-    try { localStorage.setItem("gwb_gpt_preset", gptPreset); } catch (_) {}
-    renderGptPanel();
-  });
+  }
 });
 
 $("#gptAutoBtn")?.addEventListener("click", async () => {
@@ -5613,18 +5795,110 @@ document.querySelectorAll("#providerTabs .ptab[data-prov]").forEach((b) => {
   });
 });
 
-$("#gptAddBtn")?.addEventListener("click", async () => {
-  const btn = $("#gptAddBtn");
-  if (btn) btn.disabled = true;
-  try {
-    const r = await api("/ext/action", { action: "gpt_add_account" });
-    toast(`Akun ChatGPT #${Number(r?.account ?? 1) + 1} dibuat — silakan login`);
-    if (typeof refresh === "function") await refresh();
-  } catch (e) {
-    toast("Gagal menambah akun: " + (e?.message || e));
-  } finally {
-    if (btn) btn.disabled = false;
-  }
+// ---------- ChatGPT account menus (same look & flow as the Gemini add / switch menus)
+let gptMenu = null; // { kind: "add" } | { kind: "acct", idx }
+
+function closeGptMenu(rerender = true) {
+  document.querySelectorAll(".acct-menu.gpt-acct-menu").forEach((m) => m.remove());
+  document.querySelectorAll("#gptPanel .card.menu-open").forEach((c) => c.classList.remove("menu-open"));
+  const was = gptMenu;
+  gptMenu = null;
+  if (was && rerender) { lastGptAcctsKey = ""; renderGptPanel(); }
+}
+
+function gptMenuAvatar(a) {
+  const tier = tierOf(a);
+  return `<span class="mi-av${tier ? ` tier-${tier.id}` : ""}">${avatarContent(a.photo, esc((a.email || a.name || "G")[0].toUpperCase()))}</span>`;
+}
+function gptMenuName(a) {
+  const tier = tierOf(a);
+  const nm = a.email ? displayEmail(a.email) : `Slot ChatGPT #${Number(a.index || 0) + 1}`;
+  return `<span class="mi-top"><b>${esc(nm)}</b>${tier ? `<span class="tier-pill tier-${tier.id}">${tier.label}</span>` : ""}</span>`;
+}
+
+function openGptAddMenu() {
+  const accts = state?.gpt?.accounts || [];
+  const wasOpen = gptMenu?.kind === "add";
+  closeGptMenu(false);
+  if (wasOpen) return;
+  const card = $("#gptModeCard");
+  if (!card) return;
+  gptMenu = { kind: "add" };
+  card.classList.add("menu-open");
+  const pending = accts.filter((a) => !a.logged_in);
+  const canAdd = accts.length < 5;
+  const m = document.createElement("div");
+  m.className = "acct-menu add-acct-menu gpt-acct-menu";
+  m.innerHTML = `<div class="menu-title">Tambah akun ke slot (${accts.length}/5 aktif)</div>` +
+    pending.map((a) => `<button class="menu-item" data-gpt-open="${Number(a.index || 0)}">
+        ${gptMenuAvatar(a)}
+        <span class="mi-txt">${gptMenuName(a)}<small>belum login — klik untuk login</small></span>
+        <span class="mi-add-slot">Login</span>
+      </button>`).join("") +
+    (pending.length ? `<div class="menu-sep"></div>` : "") +
+    (canAdd
+      ? `<button class="menu-item add" data-gpt-add="1"><span class="mi-av">${icon("plus")}</span><span class="mi-txt"><b>Login akun ChatGPT baru…</b><small>tambah akun hingga maksimal 5 akun</small></span></button>`
+      : `<div class="menu-empty">Sudah penuh 5/5 akun aktif. Hapus salah satu dulu jika ingin mengganti.</div>`);
+  card.appendChild(m);
+}
+
+function openGptAcctMenu(idx, anchor) {
+  const accts = state?.gpt?.accounts || [];
+  const wasSame = gptMenu?.kind === "acct" && gptMenu.idx === idx;
+  closeGptMenu(false);
+  if (wasSame) { lastGptAcctsKey = ""; renderGptPanel(); return; }
+  const card = anchor.closest(".card");
+  if (!card) return;
+  gptMenu = { kind: "acct", idx };
+  card.classList.add("menu-open");
+  const m = document.createElement("div");
+  m.className = "acct-menu gpt-acct-menu";
+  m.innerHTML = `<div class="menu-title">Pilih atau ganti akun…</div>` +
+    accts.map((a) => {
+      const ai = Number(a.index || 0);
+      const isCur = ai === idx;
+      const sub = isCur ? "sedang dipakai di slot ini" : `tukar posisi dengan ${gptShort(a)}${a.logged_in ? "" : " (belum login)"}`;
+      return `<button class="menu-item ${isCur ? "cur" : ""}" ${isCur ? "disabled" : `data-gpt-swap="${idx}" data-gpt-swap-with="${ai}"`}>
+        ${gptMenuAvatar(a)}
+        <span class="mi-txt">${gptMenuName(a)}<small>${esc(sub)}</small></span>
+        ${isCur ? icon("check", "mi-check") : ""}
+      </button>`;
+    }).join("") +
+    `<div class="menu-sep"></div>` +
+    `<button class="menu-item" data-gpt-open="${idx}"><span class="mi-av">${icon("link")}</span><span class="mi-txt"><b>Login / ganti akun di slot ini</b><small>buka jendela ChatGPT untuk login akun lain</small></span></button>` +
+    (accts.length < 5 ? `<button class="menu-item add" data-gpt-add="1"><span class="mi-av">${icon("plus")}</span><span class="mi-txt"><b>Tambah akun ChatGPT</b><small>login akun baru di aplikasi</small></span></button>` : "") +
+    (idx > 0 ? `<button class="menu-item danger" data-gpt-del="${idx}"><span class="mi-av">${icon("trash")}</span><span class="mi-txt"><b>Hapus akun ini</b><small>copot dari daftar Bridge</small></span></button>` : "");
+  card.appendChild(m);
+}
+
+$("#gptAddBtn")?.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  openGptAddMenu();
+});
+
+document.addEventListener("click", (ev) => {
+  if (!gptMenu) return;
+  if (ev.target.closest(".gpt-acct-menu, [data-gpt-menu], #gptAddBtn")) return;
+  closeGptMenu();
+});
+
+// ChatGPT cards: same click-and-hold vertical drag reorder as the Gemini cards
+initAccountDrag({
+  wrap: "#gptAccounts",
+  card: "section.card.acct-card[data-gpt-acct]",
+  idOf: (c) => Number(c.dataset.gptAcct),
+  menuOpen: () => !!gptMenu || String(effortMenuAcct || "").startsWith("gpt:"),
+  count: () => (state?.gpt?.accounts || []).length,
+  hold: (ms) => { gptHoldUntil = Date.now() + ms; },
+  onDone: async (newSlots) => {
+    if (state?.gpt?.accounts?.length) {
+      const byIdx = new Map(state.gpt.accounts.map((a) => [Number(a.index), a]));
+      const re = newSlots.map((i) => byIdx.get(i)).filter(Boolean);
+      if (re.length === newSlots.length) state.gpt.accounts = re;
+    }
+    lastGptAcctsKey = "";
+    await gptAct("gpt_reorder", { slots: newSlots }, "Urutan akun ChatGPT diperbarui");
+  },
 });
 
 applyProviderTab(activeProvider);

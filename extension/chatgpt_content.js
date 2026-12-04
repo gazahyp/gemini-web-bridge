@@ -1,6 +1,8 @@
 // Gemini Web Bridge — ChatGPT Web (chatgpt.com) WebView2 DOM Adapter
 // Implements the same window.__gwbWvHandle(msg) contract used by wvengine.py.
 (() => {
+  // only on ChatGPT pages: on a Gemini page this would replace the Gemini handler (quota → "unknown msg type")
+  if (!/(^|\.)chatgpt\.com$|^chat\.openai\.com$|(^|\.)openai\.com$/i.test(location.hostname)) return;
   if (window.__gwbChatGptInstalled) return;
   window.__gwbChatGptInstalled = true;
 
@@ -330,6 +332,7 @@
     const aliases = {
       "gpt-5": ["gpt-5", "5"],
       "gpt-5-thinking": ["thinking", "gpt-5 thinking"],
+      instant: ["instant", "fast", "cepat"],
       "gpt-4o": ["4o", "gpt-4o"],
       "o3": ["o3"],
       "o4-mini": ["o4-mini", "o4 mini"],

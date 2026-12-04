@@ -6,7 +6,9 @@ import ctypes
 import ctypes.wintypes as wt
 import gc
 import json
+import os
 import re
+import sys
 import threading
 import time
 import urllib.parse
@@ -741,7 +743,16 @@ class WebViewEngine:
         import subprocess
         tok = uuid.uuid4().hex
         worker_py = self.content_js_path.parent.parent / "gpt_worker.py"
-        cmd = [sys.executable, str(worker_py), "--slot", str(acct), "--token", tok]
+        # sys.executable is the "Gemini Web Bridge.exe" launcher in the installed app (it would start a
+        # second tray app); always run the worker with the real interpreter from the app's .venv.
+        py_exe = sys.executable
+        for cand in (worker_py.parent / ".venv" / "Scripts" / "pythonw.exe",
+                     worker_py.parent / ".venv" / "Scripts" / "python.exe",
+                     Path(getattr(sys, "_base_executable", "") or sys.executable)):
+            if cand.is_file() and cand.name.lower().startswith("python"):
+                py_exe = str(cand)
+                break
+        cmd = [py_exe, str(worker_py), "--slot", str(acct), "--token", tok]
         if show:
             cmd.append("--show")
         creationflags = 0x08000000 if os.name == "nt" else 0
@@ -816,7 +827,8 @@ class WebViewEngine:
                     w = self._ensure_gpt_worker(0, show=show)
                     res = self._call_any_js(w, {"type": "GWB_MODES"}, timeout=20.0, provider="chatgpt")
                 else:
-                    res = self._call_gpt_proc(acct, {"cmd": "modes"}, timeout=45.0, show=show)
+                    # worker budget: start 15s + page load ≤35s + ready ≤30s + modes ≤20s
+                    res = self._call_gpt_proc(acct, {"cmd": "modes"}, timeout=105.0, show=show)
                 if isinstance(res, dict) and res.get("ok"):
                     rec = {
                         "index": acct,
@@ -1447,7 +1459,8 @@ class WebViewEngine:
             prev_acct = self.server.S.accounts.get(a) or {}
             prev_q = prev_acct.get("quota") or (cached[1] if cached else None)
             expired = self._quota_reset_passed(prev_q, now)
-            stale = (not cached) or (now - cached[0] > 600) or (fresh and now - cached[0] > 60)
+            bad_prev = not (isinstance(prev_q, dict) and prev_q.get("items"))
+            stale = (not cached) or bad_prev or (now - cached[0] > 600) or (fresh and now - cached[0] > 60)
             if not (expired or stale):
                 continue
             if not fresh and now < self._quota_retry_at.get(a, 0.0):
@@ -1455,6 +1468,11 @@ class WebViewEngine:
             if updated:
                 time.sleep(0.35)
             q_res = self._query_slot_quota(w_fallback, a)
+            if isinstance(q_res, dict) and not q_res.get("items") and isinstance(prev_q, dict) and prev_q.get("items"):
+                # a failed read must not wipe a good reading: keep the last real numbers, retry soon
+                self.log(f"kuota u{a} gagal dibaca ({q_res.get('error') or 'kosong'}), pakai angka terakhir")
+                self._quota_retry_at[a] = now + 45.0
+                continue
             if q_res is not None:
                 self._quota_cache[a] = (now, q_res)
                 if self._quota_reset_passed(q_res, now):
@@ -1493,7 +1511,8 @@ class WebViewEngine:
                 continue
             cached = self._quota_cache.get(a)
             q = (self.server.S.accounts.get(a) or {}).get("quota") or (cached[1] if cached else None)
-            if q is None or self._quota_reset_passed(q, now):
+            # also retry failed/empty readings ({"ok": false, ...}), not just missing ones
+            if q is None or not (isinstance(q, dict) and q.get("items")) or self._quota_reset_passed(q, now):
                 need.append(a)
         if not need:
             return
@@ -1843,7 +1862,8 @@ class WebViewEngine:
                     except Exception as e:
                         self.log("wvengine: gagal mode stealth:", repr(e))
                 try:
-                    res = self._call_any_js(w, msg, timeout=timeout, provider="chatgpt")
+                    # Gemini worker: must get content.js, never the ChatGPT adapter (it hijacks __gwbWvHandle)
+                    res = self._call_any_js(w, msg, timeout=timeout, provider="gemini")
                 finally:
                     if stealth:
                         try:
@@ -1877,13 +1897,17 @@ class WebViewEngine:
                         now_q = time.time()
                         c_q = self._quota_cache.get(acct)
                         prev_q = (self.server.S.accounts.get(acct) or {}).get("quota") or (c_q[1] if c_q else None)
-                        if not c_q or (now_q - c_q[0] > 120) or self._quota_reset_passed(prev_q, now_q):
+                        # every finished run spends quota: re-read it so the ring stays accurate (20s debounce)
+                        if not c_q or (now_q - c_q[0] > 20) or self._quota_reset_passed(prev_q, now_q):
                             def _bg_quota(_acct=acct, _w=w, _now=now_q):
                                 try:
                                     with self._lock_for(_acct):
                                         if self.quitting or self.sleeping or self.workers.get(_acct) is not _w:
                                             return
                                         q_now = self._query_slot_quota(_w, _acct)
+                                        old_q = (self.server.S.accounts.get(_acct) or {}).get("quota") or {}
+                                        if isinstance(q_now, dict) and not q_now.get("items") and old_q.get("items"):
+                                            q_now = None  # failed read: keep last good numbers
                                         if q_now is not None:
                                             self._quota_cache[_acct] = (_now, q_now)
                                             if _acct in self.server.S.accounts:

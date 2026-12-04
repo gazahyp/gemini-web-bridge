@@ -82,19 +82,20 @@
   </section>
 
   <section id="gptPanel" hidden>
-    <section class="card" id="gptModeCard">
-      <div class="mode-top">
+    <section class="card mode-card" id="gptModeCard">
+      <div class="row mode-head">
         <div class="label">Mode akun</div>
-        <button type="button" class="mode-add" id="gptAddBtn">+ Tambah (1/5)</button>
+        <button type="button" class="mode-add-btn" id="gptAddBtn" data-tip="Tambah akun ChatGPT ke Bridge (maks 5)"></button>
       </div>
-      <div class="seg" id="gptModeSeg"></div>
+      <div class="seg has-thumb" id="gptModeSeg"></div>
       <div class="hint" id="gptModeHint">Otomatis pilih akun ChatGPT siap + pindah kalau kena limit</div>
       <div class="preset-row">
         <span class="preset-lbl">Preset</span>
-        <div class="preset-seg" id="gptPresetSeg">
-          <button type="button" data-gpreset="fast">Cepat</button>
-          <button type="button" data-gpreset="balanced" class="on">Seimbang</button>
-          <button type="button" data-gpreset="think">Berpikir</button>
+        <div class="preset-seg" id="gptPresetSeg" role="group" aria-label="Preset ChatGPT">
+          <span class="preset-thumb" aria-hidden="true"></span>
+          <button type="button" data-gpreset="coding" data-tip="Coding Otonom: prompt ringkas &amp; langsung tool_call">Coding</button>
+          <button type="button" data-gpreset="balanced" class="on" data-tip="Seimbang: cepat sekaligus cukup konteks">Seimbang</button>
+          <button type="button" data-gpreset="research" data-tip="Riset: konteks lebih lebar untuk analisa mendalam">Riset</button>
         </div>
       </div>
     </section>

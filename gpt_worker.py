@@ -53,9 +53,35 @@ def apply_dark_chrome(win: webview.Window, icon_ico: Path | None = None):
         pass
 
 
+def park_offscreen(win: webview.Window):
+    """No taskbar button, never activates, stays at -32000 (WebView2 keeps rendering)."""
+    try:
+        native = getattr(win, "native", None)
+        if native is None:
+            return
+
+        def _apply():
+            try:
+                hwnd = int(native.Handle.ToInt64())
+                u32 = ctypes.WinDLL("user32", use_last_error=True)
+                ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)
+                u32.SetWindowLongW(wt.HWND(hwnd), -20, (ex & ~0x00040000) | 0x00000080 | 0x08000000)
+                u32.SetWindowPos(wt.HWND(hwnd), None, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010)
+            except Exception:
+                pass
+
+        if getattr(native, "InvokeRequired", False):
+            from System import Action
+            native.Invoke(Action(_apply))
+        else:
+            _apply()
+    except Exception:
+        pass
+
+
 class _WorkerApi:
     def __init__(self, worker: "GptSlotWorker"):
-        self.w = worker
+        self._w = worker  # private: pywebview must not walk worker -> win -> .NET objects
 
     def gwb_sleep(self, ms: int) -> bool:
         time.sleep(max(0.01, min(10.0, float(ms) / 1000.0)))
@@ -65,7 +91,7 @@ class _WorkerApi:
         return True
 
     def gwb_finish(self, job_id: str, payload_json: str) -> bool:
-        self.w.complete_pending(job_id, payload_json)
+        self._w.complete_pending(job_id, payload_json)
         return True
 
 
@@ -170,6 +196,10 @@ class GptSlotWorker:
                 if native is not None:
                     def _do():
                         try:
+                            hwnd = int(native.Handle.ToInt64())
+                            u32 = ctypes.WinDLL("user32", use_last_error=True)
+                            ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)
+                            u32.SetWindowLongW(wt.HWND(hwnd), -20, (ex & ~(0x00000080 | 0x08000000)) | 0x00040000)
                             native.Left = 140 + (self.slot % 4) * 30
                             native.Top = 100 + (self.slot % 4) * 25
                             native.Show()
@@ -290,7 +320,10 @@ def main():
         x=140 + (args.slot % 4) * 30 if args.show else -32000,
         y=100 + (args.slot % 4) * 25 if args.show else -32000,
         resizable=True,
-        hidden=not args.show,
+        # A *hidden* first window never initialises WebView2 on Windows, so `loaded` never fires and every
+        # evaluate_js() blocks forever (slot >= 1 timed out). Keep it "shown" but parked off-screen instead.
+        hidden=False,
+        focus=bool(args.show),
         js_api=worker._api,
         background_color="#0c0f12",
     )
@@ -316,6 +349,8 @@ def main():
 
     def _on_start():
         apply_dark_chrome(win, GPT_ICO)
+        if not args.show:
+            park_offscreen(win)
         worker.started.set()
         print(json.dumps({"ready": True, "port": port, "slot": args.slot}), flush=True)
 

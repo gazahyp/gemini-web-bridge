@@ -1195,13 +1195,9 @@ body.app-reloading { animation: winReloadOut .20s cubic-bezier(.4, 0, .2, 1) for
   transform-box: fill-box; transform-origin: center;
   opacity: 0; transform: scale(.68) translateY(16px);
 }
-.boot-logo .bp-ear-l {
-  transform-box: fill-box; transform-origin: 65% 90%;
-  opacity: 0; transform: translate(18px, 34px) scale(.35) rotate(16deg);
-}
-.boot-logo .bp-ear-r {
-  transform-box: fill-box; transform-origin: 35% 90%;
-  opacity: 0; transform: translate(-18px, 34px) scale(.35) rotate(-16deg);
+.boot-logo .bp-nodes circle {
+  transform-box: fill-box; transform-origin: center;
+  opacity: 0; transform: scale(0);
 }
 .boot-logo .bp-arc { stroke-dasharray: 290; stroke-dashoffset: 290; }
 .boot-logo .bp-p1, .boot-logo .bp-p2 { stroke-dasharray: 45; stroke-dashoffset: 45; }
@@ -1212,8 +1208,9 @@ body.app-reloading { animation: winReloadOut .20s cubic-bezier(.4, 0, .2, 1) for
 }
 
 .boot-splash.play .bp-tile { animation: bpTileIn .68s cubic-bezier(.16, 1.24, .36, 1) .06s forwards; }
-.boot-splash.play .bp-ear-l { animation: bpEarIn .62s cubic-bezier(.16, 1.28, .36, 1) .34s forwards; }
-.boot-splash.play .bp-ear-r { animation: bpEarIn .62s cubic-bezier(.16, 1.28, .36, 1) .48s forwards; }
+.boot-splash.play .bp-nodes circle { animation: bpNodeIn .46s cubic-bezier(.16, 1.45, .36, 1) .40s forwards, bootNodePulse 1.8s ease-in-out 2.1s infinite; }
+.boot-splash.play .bp-nodes circle:nth-child(2) { animation-delay: .50s, 2.35s; }
+.boot-splash.play .bp-nodes circle:nth-child(3) { animation-delay: .60s, 2.6s; }
 .boot-splash.play .bp-base { animation: bpDraw .52s ease-out .68s forwards; }
 .boot-splash.play .bp-p1 { animation: bpDraw .36s ease-out .90s forwards; }
 .boot-splash.play .bp-p2 { animation: bpDraw .36s ease-out 1.02s forwards; }
@@ -1226,7 +1223,11 @@ body.app-reloading { animation: winReloadOut .20s cubic-bezier(.4, 0, .2, 1) for
 
 @keyframes bootGlowPulse { 0%,100% { opacity: .68; transform: scale(.94); } 50% { opacity: 1; transform: scale(1.08); } }
 @keyframes bpTileIn { to { opacity: 1; transform: scale(1) translateY(0); } }
-@keyframes bpEarIn { to { opacity: 1; transform: translate(0, 0) scale(1) rotate(0deg); } }
+@keyframes bpNodeIn {
+  0% { opacity: 0; transform: scale(0); }
+  60% { opacity: 1; transform: scale(1.35); }
+  100% { opacity: .9; transform: scale(1); }
+}
 @keyframes bpDraw { to { stroke-dashoffset: 0; } }
 @keyframes bpSparkleIn { to { opacity: 1; transform: scale(1) rotate(0deg); } }
 @keyframes bpSparkleIdle { 0%,100% { transform: scale(1) rotate(0deg); } 50% { transform: scale(1.07) rotate(5deg); } }
@@ -1281,8 +1282,9 @@ body.app-reloading { animation: winReloadOut .20s cubic-bezier(.4, 0, .2, 1) for
 .boot-splash.play.fast .boot-ripple { animation: bootShockwave .55s cubic-bezier(.16, 1, .3, 1) .60s forwards; }
 .boot-splash.play.fast .boot-logo { animation: bootLogoFloat 3.8s ease-in-out .95s infinite; }
 .boot-splash.play.fast .bp-tile { animation: bpTileIn .34s cubic-bezier(.16, 1.24, .36, 1) .02s forwards; }
-.boot-splash.play.fast .bp-ear-l { animation: bpEarIn .30s cubic-bezier(.16, 1.28, .36, 1) .14s forwards; }
-.boot-splash.play.fast .bp-ear-r { animation: bpEarIn .30s cubic-bezier(.16, 1.28, .36, 1) .20s forwards; }
+.boot-splash.play.fast .bp-nodes circle { animation: bpNodeIn .26s cubic-bezier(.16, 1.45, .36, 1) .16s forwards, bootNodePulse 1.8s ease-in-out 1s infinite; }
+.boot-splash.play.fast .bp-nodes circle:nth-child(2) { animation-delay: .20s, 1.2s; }
+.boot-splash.play.fast .bp-nodes circle:nth-child(3) { animation-delay: .24s, 1.4s; }
 .boot-splash.play.fast .bp-base { animation: bpDraw .24s ease-out .28s forwards; }
 .boot-splash.play.fast .bp-p1 { animation: bpDraw .18s ease-out .40s forwards; }
 .boot-splash.play.fast .bp-p2 { animation: bpDraw .18s ease-out .46s forwards; }
@@ -1297,6 +1299,39 @@ body.app-reloading { animation: winReloadOut .20s cubic-bezier(.4, 0, .2, 1) for
 .boot-splash.play.fast .boot-steps { animation: bootFadeUp .28s cubic-bezier(.16, 1, .3, 1) .22s forwards; }
 
 @keyframes bootSheen { 0% { transform: translateX(-130%); } 55%, 100% { transform: translateX(130%); } }
+
+/* "Siap" moment: logo pops, second shockwave, progress turns green */
+.boot-splash.play.ready .boot-logo,
+.boot-splash.play.fast.ready .boot-logo { animation: bootReadyPop .42s cubic-bezier(.16, 1.4, .36, 1) both; }
+.boot-splash.play.ok .boot-ripple,
+.boot-splash.play.fast.ok .boot-ripple { animation: bootShockwave .7s cubic-bezier(.16, 1, .3, 1) forwards; border-color: rgba(110,231,183,.85); }
+.boot-splash.ok .boot-glow { background: radial-gradient(circle, rgba(52,211,153,.34), rgba(99,102,241,.18) 52%, transparent 72%); }
+.boot-splash.ok .boot-prog span { background: linear-gradient(90deg, #22c55e, #34d399, #22d3ee); box-shadow: 0 0 12px rgba(52,211,153,.7); }
+.boot-splash.ok .boot-sub { color: #86efac; }
+@keyframes bootReadyPop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.09); }
+  100% { transform: scale(1); }
+}
+
+/* Exit: content lifts & softly blurs out while the backdrop fades */
+.boot-splash.play.out .boot-core,
+.boot-splash.play.fast.out .boot-core { animation: bootCoreOut .42s cubic-bezier(.4, 0, .2, 1) forwards; }
+@keyframes bootCoreOut {
+  from { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
+  to { opacity: 0; transform: translateY(-14px) scale(1.04); filter: blur(4px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .boot-splash *, .boot-splash::before { animation-duration: .01ms !important; animation-iteration-count: 1 !important; animation-delay: 0s !important; }
+}
+
+/* quota ring is clickable: reload quota */
+#accounts .qring { cursor: pointer; transition: transform .18s cubic-bezier(.22, 1.3, .36, 1), filter .18s ease; }
+#accounts .qring:hover { transform: scale(1.1); filter: brightness(1.2); }
+#accounts .qring:active { transform: scale(.94); }
+#accounts .qring.q-reloading svg { animation: spin .9s linear infinite; }
+#accounts .qring.q-reloading b { opacity: .45; }
 .boot-step {
   display: flex; align-items: center; gap: 9px;
   font-size: 12px; color: var(--muted);
@@ -2720,42 +2755,33 @@ body.provider-gpt .amd-scan {
 }
 body.provider-gpt .amd-ep { color: #6ee7b7; }
 
-.gpt-card .acct-top { display: flex; align-items: center; gap: 10px; }
-.gpt-card .acct-info { flex: 1 1 auto; min-width: 0; }
-.gpt-card .acct-top-right { display: flex; align-items: center; gap: 6px; flex: none; }
-.gpt-card .name-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
-.gpt-card .acct-name { font: 600 12px/1.2 var(--font); color: var(--fg); }
-.gpt-card .mini-st { font-size: 10.5px; color: #6ee7b7; font-weight: 600; }
-.gpt-card.st-warn .mini-st { color: #fbbf24; }
-.gpt-card.st-off .mini-st { color: var(--muted); }
-.gpt-card .acct-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; }
-
-/* Exact Gemini-parity Mode Akun + Quota Ring + Icons for ChatGPT tab */
-#gptModeCard .mode-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
-#gptModeCard .mode-top-acts { display: flex; align-items: center; gap: 6px; }
-body.provider-gpt #gptModeSeg button.on {
-  background: linear-gradient(135deg, #10a37f, #159472);
-  color: #ffffff;
-  box-shadow: 0 4px 14px rgba(16,163,127,.35);
+/* ChatGPT tab = exact same components as Gemini; only the palette changes (emerald) */
+body.provider-gpt {
+  --blue: #10a37f;
+  --violet: #19c37d;
+  --grad: linear-gradient(135deg, #10a37f, #19c37d);
 }
-body.provider-gpt #gptPresetSeg button.on {
-  background: rgba(16,163,127,.22);
-  color: #e9fff7;
-  box-shadow: inset 0 0 0 1px rgba(25,195,125,.5);
+body.provider-gpt .seg button.active { box-shadow: 0 2px 10px rgba(16,163,127,.38); }
+body.provider-gpt .seg-thumb { box-shadow: 0 2px 12px rgba(16,163,127,.42); }
+body.provider-gpt .seg-thumb.is-busy { box-shadow: 0 2px 16px rgba(52,211,153,.5), 0 0 20px rgba(16,163,127,.35); }
+body.provider-gpt .preset-thumb {
+  background: linear-gradient(135deg, rgba(16,163,127,.34), rgba(52,211,153,.24));
+  border-color: rgba(25,195,125,.48);
+  box-shadow: 0 2px 10px rgba(16,163,127,.25);
 }
-.gpt-qring {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 22px; height: 22px; border-radius: 50%; font: 700 9.5px/1 var(--font);
-  border: 2px solid #10a37f; color: #6ee7b7; background: rgba(16,163,127,.12);
-}
-.gpt-card .swap-btn {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 22px; height: 22px; border-radius: 50%; border: 1px solid rgba(255,255,255,.1);
-  background: rgba(255,255,255,.04); color: var(--muted); cursor: pointer; font-size: 11px;
-}
-.gpt-card .swap-btn:hover { color: #e9fff7; border-color: rgba(25,195,125,.5); background: rgba(16,163,127,.18); }
-.gpt-card .act-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
-.gpt-card .act-btn svg { width: 12px; height: 12px; flex: none; }
+body.provider-gpt .mode-add-btn { border-color: rgba(25,195,125,.36); background: rgba(16,163,127,.13); color: #b7f5dc; }
+body.provider-gpt .mode-add-btn:hover:not(:disabled) { border-color: rgba(25,195,125,.6); background: rgba(16,163,127,.22); color: #ecfdf5; }
+body.provider-gpt .avatar { box-shadow: 0 4px 14px rgba(16,163,127,.35); }
+body.provider-gpt .acct-card.locked { border-color: rgba(25,195,125,.6); box-shadow: 0 0 0 1px rgba(16,163,127,.28), 0 8px 24px rgba(16,163,127,.14); }
+body.provider-gpt .card:hover .acct-name-fx:not(.t-ultra):not(.t-pro):not(.t-plus) { text-shadow: 0 0 5px rgba(52,211,153,.8), 0 0 11px rgba(16,163,127,.45); }
+body.provider-gpt .effort-menu.gpt-menu { border-color: rgba(25,195,125,.36); }
+body.provider-gpt .effort-menu.gpt-menu .effort-opt:hover { background: rgba(16,163,127,.15); border-color: rgba(25,195,125,.36); }
+body.provider-gpt .effort-menu.gpt-menu .effort-opt.cur { background: rgba(16,163,127,.14); border-color: rgba(25,195,125,.42); box-shadow: 0 2px 12px rgba(16,163,127,.16); }
+body.provider-gpt .effort-menu.gpt-menu .ef-chk { color: #34d399; }
+#gptAccounts .qring { cursor: pointer; transition: transform .18s cubic-bezier(.22, 1.3, .36, 1), filter .18s ease; }
+#gptAccounts .qring:hover { transform: scale(1.1); filter: brightness(1.2); }
+#gptAccounts .qring:active { transform: scale(.94); }
+#gptAccounts { position: relative; }
 
 /* Full Gemini-parity details & consistent ChatGPT emerald theme */
 body.provider-gpt .mode-add:hover {
@@ -2806,8 +2832,4 @@ body.provider-gpt .test-box:not(.fail) {
 body.provider-gpt .test-bar {
   background: linear-gradient(90deg, #10a37f, #34d399);
 }
-body.provider-gpt .acct-actions button.on {
-  border-color: rgba(25,195,125,.55);
-  background: rgba(16,163,127,.18);
-  color: #e9fff7;
-}
+body.provider-gpt .b-locked { background: rgba(16,163,127,.2); color: #8ff0c8; }

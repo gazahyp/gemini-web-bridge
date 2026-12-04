@@ -3,7 +3,11 @@
   // re-injection after an extension reload must win over the orphaned old script
   const GWB_VER = "2.49";
   const HAS_EXT = typeof chrome !== "undefined" && !!chrome.runtime?.id;
-  if (window.__gwbLoaded === GWB_VER) return;
+  if (window.__gwbLoaded === GWB_VER) {
+    // self-heal: another adapter may have replaced our native entry point on this Gemini page
+    if (window.__gwbGeminiHandle && window.__gwbWvHandle !== window.__gwbGeminiHandle) window.__gwbWvHandle = window.__gwbGeminiHandle;
+    return;
+  }
   window.__gwbLoaded = GWB_VER;
 
   const SEL = {
@@ -1538,6 +1542,7 @@
     })().then(send).catch((e) => send({ ok: false, error: String(e?.message || e) }));
     return true;
   };
+  window.__gwbGeminiHandle = window.__gwbWvHandle;
 
   // ---- Interactive Bridge Mode (only active inside user-opened WebView2 Gemini tabs)
   let interactiveEnabled = false;
