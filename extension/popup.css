@@ -2443,3 +2443,44 @@ html:has(body.cs-lock), body.cs-lock { overflow: hidden; }
 }
 .stats-rst:hover { color: var(--fg); transform: rotate(90deg); }
 .stats-rst svg { width: 11px; height: 11px; }
+
+.acct-effort-right { display: flex; align-items: center; gap: 6px; }
+.models-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  border: 1px solid rgba(255,255,255,.1); border-radius: 99px;
+  background: rgba(255,255,255,.04); color: var(--fg);
+  padding: 4px 10px; font: 600 10.8px/1 var(--font); cursor: pointer;
+  transition: background .18s ease, border-color .18s ease, transform .14s ease;
+}
+.models-btn:hover { background: rgba(124,140,255,.15); border-color: rgba(124,140,255,.45); transform: translateY(-1px); }
+.models-btn.on { background: rgba(124,140,255,.2); border-color: rgba(124,140,255,.55); color: #dbe4ff; }
+.models-btn.on .ef-chev { transform: rotate(180deg); }
+.acct-models-drawer {
+  margin-top: 8px; padding: 9px 10px; border-radius: 11px;
+  background: rgba(13,16,26,.78); border: 1px solid rgba(124,140,255,.22);
+  animation: fadeSlideIn .2s cubic-bezier(.22,1,.36,1);
+}
+.amd-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+  font-size: 10.5px; color: var(--muted); margin-bottom: 7px;
+}
+.amd-q { color: #9ec5ff; font-weight: 600; }
+.amd-grid { display: flex; flex-wrap: wrap; gap: 5px; }
+.amd-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  border: 1px solid rgba(255,255,255,.1); border-radius: 99px;
+  background: rgba(255,255,255,.04); color: var(--fg);
+  padding: 4px 8px; font: 600 10.2px/1 var(--font); cursor: pointer;
+  transition: transform .15s ease, background .18s ease, border-color .18s ease;
+}
+.amd-chip i { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+.amd-chip.ok i { background: #34c38f; box-shadow: 0 0 6px rgba(52,195,143,.6); }
+.amd-chip.ok:hover { transform: translateY(-1px); background: rgba(124,140,255,.16); border-color: rgba(124,140,255,.45); }
+.amd-chip.locked { opacity: .52; }
+.amd-chip.locked i { background: #f59e0b; }
+.amd-chip.copied { background: rgba(52,195,143,.22); border-color: rgba(52,195,143,.55); color: #8df3c9; animation: cfgPop .26s ease; }
+.amd-foot {
+  margin-top: 8px; padding-top: 7px; border-top: 1px solid rgba(255,255,255,.06);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.amd-ep { font: 500 10px/1.2 var(--mono, Consolas, monospace); color: #9ec5ff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

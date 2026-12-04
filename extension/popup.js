@@ -10,7 +10,8 @@ let testResults = {};
 let testTimers = {};
 const TEST_TTL_MS = 10000;
 let menuSlot = null; // slot whose account menu is open
-let effortMenuAcct = null; // account index whose effort menu is open
+let effortMenuAcct = null;
+let openModelsAcct = null; // account index whose effort menu is open
 let addMenuOpen = false;
 let connMenuOpen = false;
 let splashStart = Date.now();
@@ -1656,7 +1657,7 @@ function render() {
       const tr = testResults[a.index];
       const testSig = tr ? `${tr._shownAt}:${tr.ok}:${tr.secs}:${tr.tools}:${tr.text}:${tr.error}` : "";
       const qExpired = (a.quota?.items || []).some((it) => it?.reset && it.reset * 1000 <= Date.now() - 15000);
-      const coreSig = JSON.stringify([a.index, a.slot, a.email, a.photo || "", tier?.id || "", loadingAcct, a.state, a.enabled, acctEffort, locked, s.extension_online, s.needs_captcha, !!testing[a.index], a.stats.ok, a.stats.fail, a.stats.avg_s ?? null, a.stats.last_note || "", a.quota, qExpired, testSig]);
+      const coreSig = JSON.stringify([a.index, a.slot, a.email, a.photo || "", tier?.id || "", loadingAcct, a.state, a.enabled, acctEffort, openModelsAcct === a.index, locked, s.extension_online, s.needs_captcha, !!testing[a.index], a.stats.ok, a.stats.fail, a.stats.avg_s ?? null, a.stats.last_note || "", a.quota, qExpired, testSig]);
       if (el.dataset.sig !== coreSig && !tr?._leaving) {
         const shownName = displayEmail(a.email);
         const avInner = loadingAcct ? icon("loader", "spin") : avatarContent(a.photo, esc(a.email ? a.email[0].toUpperCase() : "?"));
@@ -1685,12 +1686,47 @@ function render() {
       </div>
       ${(() => {
         const efMeta = effortMeta(acctEffort);
+        const mOpen = openModelsAcct === a.index;
         return `<div class="acct-effort-row">
-          <span class="effort-lbl">${icon("sparkles")}<span>Effort penalaran</span></span>
-          <button type="button" class="effort-btn ${efMeta.cls}${effortMenuAcct === a.index ? " effort-open" : ""}" data-act="effort-menu" data-i="${a.index}" data-tip="Pilih tingkat penalaran default untuk akun ini">
-            <i class="ef-dot"></i><span>${esc(efMeta.label)}</span><span class="ef-chev">▾</span>
-          </button>
-        </div>`;
+          <span class="effort-lbl">${icon("sparkles")}<span>Effort &amp; Model</span></span>
+          <div class="acct-effort-right">
+            <button type="button" class="models-btn${mOpen ? " on" : ""}" data-act="acct-models" data-i="${a.index}" data-tip="Lihat model yang tersedia di akun ini">
+              <span>Model</span><span class="ef-chev">▾</span>
+            </button>
+            <button type="button" class="effort-btn ${efMeta.cls}${effortMenuAcct === a.index ? " effort-open" : ""}" data-act="effort-menu" data-i="${a.index}" data-tip="Pilih tingkat penalaran default untuk akun ini">
+              <i class="ef-dot"></i><span>${esc(efMeta.label)}</span><span class="ef-chev">▾</span>
+            </button>
+          </div>
+        </div>${mOpen ? (() => {
+          const paid = (a.tier_rank || 0) >= 2 || ["plus", "pro", "ultra"].includes(String(a.tier || "").toLowerCase());
+          const handle = a.email ? a.email.split("@")[0] : `u${a.index}`;
+          const mItems = [
+            { id: "gemini-web-auto", label: "Auto", ok: true },
+            { id: "gemini-web-hydrogen", label: "Hydrogen", ok: paid },
+            { id: "gemini-web-hydrogen-low", label: "Hydrogen Low", ok: paid },
+            { id: "gemini-web-hydrogen-medium", label: "Hydrogen Med", ok: paid },
+            { id: "gemini-web-hydrogen-high", label: "Hydrogen High", ok: paid },
+            { id: "gemini-web-neon", label: "Neon", ok: paid },
+            { id: "gemini-web-neon-low", label: "Neon Low", ok: paid },
+            { id: "gemini-web-neon-medium", label: "Neon Med", ok: paid },
+            { id: "gemini-web-neon-high", label: "Neon High", ok: paid },
+          ];
+          const qTxt = (a.quota?.items || []).map((it) => `${it.kind === "pro" ? "Pro" : "Flash"}: ${it.remaining ?? "?"}/${it.total ?? "?"}`).join(" · ");
+          const epUrl = `http://127.0.0.1:38480/a/u${a.index}/v1`;
+          return `<div class="acct-models-drawer">
+            <div class="amd-head">
+              <span>${paid ? `Tier ${esc((tier?.label || a.tier || "PRO").toUpperCase())} · Semua model terbuka` : "Tier FREE · Hanya Auto (Neon/Hydrogen terkunci)"}</span>
+              ${qTxt ? `<span class="amd-q">${esc(qTxt)}</span>` : ""}
+            </div>
+            <div class="amd-grid">
+              ${mItems.map((m) => `<button type="button" class="amd-chip ${m.ok ? "ok" : "locked"}" data-act="copy-model" data-model="${esc(m.id)}@${esc(handle)}" data-tip="${m.ok ? `Klik untuk salin ID: ${esc(m.id)}@${esc(handle)}` : "Akun Free: jatuh ke Otomatis"}"><i></i><span>${esc(m.label)}</span></button>`).join("")}
+            </div>
+            <div class="amd-foot">
+              <code class="amd-ep">${esc(epUrl)}</code>
+              <button type="button" class="mini-pill" data-act="copy-acct-ep" data-ep="${esc(epUrl)}" data-tip="Salin endpoint khusus akun ini">Salin URL</button>
+            </div>
+          </div>`;
+        })() : ""}`;
       })()}
       <div class="acct-actions">
         <button data-act="use" data-i="${a.index}" class="${locked ? "on" : ""}">${locked ? icon("sparkles") + "Auto" : icon("pin") + "Pakai"}</button>
@@ -2352,6 +2388,31 @@ document.addEventListener("click", async (ev) => {
         toast(r.ok ? `${labelOf(i)} dihentikan` : `Gagal stop ${labelOf(i)}`);
       } catch (_) { toast("Gagal stop: server mati"); }
       return refresh();
+    }
+    case "acct-models": {
+      openModelsAcct = openModelsAcct === i ? null : i;
+      render();
+      return;
+    }
+    case "copy-model": {
+      const mid = b.dataset.model || "";
+      if (mid) {
+        await navigator.clipboard.writeText(mid).catch(() => {});
+        b.classList.add("copied");
+        setTimeout(() => b.classList.remove("copied"), 1300);
+        toast(`Model ID disalin: ${mid}`);
+      }
+      return;
+    }
+    case "copy-acct-ep": {
+      const ep = b.dataset.ep || "";
+      if (ep) {
+        await navigator.clipboard.writeText(ep).catch(() => {});
+        b.classList.add("copied");
+        setTimeout(() => b.classList.remove("copied"), 1300);
+        toast(`Endpoint akun disalin: ${ep}`);
+      }
+      return;
     }
     case "reset-stats": {
       b.disabled = true;
