@@ -82,11 +82,25 @@
   </section>
 
   <section id="gptPanel" hidden>
-    <div class="toolbar gpt-toolbar">
-      <button type="button" class="mini-pill primary" id="gptAddBtn">+ Tambah Akun</button>
-      <button type="button" class="mini-pill" id="gptRefreshAllBtn">Cek Semua</button>
-      <button type="button" class="mini-pill" id="gptAutoBtn">Rotasi: Auto</button>
-    </div>
+    <section class="card" id="gptModeCard">
+      <div class="mode-top">
+        <div class="label">Mode akun</div>
+        <div class="mode-top-acts">
+          <button type="button" class="mini-pill" id="gptRefreshAllBtn">Cek</button>
+          <button type="button" class="add-acct-btn" id="gptAddBtn">+ Tambah (1/5)</button>
+        </div>
+      </div>
+      <div class="seg" id="gptModeSeg"></div>
+      <div class="hint" id="gptModeHint">Otomatis pilih akun ChatGPT siap + pindah kalau kena limit</div>
+      <div class="preset-row">
+        <span class="preset-lbl">Preset</span>
+        <div class="preset-seg" id="gptPresetSeg">
+          <button type="button" data-gpreset="fast">Cepat</button>
+          <button type="button" data-gpreset="balanced" class="on">Seimbang</button>
+          <button type="button" data-gpreset="think">Berpikir</button>
+        </div>
+      </div>
+    </section>
     <div class="gpt-note" id="gptNote" hidden></div>
     <div id="gptAccounts"></div>
   </section>

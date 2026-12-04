@@ -5303,6 +5303,7 @@ let openGptModelsAcct = null;
 let gptProbing = {};
 let gptTesting = {};
 let gptTestResults = {};
+let gptPreset = localStorage.getItem("gwb_gpt_preset") || "balanced";
 
 function renderGptPanel() {
   const g = state?.gpt || {};
@@ -5320,99 +5321,141 @@ function renderGptPanel() {
     dot.classList.toggle("warn", !!(g.needs_login || g.needs_captcha));
   }
   const gptMode = String(g.mode || "auto");
-  const autoBtn = $("#gptAutoBtn");
-  if (autoBtn) {
-    autoBtn.textContent = gptMode.startsWith("u") ? `Dipakai: #${Number(gptMode.slice(1)) + 1} (Reset Auto)` : "Rotasi: Auto";
-    autoBtn.classList.toggle("on", gptMode.startsWith("u"));
+  const addBtn = $("#gptAddBtn");
+  if (addBtn) addBtn.textContent = `+ Tambah (${accts.length}/5)`;
+
+  const modeSeg = $("#gptModeSeg");
+  const modeHint = $("#gptModeHint");
+  if (modeHint) {
+    modeHint.textContent = gptMode.startsWith("u")
+      ? `Pakai akun ChatGPT #${Number(gptMode.slice(1)) + 1} saja`
+      : "Otomatis pilih akun ChatGPT siap + pindah kalau kena limit";
   }
+  document.querySelectorAll("#gptPresetSeg button").forEach((b) => {
+    b.classList.toggle("on", b.dataset.gpreset === gptPreset);
+  });
 
   const wrap = $("#gptAccounts");
   if (!wrap) return;
   const aKey = JSON.stringify({
-    accts: accts.map((a) => [a.index, !!a.logged_in, a.name || "", a.email || "", a.tier || "", (a.models || []).length, a.enabled !== false, !!a.busy, a.cooldown_s || 0, a.stats?.ok || 0, a.error || ""]),
+    accts: accts.map((a) => [a.index, !!a.logged_in, a.name || "", a.email || "", a.tier || "", (a.models || []).length, a.enabled !== false, !!a.busy, a.cooldown_s || 0, a.stats?.ok || 0, a.stats?.chars_in || 0, a.stats?.chars_out || 0, a.error || ""]),
     open: openGptModelsAcct,
     probe: gptProbing,
     test: gptTesting,
     res: gptTestResults,
     mode: gptMode,
+    preset: gptPreset,
   });
   if (aKey === lastGptAcctsKey) return;
   lastGptAcctsKey = aKey;
+
+  if (modeSeg) {
+    const segHtml = [
+      `<button type="button" data-gmode="auto" class="${gptMode === "auto" ? "on" : ""}">✨ Auto</button>`,
+      ...accts.map((a) => {
+        const idx = Number(a.index || 0);
+        const shortName = (a.email ? a.email.split("@")[0] : (a.name || `gpt${idx + 1}`)).slice(0, 12);
+        return `<button type="button" data-gmode="u${idx}" class="${gptMode === `u${idx}` ? "on" : ""}">${esc(shortName)}</button>`;
+      }),
+    ].join("");
+    modeSeg.innerHTML = segHtml;
+    modeSeg.querySelectorAll("button[data-gmode]").forEach((b) => b.addEventListener("click", async () => {
+      await api("/ext/action", { action: "gpt_mode", mode: b.dataset.gmode });
+      if (typeof refresh === "function") await refresh();
+    }));
+  }
+
+  const icPin = typeof icon === "function" ? icon("pin", "ic") : "📌";
+  const icTab = typeof icon === "function" ? icon("link", "ic") : "↗";
+  const icChat = typeof icon === "function" ? icon("chat", "ic") : "💬";
+  const icTes = typeof icon === "function" ? icon("flask", "ic") : "🧪";
 
   wrap.innerHTML = accts.map((a) => {
     const idx = Number(a.index || 0);
     const enabled = a.enabled !== false;
     const isPinned = gptMode === `u${idx}`;
-    const name = a.name || `Akun ChatGPT #${idx + 1}`;
-    const email = a.email || (a.logged_in ? "Sesi ChatGPT aktif" : "Belum login — klik Tab untuk masuk");
-    const initials = (name.replace(/^Akun\s+/i, "").match(/\b\w/g) || ["G"]).slice(0, 2).join("").toUpperCase();
+    const shortTitle = a.email ? a.email.split("@")[0] : (a.name || `Akun #${idx + 1}`);
+    const email = a.email || (a.logged_in ? "Sesi ChatGPT aktif" : "Belum login — klik Tab");
+    const initials = (shortTitle.slice(0, 2) || "GX").toUpperCase();
     const tier = String(a.tier || "").toLowerCase();
     const tierPill = tier ? `<span class="tier-pill tier-${esc(tier)}">${esc(tier.toUpperCase())}</span>` : "";
-    const stText = !enabled ? "Nonaktif"
-      : a.busy ? "Sedang berjalan…"
-      : a.cooldown_s > 0 ? `Jeda ${a.cooldown_s}d`
-      : a.logged_in ? "Siap" : "Perlu Login";
+    const stText = !enabled ? "nonaktif"
+      : a.busy ? "bekerja"
+      : a.cooldown_s > 0 ? `jeda ${a.cooldown_s}d`
+      : a.logged_in ? "siap" : "login";
     const stCls = !enabled ? "st-off" : a.busy ? "st-busy" : a.cooldown_s > 0 ? "st-warn" : a.logged_in ? "st-ok" : "st-warn";
     const okCount = Number(a.stats?.ok || 0);
-    const tokIn = Math.round(Number(a.stats?.chars_in || 0) / 4);
-    const tokOut = Math.round(Number(a.stats?.chars_out || 0) / 4);
-    const tokTotal = tokIn + tokOut;
+    const tokTotal = Math.round((Number(a.stats?.chars_in || 0) + Number(a.stats?.chars_out || 0)) / 4);
     const tokStr = tokTotal >= 1000 ? `${(tokTotal / 1000).toFixed(1)}k tok` : `${tokTotal} tok`;
+    const qPct = a.cooldown_s > 0 ? Math.max(5, 100 - Math.round(a.cooldown_s / 18)) : (a.logged_in ? 100 : 0);
     const drawerOpen = openGptModelsAcct === idx;
     const rawModels = Array.isArray(a.models) && a.models.length
       ? a.models.filter((m) => !String(m).includes("reserved_gate"))
       : ["auto", "gpt-5", "gpt-5-thinking", "gpt-4o", "o3", "o4-mini"];
     const chipIds = rawModels.map((m) => (m === "auto" ? "gpt-web-auto" : m.startsWith("gpt-web-") ? m : `gpt-web-${m}`));
     const tr = gptTestResults[idx];
-    const tesLbl = gptTesting[idx] ? "Menguji…" : tr ? (tr.ok ? `OK (${tr.dt}s)` : "Gagal") : "Tes";
-    const upBtn = accts.length > 1 && idx !== accts[0].index ? `<button type="button" class="mini-pill" data-gpt-up="${idx}" title="Naikkan prioritas">↑</button>` : "";
-    const delBtn = idx > 0 ? `<button type="button" class="mini-pill danger" data-gpt-del="${idx}" title="Hapus akun #${idx + 1}">Hapus</button>` : "";
+    const tesLbl = gptTesting[idx] ? "Menguji…" : tr ? (tr.ok ? `OK ${tr.dt}s` : "Gagal") : "Tes";
+    const upBtn = accts.length > 1 && idx !== accts[0].index ? `<button type="button" class="swap-btn" data-gpt-up="${idx}" title="Naikkan prioritas">⇄</button>` : "";
+    const delBtn = idx > 0 ? `<button type="button" class="mini-pill danger" data-gpt-del="${idx}" title="Hapus akun #${idx + 1}">✕</button>` : "";
+    const modeLabel = gptPreset === "fast" ? "Cepat" : gptPreset === "think" ? "Berpikir" : "Auto";
 
     return `<section class="card acct-card gpt-card ${stCls}${isPinned ? " is-pinned" : ""}" data-gpt-acct="${idx}">
       <div class="acct-top">
         <div class="avatar gpt-av">${esc(initials)}<i></i></div>
         <div class="acct-info">
           <div class="name-row">
-            <span class="acct-name">${esc(name)}</span>
-            ${tierPill}
-            <span class="mini-st">${stText}</span>
+            <span class="acct-name">${esc(shortTitle)}</span>
+            <span class="gpt-qring" title="Sisa kuota ${qPct}%">${qPct}</span>
+            ${upBtn}${delBtn}
           </div>
-          <div class="email"><span class="mq">${esc(email)}</span></div>
-          <div class="meta">${okCount} ok · ${tokStr} · #${idx + 1}${isPinned ? " · Dipakai" : ""}</div>
+          <div class="name-row" style="margin-top:3px">
+            <span class="mini-st">${stText}</span>
+            ${tierPill}
+            <span class="meta">${okCount} ok · ${tokStr}</span>
+          </div>
         </div>
         <div class="acct-top-right">
-          ${upBtn}${delBtn}
           <label class="switch" title="Aktifkan / nonaktifkan akun ini"><input type="checkbox" data-gpt-toggle="${idx}" ${enabled ? "checked" : ""} /><span></span></label>
         </div>
       </div>
       <div class="acct-effort-row">
-        <span class="effort-lbl">Model tersedia (${chipIds.length})</span>
+        <span class="effort-lbl">✨ Effort &amp; Model</span>
         <div class="acct-effort-right">
           <button type="button" class="models-btn${drawerOpen ? " on" : ""}" data-gpt-models="${idx}">
             <span>Model</span><span class="ef-chev">▾</span>
+          </button>
+          <button type="button" class="models-btn" data-gpt-cycle-preset>
+            <span>• ${modeLabel}</span><span class="ef-chev">▾</span>
           </button>
         </div>
       </div>
       ${drawerOpen ? `<div class="acct-models-drawer">
         <div class="amd-head">
-          <span>Model aktif di akun #${idx + 1} (klik untuk salin)</span>
+          <span>Model tersedia di ${esc(shortTitle)} (${chipIds.length})</span>
           <button type="button" class="amd-scan" data-gpt-scan="${idx}" ${gptProbing[idx] ? "disabled" : ""}>${gptProbing[idx] ? "Memindai…" : "Scan ulang"}</button>
         </div>
         <div class="amd-grid">
           ${chipIds.map((id, i) => `<button type="button" class="amd-chip ok" style="--i:${i}" data-gpt-copy="${esc(id)}"><i></i><span>${esc(id)}</span></button>`).join("")}
         </div>
         <div class="amd-foot">
-          <span class="amd-ep">http://127.0.0.1:38480/v1</span>
+          <span class="amd-ep">${esc(email)} · :38480/v1</span>
         </div>
       </div>` : ""}
       <div class="acct-actions">
-        <button type="button" class="act-btn${isPinned ? " on" : ""}" data-gpt-pin="${idx}">${isPinned ? "Dipakai" : "Pakai"}</button>
-        <button type="button" class="act-btn" data-gpt-open="${idx}">Tab</button>
-        <button type="button" class="act-btn" data-gpt-scan="${idx}" ${gptProbing[idx] ? "disabled" : ""}>${gptProbing[idx] ? "Cek…" : "Cek"}</button>
-        <button type="button" class="act-btn" data-gpt-test="${idx}" ${gptTesting[idx] ? "disabled" : ""}>${tesLbl}</button>
+        <button type="button" class="act-btn${isPinned ? " on" : ""}" data-gpt-pin="${idx}">${icPin}<span>${isPinned ? "Dipakai" : "Pakai"}</span></button>
+        <button type="button" class="act-btn" data-gpt-open="${idx}">${icTab}<span>Tab</span></button>
+        <button type="button" class="act-btn" data-gpt-scan="${idx}" ${gptProbing[idx] ? "disabled" : ""}>${icChat}<span>${gptProbing[idx] ? "Cek…" : "Sesi"}</span></button>
+        <button type="button" class="act-btn" data-gpt-test="${idx}" ${gptTesting[idx] ? "disabled" : ""}>${icTes}<span>${tesLbl}</span></button>
       </div>
     </section>`;
   }).join("");
+
+  wrap.querySelectorAll("[data-gpt-cycle-preset]").forEach((b) => b.addEventListener("click", () => {
+    const order = ["balanced", "fast", "think"];
+    gptPreset = order[(order.indexOf(gptPreset) + 1) % order.length];
+    try { localStorage.setItem("gwb_gpt_preset", gptPreset); } catch (_) {}
+    renderGptPanel();
+  }));
 
   wrap.querySelectorAll("[data-gpt-toggle]").forEach((cb) => cb.addEventListener("change", async () => {
     const idx = Number(cb.dataset.gptToggle);
@@ -5505,6 +5548,14 @@ $("#gptRefreshAllBtn")?.addEventListener("click", async () => {
     toast("Semua akun ChatGPT diperbarui");
   } catch (e) { toast("Gagal cek: " + (e?.message || e)); }
   finally { if (btn) btn.disabled = false; }
+});
+
+document.querySelectorAll("#gptPresetSeg button[data-gpreset]").forEach((b) => {
+  b.addEventListener("click", () => {
+    gptPreset = b.dataset.gpreset || "balanced";
+    try { localStorage.setItem("gwb_gpt_preset", gptPreset); } catch (_) {}
+    renderGptPanel();
+  });
 });
 
 $("#gptAutoBtn")?.addEventListener("click", async () => {
