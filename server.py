@@ -3236,9 +3236,20 @@ def build_fitted_full_prompt(
     lean_mode: bool = False,
 ) -> tuple[str, list[dict]]:
     prompt = build_full_prompt(messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools, lean_mode=lean_mode)
-    if len(prompt) <= MAX_COMPOSER_CHARS:
+    if len(prompt) <= 16000:
         return prompt, []
     orig_len = len(prompt)
+
+    # Fast-path inline compaction above 16k chars so Gemini Web responds quickly without 30k+ char bloat
+    if orig_len <= MAX_COMPOSER_CHARS:
+        cand = build_full_prompt(
+            messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
+            max_recent_tool=8000, max_old_tool=350, include_skills=False, max_recent_turns=0, compact_tools=2, lean_mode=lean_mode,
+        )
+        if len(cand) < orig_len and len(cand) <= MAX_COMPOSER_CHARS:
+            log(f"prompt dipadatkan cepat: {orig_len} -> {len(cand)} chars")
+            return cand, []
+        return prompt, []
 
     # Pass 1: tighten older tool outputs and verbose tool schemas FIRST while keeping ALL conversation turns intact
     for r_cap, o_cap, r_turns, sk, ct in (
@@ -3917,6 +3928,8 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
                 raise RuntimeError(last_err)
             if res.get("limit"):
                 S.cooldown[acct] = time.time() + cd_secs
+            elif "tidak membalas" in last_err.lower() or "stream" in last_err.lower():
+                S.cooldown[acct] = max(S.cooldown.get(acct, 0), time.time() + 180)
             continue
         text = res.get("text") or ""
         media_items = res.get("media") or []

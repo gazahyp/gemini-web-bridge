@@ -10,6 +10,7 @@ let testResults = {};
 let testTimers = {};
 const TEST_TTL_MS = 10000;
 let menuSlot = null; // slot whose account menu is open
+let effortMenuAcct = null; // account index whose effort menu is open
 let addMenuOpen = false;
 let connMenuOpen = false;
 let splashStart = Date.now();
@@ -202,11 +203,54 @@ async function api(path, body, signal = null) {
   return r.json();
 }
 
+const EFFORT_OPTS = [
+  { val: "", label: "Auto", desc: "Ikut pengaturan model", cls: "ef-auto" },
+  { val: "low", label: "Rendah", desc: "Cepat & ringan", cls: "ef-low" },
+  { val: "medium", label: "Menengah", desc: "Kedalaman seimbang", cls: "ef-med" },
+  { val: "high", label: "Tinggi", desc: "Analisis mendalam", cls: "ef-high" },
+];
+function effortMeta(val) {
+  return EFFORT_OPTS.find((x) => x.val === (val || "")) || EFFORT_OPTS[0];
+}
+function closeEffortMenu() {
+  document.querySelectorAll(".effort-menu").forEach((m) => m.remove());
+  document.querySelectorAll(".effort-btn.effort-open").forEach((b) => b.classList.remove("effort-open"));
+  if (effortMenuAcct !== null) {
+    document.querySelectorAll(".card.menu-open").forEach((c) => c.classList.remove("menu-open"));
+    effortMenuAcct = null;
+  }
+}
+function openEffortMenu(acctIdx, btn) {
+  const wasSame = effortMenuAcct === acctIdx;
+  closeMenu();
+  if (wasSame) return;
+  const card = btn.closest(".card");
+  if (!card) return;
+  const curVal = (state?.settings?.account_efforts || {})[String(acctIdx)] || "";
+  effortMenuAcct = acctIdx;
+  card.classList.add("menu-open");
+  btn.classList.add("effort-open");
+  const m = document.createElement("div");
+  m.className = "effort-menu";
+  m.innerHTML = `<div class="menu-title">Tingkat Penalaran (${esc(labelOf(acctIdx))})</div>` +
+    EFFORT_OPTS.map((o, idx) => {
+      const cur = o.val === curVal;
+      return `<button type="button" class="effort-opt ${o.cls}${cur ? " cur" : ""}" style="--i:${idx}" data-effort-pick="${esc(o.val)}" data-acct="${acctIdx}">
+        <span class="ef-dot-lg"></span>
+        <span class="ef-txt"><b>${esc(o.label)}</b><small>${esc(o.desc)}</small></span>
+        ${cur ? `<span class="ef-chk">${icon("check")}</span>` : ""}
+      </button>`;
+    }).join("");
+  card.appendChild(m);
+}
+
 // ---------- account switch & add menu
 function closeMenu() {
-  document.querySelectorAll(".acct-menu").forEach((m) => m.remove());
-  document.querySelectorAll(".card.menu-open").forEach((c) => c.classList.remove("menu-open"));
+  document.querySelectorAll(".acct-menu, .effort-menu").forEach((m) => m.remove());
+  document.querySelectorAll(".effort-btn.effort-open").forEach((b) => b.classList.remove("effort-open"));
+  document.querySelectorAll(\".card.menu-open\").forEach((c) => c.classList.remove(\"menu-open\"));
   menuSlot = null;
+  effortMenuAcct = null;
   addMenuOpen = false;
   render();
 }
@@ -1600,16 +1644,19 @@ function render() {
             ${badgeHtml}
             ${tier ? `<span class="tier-pill tier-${tier.id}">${tier.label}</span>` : ""}
             ${locked ? '<span class="badge b-locked">dikunci</span>' : ""}
-            <span>${a.stats.ok} ok${a.stats.fail ? ` · ${a.stats.fail} gagal` : ""}</span>
-            <select class="acct-effort" data-effort="${a.index}" data-tip="Effort penalaran default untuk akun ini">
-              <option value=""${acctEffort === "" ? " selected" : ""}>Effort: Auto</option>
-              <option value="low"${acctEffort === "low" ? " selected" : ""}>Effort: Rendah</option>
-              <option value="medium"${acctEffort === "medium" ? " selected" : ""}>Effort: Menengah</option>
-              <option value="high"${acctEffort === "high" ? " selected" : ""}>Effort: Tinggi</option>
-            </select></div>
+            <span>${a.stats.ok} ok${a.stats.fail ? ` · ${a.stats.fail} gagal` : ""}</span></div>
         </div>
         <label class="switch sm" data-tip="Aktif/nonaktif di mode Auto"><input type="checkbox" ${a.enabled ? "checked" : ""} data-en="${a.index}"/><span></span></label>
       </div>
+      ${(() => {
+        const efMeta = effortMeta(acctEffort);
+        return `<div class="acct-effort-row">
+          <span class="effort-lbl">${icon("sparkles")}<span>Effort penalaran</span></span>
+          <button type="button" class="effort-btn ${efMeta.cls}${effortMenuAcct === a.index ? " effort-open" : ""}" data-act="effort-menu" data-i="${a.index}" data-tip="Pilih tingkat penalaran default untuk akun ini">
+            <i class="ef-dot"></i><span>${esc(efMeta.label)}</span><span class="ef-chev">▾</span>
+          </button>
+        </div>`;
+      })()}
       <div class="acct-actions">
         <button data-act="use" data-i="${a.index}" class="${locked ? "on" : ""}">${locked ? icon("sparkles") + "Auto" : icon("pin") + "Pakai"}</button>
         <button data-act="open" data-i="${a.index}">${icon("link")}Tab</button>
@@ -1999,8 +2046,20 @@ document.addEventListener("click", async (ev) => {
   if (connMenuOpen && !ev.target.closest("#connMenu") && !ev.target.closest("#conn")) closeConnMenu();
   if (attachMenuOpen && !ev.target.closest("#attachPickMenu") && !ev.target.closest("#hermesMic") && !ev.target.closest("#hermesAttachMore")) closeAttachMenu();
   const b = ev.target.closest("button");
-  if ((menuSlot !== null || addMenuOpen) && !ev.target.closest(".acct-menu") && b?.dataset.act !== "menu" && b?.id !== "addAcctBtn") { closeMenu(); if (!b) return; }
+  if ((menuSlot !== null || addMenuOpen || effortMenuAcct !== null) && !ev.target.closest(".acct-menu, .effort-menu") && b?.dataset.act !== "menu" && b?.dataset.act !== "effort-menu" && b?.id !== "addAcctBtn") { closeMenu(); if (!b) return; }
   if (!b) return;
+  if (b.dataset.act === "effort-menu") {
+    return openEffortMenu(Number(b.dataset.i), b);
+  }
+  if (b.dataset.effortPick !== undefined) {
+    const idx = Number(b.dataset.acct);
+    const val = b.dataset.effortPick;
+    const meta = effortMeta(val);
+    acctHoldUntil = Date.now() + 450;
+    closeEffortMenu();
+    await setSettings({ account_efforts: { [String(idx)]: val } }, `Effort ${labelOf(idx)}: ${meta.label}`);
+    return refresh();
+  }
   if (b.id === "addAcctBtn") {
     return addMenuOpen ? closeMenu() : openAddAccountMenu();
   }
