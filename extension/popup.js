@@ -11,7 +11,8 @@ let testTimers = {};
 const TEST_TTL_MS = 10000;
 let menuSlot = null; // slot whose account menu is open
 let effortMenuAcct = null;
-let openModelsAcct = null; // account index whose effort menu is open
+let openModelsAcct = null;
+let probingModes = {}; // account index whose effort menu is open
 let addMenuOpen = false;
 let connMenuOpen = false;
 let splashStart = Date.now();
@@ -1657,7 +1658,7 @@ function render() {
       const tr = testResults[a.index];
       const testSig = tr ? `${tr._shownAt}:${tr.ok}:${tr.secs}:${tr.tools}:${tr.text}:${tr.error}` : "";
       const qExpired = (a.quota?.items || []).some((it) => it?.reset && it.reset * 1000 <= Date.now() - 15000);
-      const coreSig = JSON.stringify([a.index, a.slot, a.email, a.photo || "", tier?.id || "", loadingAcct, a.state, a.enabled, acctEffort, openModelsAcct === a.index, locked, s.extension_online, s.needs_captcha, !!testing[a.index], a.stats.ok, a.stats.fail, a.stats.avg_s ?? null, a.stats.last_note || "", a.quota, qExpired, testSig]);
+      const coreSig = JSON.stringify([a.index, a.slot, a.email, a.photo || "", tier?.id || "", loadingAcct, a.state, a.enabled, acctEffort, openModelsAcct === a.index, !!probingModes[a.index], a.modes?.ts || 0, locked, s.extension_online, s.needs_captcha, !!testing[a.index], a.stats.ok, a.stats.fail, a.stats.avg_s ?? null, a.stats.last_note || "", a.quota, qExpired, testSig]);
       if (el.dataset.sig !== coreSig && !tr?._leaving) {
         const shownName = displayEmail(a.email);
         const avInner = loadingAcct ? icon("loader", "spin") : avatarContent(a.photo, esc(a.email ? a.email[0].toUpperCase() : "?"));
@@ -1698,28 +1699,43 @@ function render() {
             </button>
           </div>
         </div>${mOpen ? (() => {
-          const paid = (a.tier_rank || 0) >= 2 || ["plus", "pro", "ultra"].includes(String(a.tier || "").toLowerCase());
           const handle = a.email ? a.email.split("@")[0] : `u${a.index}`;
-          const mItems = [
-            { id: "gemini-web-auto", label: "Auto", ok: true },
-            { id: "gemini-web-hydrogen", label: "Hydrogen", ok: paid },
-            { id: "gemini-web-hydrogen-low", label: "Hydrogen Low", ok: paid },
-            { id: "gemini-web-hydrogen-medium", label: "Hydrogen Med", ok: paid },
-            { id: "gemini-web-hydrogen-high", label: "Hydrogen High", ok: paid },
-            { id: "gemini-web-neon", label: "Neon", ok: paid },
-            { id: "gemini-web-neon-low", label: "Neon Low", ok: paid },
-            { id: "gemini-web-neon-medium", label: "Neon Med", ok: paid },
-            { id: "gemini-web-neon-high", label: "Neon High", ok: paid },
-          ];
+          const probed = a.modes?.models;
+          const isProbing = !!probingModes[a.index];
+          let mItems = [];
+          if (Array.isArray(probed) && probed.length) {
+            for (const pm of probed) {
+              const baseId = `gemini-web-${pm.key}`;
+              mItems.push({ id: baseId, label: pm.label, ok: !!pm.unlocked, raw: pm.raw_label });
+              if (pm.unlocked && Array.isArray(pm.efforts) && pm.efforts.length) {
+                for (const ef of pm.efforts) {
+                  const efLbl = ef === "low" ? "Low" : ef === "medium" ? "Med" : "High";
+                  mItems.push({ id: `${baseId}-${ef}`, label: `${pm.label} ${efLbl}`, ok: true });
+                }
+              }
+            }
+          } else {
+            const paid = (a.tier_rank || 0) >= 2 || ["plus", "pro", "ultra"].includes(String(a.tier || "").toLowerCase());
+            mItems = [
+              { id: "gemini-web-auto", label: "Auto", ok: true },
+              { id: "gemini-web-hydrogen", label: "Hydrogen", ok: paid },
+              { id: "gemini-web-neon", label: "Neon", ok: paid },
+            ];
+          }
           const qTxt = (a.quota?.items || []).map((it) => `${it.kind === "pro" ? "Pro" : "Flash"}: ${it.remaining ?? "?"}/${it.total ?? "?"}`).join(" · ");
           const epUrl = `http://127.0.0.1:38480/a/u${a.index}/v1`;
+          const headTxt = isProbing
+            ? "Memindai model langsung dari akun…"
+            : probed
+            ? `Terdeteksi langsung · Tier ${esc((tier?.label || a.tier || "FREE").toUpperCase())}`
+            : `Estimasi tier ${esc((tier?.label || a.tier || "FREE").toUpperCase())} (belum di-scan)`;
           return `<div class="acct-models-drawer">
             <div class="amd-head">
-              <span>${paid ? `Tier ${esc((tier?.label || a.tier || "PRO").toUpperCase())} · Semua model terbuka` : "Tier FREE · Hanya Auto (Neon/Hydrogen terkunci)"}</span>
-              ${qTxt ? `<span class="amd-q">${esc(qTxt)}</span>` : ""}
+              <span>${headTxt}${qTxt ? ` · <b class="amd-q">${esc(qTxt)}</b>` : ""}</span>
+              <button type="button" class="amd-scan" data-act="probe-modes" data-i="${a.index}" ${isProbing || !s.extension_online ? "disabled" : ""} data-tip="Scan ulang model langsung dari tab Gemini akun ini">${isProbing ? icon("loader", "spin") : icon("refresh")}<span>${isProbing ? "Scan…" : "Scan"}</span></button>
             </div>
             <div class="amd-grid">
-              ${mItems.map((m, idx) => `<button type="button" class="amd-chip ${m.ok ? "ok" : "locked"}" style="--i:${idx}" data-act="copy-model" data-model="${esc(m.id)}@${esc(handle)}" data-tip="${m.ok ? `Klik untuk salin ID: ${esc(m.id)}@${esc(handle)}` : "Akun Free: jatuh ke Otomatis"}"><i></i><span>${esc(m.label)}</span></button>`).join("")}
+              ${mItems.map((m, idx) => `<button type="button" class="amd-chip ${m.ok ? "ok" : "locked"}" style="--i:${idx}" data-act="copy-model" data-model="${esc(m.id)}@${esc(handle)}" data-tip="${m.ok ? `Klik salin: ${esc(m.id)}@${esc(handle)}` : `${esc(m.raw || m.label)} — terkunci di akun ini`}"><i></i><span>${esc(m.label)}</span></button>`).join("")}
             </div>
             <div class="amd-foot">
               <code class="amd-ep">${esc(epUrl)}</code>
@@ -2401,9 +2417,29 @@ document.addEventListener("click", async (ev) => {
         openModelsAcct = null;
       } else {
         openModelsAcct = i;
+        const acctObj = (state?.accounts || []).find((x) => x.index === i);
+        if (acctObj && !acctObj.modes && state?.extension_online && !probingModes[i]) {
+          probingModes[i] = true;
+          api("/ext/action", { action: "probe_modes", account: i })
+            .then((r) => { if (r?.ok) toast(`Model ${labelOf(i)} terdeteksi`); })
+            .catch(() => {})
+            .finally(() => { probingModes[i] = false; refresh(); });
+        }
       }
       render();
       return;
+    }
+    case "probe-modes": {
+      if (probingModes[i]) return;
+      probingModes[i] = true;
+      render();
+      toast(`Memindai model ${labelOf(i)}…`);
+      try {
+        const r = await api("/ext/action", { action: "probe_modes", account: i });
+        toast(r?.ok ? `Model ${labelOf(i)} diperbarui` : (r?.error || "Gagal scan model"));
+      } catch (_) { toast("Gagal scan model"); }
+      probingModes[i] = false;
+      return refresh();
     }
     case "copy-model": {
       const mid = b.dataset.model || "";

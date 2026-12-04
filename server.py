@@ -1297,6 +1297,7 @@ async def status():
         accts.append({"slot": slot, "index": i, "email": a.get("email") or g.get("email"), "name": g.get("name"),
                       "photo": g.get("photo"), "tier": tier_val, "tier_rank": TIER_RANK.get(tier_val, 0),
                       "state": state, "enabled": acct_enabled(i), "quota": a.get("quota"),
+                      "modes": _get_account_modes(i),
                       "cooldown_s": max(0, round(cd)), "busy_s": round(now - S.running[i]) if i in S.running else 0,
                       "progress": S.progress.get(i) if i in S.running else None,
                       "stats": st_out})
@@ -1580,6 +1581,77 @@ def _ask_hermes_status_summary() -> dict[str, Any] | None:
         "updated_at": float(job.get("updated_at") or 0),
         "progress": _ask_live_progress(job),
     }
+
+
+ACCOUNT_MODES_FILE = HERE / "account_modes.json"
+_ACCOUNT_MODES_CACHE: dict[int, dict] | None = None
+
+
+def _load_account_modes() -> dict[int, dict]:
+    global _ACCOUNT_MODES_CACHE
+    if _ACCOUNT_MODES_CACHE is not None:
+        return _ACCOUNT_MODES_CACHE
+    out: dict[int, dict] = {}
+    try:
+        if ACCOUNT_MODES_FILE.exists():
+            raw = json.loads(ACCOUNT_MODES_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    if str(k).isdigit() and isinstance(v, dict):
+                        out[int(k)] = v
+    except Exception:
+        pass
+    _ACCOUNT_MODES_CACHE = out
+    return out
+
+
+def _get_account_modes(acct: int) -> dict | None:
+    return _load_account_modes().get(int(acct))
+
+
+def _save_account_modes(acct: int, parsed: dict):
+    cache = _load_account_modes()
+    cache[int(acct)] = parsed
+    try:
+        ACCOUNT_MODES_FILE.write_text(json.dumps({str(k): v for k, v in cache.items()}, indent=1, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _parse_mode_probe(res: dict) -> dict:
+    any_ids = res.get("anyIds") or []
+    sheets_txt = " ".join(str(x) for x in (res.get("sheets") or []))
+    efforts = []
+    if re.search(r"\b(?:rendah|low|fast)\b", sheets_txt, re.I):
+        efforts.append("low")
+    if re.search(r"\b(?:menengah|medium|balanced)\b", sheets_txt, re.I):
+        efforts.append("medium")
+    if re.search(r"\b(?:tinggi|high|thorough)\b", sheets_txt, re.I):
+        efforts.append("high")
+
+    models: list[dict] = []
+    for item in any_ids:
+        mid, _, lbl = str(item).partition(":")
+        unlocked = not mid.lower().startswith("upsell")
+        low_l = lbl.lower()
+        if "otomatis" in low_l or "auto" in low_l or "beradaptasi" in low_l:
+            key, name = "auto", "Auto"
+            m_eff = []
+        elif "hydrogen" in low_l or "sehari-hari" in low_l or "flash" in low_l:
+            key, name = "hydrogen", "Hydrogen"
+            m_eff = list(efforts) if unlocked else []
+        elif "neon" in low_l or "lebih dalam" in low_l or "thinking" in low_l or "pro" in low_l:
+            key, name = "neon", "Neon"
+            m_eff = list(efforts) if unlocked else []
+        elif "carbon" in low_l or "rumit" in low_l or "ultra" in low_l:
+            key, name = "carbon", "Carbon"
+            m_eff = list(efforts) if unlocked else []
+        else:
+            key = re.sub(r"[^a-z0-9]+", "-", low_l).strip("-")[:24] or mid[:16]
+            name = lbl.strip()[:28] or key
+            m_eff = list(efforts) if unlocked else []
+        models.append({"key": key, "label": name, "raw_label": lbl.strip(), "unlocked": unlocked, "efforts": m_eff})
+    return {"ts": int(time.time()), "models": models, "efforts": efforts}
 
 
 def _clients_setup_status() -> dict[str, bool]:
@@ -2416,6 +2488,10 @@ async def ext_action(req: Request):
             res = await run_job(acct, "", None, False, kind="modes")
         log(f"probe mode u{acct}:", json.dumps(res, ensure_ascii=False)[:1500])
         (HERE / "modes-probe.json").write_text(json.dumps(res, indent=1, ensure_ascii=False), encoding="utf-8")
+        if res.get("ok") and res.get("anyIds"):
+            parsed = _parse_mode_probe(res)
+            _save_account_modes(acct, parsed)
+            return {**res, "modes": parsed}
         return res
     if act == "test":
         S.last_activity = time.time()
@@ -4054,12 +4130,20 @@ def pick_account(model: str, sticky: int | None) -> list[int]:
     rr_pos = {a: idx for idx, a in enumerate(rr_rot)}
     qscores = {a: _acct_quota_score(a, model) for a in usable}
     gmap_pick = {g.get("index"): g for g in S.google_accounts}
-    need_paid = gemini_mode(model).get("model") in ("neon", "hydrogen")
+    req_mk = gemini_mode(model).get("model") or "auto"
+    need_paid = req_mk in ("neon", "hydrogen")
+    def _has_model_unlocked(a: int) -> bool:
+        pm = _get_account_modes(a)
+        if pm and pm.get("models"):
+            hit = next((m for m in pm["models"] if m.get("key") == req_mk), None)
+            if hit is not None:
+                return bool(hit.get("unlocked"))
+        return not need_paid or TIER_RANK.get(_infer_tier(S.accounts.get(a), gmap_pick.get(a)), 0) >= 2
     return sorted(
         usable,
         key=lambda a: (
             min(acct_fail_streak(a), 3) >= 2 or brain.is_cooling(a),  # akun bermasalah / diistirahatkan otak dicoba paling akhir
-            0 if (not need_paid or TIER_RANK.get(_infer_tier(S.accounts.get(a), gmap_pick.get(a)), 0) >= 2) else 1,
+            0 if _has_model_unlocked(a) else 1,
             1 if (acct_lock(a).locked() or getattr(S, "inflight", {}).get(a, 0) > 0) else 0,
             -qscores[a][0],
             -qscores[a][1],

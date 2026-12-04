@@ -2517,3 +2517,14 @@ html:has(body.cs-lock), body.cs-lock { overflow: hidden; }
   0%, 100% { box-shadow: 0 0 4px rgba(52,195,143,.5); }
   50% { box-shadow: 0 0 9px rgba(52,195,143,.95); }
 }
+
+.amd-scan {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+  border: 1px solid rgba(124,140,255,.32); border-radius: 99px;
+  background: rgba(124,140,255,.12); color: #cbd8ff;
+  padding: 2px 8px; font: 600 10px/1.2 var(--font); cursor: pointer;
+  transition: background .16s ease, transform .14s ease;
+}
+.amd-scan:hover:not(:disabled) { background: rgba(124,140,255,.24); transform: translateY(-1px); }
+.amd-scan:disabled { opacity: .6; cursor: wait; }
+.amd-scan svg { width: 10px; height: 10px; }
