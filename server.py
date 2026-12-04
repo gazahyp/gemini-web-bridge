@@ -1965,8 +1965,8 @@ async def ext_action(req: Request):
         return await _stop_account_now(acct)
     if act == "reset_acct_stats":
         if acct is not None:
-            S.stats[int(acct)] = {"ok": 0, "fail": 0, "tools": 0, "chars_in": 0, "chars_out": 0}
-            _save_stats()
+            S.stats[int(acct)] = {"ok": 0, "fail": 0, "tools": 0, "chars_in": 0, "chars_out": 0, "day": time.strftime("%Y-%m-%d")}
+            _save_activity()
             return {"ok": True, "account": int(acct)}
         return {"ok": False, "error": "Akun tidak valid"}
     if act == "stop_ask_hermes":
