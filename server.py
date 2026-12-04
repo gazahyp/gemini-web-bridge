@@ -4140,9 +4140,19 @@ def gpt_slots() -> list[int]:
     return out or [0]
 
 
+def gpt_acct_enabled(i: int) -> bool:
+    en = S.settings.get("gpt_enabled") or {}
+    return bool(en.get(str(i), True))
+
+
 def pick_gpt_accounts(sticky_acct: int | None = None) -> list[int]:
     now = time.time()
-    all_slots = gpt_slots()
+    all_slots = [i for i in gpt_slots() if gpt_acct_enabled(i)] or gpt_slots()
+    mode = str(S.settings.get("gpt_mode") or "auto")
+    if mode.startswith("u") and mode[1:].isdigit():
+        pinned = int(mode[1:])
+        if pinned in all_slots:
+            return [pinned] + [i for i in all_slots if i != pinned]
     ready = [i for i in all_slots if S.gpt_cooldown.get(i, 0) <= now]
     pool = ready or all_slots
     if len(pool) > 1:
