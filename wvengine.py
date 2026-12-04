@@ -336,6 +336,7 @@ class WebViewEngine:
 
     def __init__(self, content_js_path: Path, icon_ico: Path | None, log_fn, server_mod):
         self.content_js_path = content_js_path
+        self.chatgpt_content_js_path = content_js_path.parent / "chatgpt_content.js"
         self.icon_ico = icon_ico
         self.log = log_fn
         self.server = server_mod
@@ -350,6 +351,12 @@ class WebViewEngine:
         self.workers: dict[int, webview.Window] = {}
         self.worker_loaded: dict[int, threading.Event] = {}
         self.busy_accts: set[int] = set()
+        self._gpt_locks: dict[int, threading.Lock] = {}
+        self.gpt_workers: dict[int, webview.Window] = {}
+        self.gpt_worker_loaded: dict[int, threading.Event] = {}
+        self.gpt_busy_accts: set[int] = set()
+        self.gpt_needs_login = False
+        self.gpt_needs_captcha = False
 
         self.login_win: webview.Window | None = None
         self.login_loaded = threading.Event()
@@ -562,6 +569,173 @@ class WebViewEngine:
         except Exception as e:
             self.log("wvengine: gagal inject content.js:", repr(e))
             return False
+
+    def _inject_gpt(self, win: webview.Window) -> bool:
+        try:
+            src = _content_js_source(self.chatgpt_content_js_path)
+            win.evaluate_js(src)
+            return True
+        except Exception as e:
+            self.log("wvengine: gagal inject chatgpt_content.js:", repr(e))
+            return False
+
+    @staticmethod
+    def _is_chatgpt_host(url: str) -> bool:
+        try:
+            host = urllib.parse.urlsplit(str(url or "")).netloc.lower()
+            return host == "chatgpt.com" or host.endswith(".chatgpt.com") or host == "chat.openai.com"
+        except Exception:
+            return False
+
+    def _gpt_lock_for(self, acct: int) -> threading.Lock:
+        with self._global_lock:
+            if acct not in self._gpt_locks:
+                self._gpt_locks[acct] = threading.Lock()
+            return self._gpt_locks[acct]
+
+    def _wait_ready_gpt_tab(self, win: webview.Window, acct: int, timeout: float = 30.0) -> dict:
+        deadline = time.time() + timeout
+        while time.time() < deadline and not self.quitting:
+            url = ""
+            try:
+                url = win.get_current_url() or ""
+            except Exception:
+                pass
+            if self._is_chatgpt_host(url):
+                self._inject_gpt(win)
+                try:
+                    info = win.evaluate_js("window.__gwbWvHandle ? window.__gwbWvHandle({type:'GWB_PING'}) : null")
+                    if isinstance(info, dict):
+                        if info.get("challenge"):
+                            self.gpt_needs_captcha = True
+                            self.gpt_needs_login = False
+                            raise RuntimeError("ChatGPT meminta verifikasi Cloudflare — buka tab ChatGPT di aplikasi")
+                        if info.get("signedOut"):
+                            self.gpt_needs_login = True
+                            raise RuntimeError("Belum login akun ChatGPT — buka tab ChatGPT di aplikasi untuk login")
+                        if info.get("ready") and (info.get("hasInput") or (deadline - time.time() < 6.0)):
+                            self.gpt_needs_login = False
+                            self.gpt_needs_captcha = False
+                            return info
+                except RuntimeError:
+                    raise
+                except Exception:
+                    pass
+            elif "auth.openai.com" in url or "login" in url.lower():
+                self.gpt_needs_login = True
+                raise RuntimeError("Belum login akun ChatGPT — buka tab ChatGPT di aplikasi untuk login")
+            time.sleep(0.15)
+        raise RuntimeError("halaman ChatGPT di WebView2 lambat / belum siap")
+
+    def _ensure_gpt_worker(self, acct: int = 0, target_url: str | None = None, new_chat: bool = False, show: bool = False) -> webview.Window:
+        self.started.wait(timeout=15)
+        self.last_worker_use = time.time()
+        desired = target_url or "https://chatgpt.com/"
+        w = self.gpt_workers.get(acct)
+        ev = self.gpt_worker_loaded.get(acct)
+        created = False
+
+        if w is None:
+            ev = threading.Event()
+            self.gpt_worker_loaded[acct] = ev
+            want_hidden = not show and bool(self.server.S.settings.get("hidden_browser", True))
+            w = webview.create_window(
+                f"ChatGPT Worker u{acct}",
+                url=desired,
+                width=1160,
+                height=780,
+                x=-32000 if want_hidden else 120,
+                y=-32000 if want_hidden else 120,
+                resizable=True,
+                frameless=False,
+                on_top=False,
+                hidden=want_hidden,
+                js_api=self._api,
+                background_color="#0f1117",
+            )
+
+            def _on_close(_a=acct, _w=w):
+                if self.quitting or getattr(_w, "_gwb_destroying", False):
+                    return True
+                try:
+                    _w.hide()
+                    set_wv_mem_state(_w, low=True, suspend=True)
+                except Exception:
+                    pass
+                return False
+
+            def _on_loaded(_a=acct, _w=w, _ev=ev):
+                apply_dark_chrome(_w, self.icon_ico, toolwindow=True)
+                self._init_worker_webview(_w, 900 + _a)
+                self._inject_gpt(_w)
+                _ev.set()
+
+            w.events.before_show += lambda _w=w: (apply_dark_chrome(_w, self.icon_ico, toolwindow=True), set_wv_mem_state(_w, low=False, suspend=False))
+            w.events.closing += _on_close
+            w.events.loaded += _on_loaded
+            self.gpt_workers[acct] = w
+            created = True
+
+        if not created:
+            set_wv_mem_state(w, low=False, suspend=False)
+            try:
+                cur = (w.get_current_url() or "").split("?")[0]
+            except Exception:
+                cur = ""
+            same_base = cur.rstrip("/") == desired.split("?")[0].rstrip("/")
+            if new_chat and ("/c/" in cur or not same_base):
+                ev.clear()
+                w.load_url("https://chatgpt.com/")
+            elif (target_url and not same_base) or not self._is_chatgpt_host(cur):
+                ev.clear()
+                w.load_url(desired)
+            if show or not self.server.S.settings.get("hidden_browser", True):
+                try:
+                    restore_wv_onscreen(w)
+                    w.show()
+                except Exception:
+                    pass
+            else:
+                try:
+                    w.hide()
+                except Exception:
+                    pass
+
+        ev.wait(timeout=60 if created else 25)
+        self._wait_ready_gpt_tab(w, acct, timeout=60 if created else 25)
+        return w
+
+    def open_gpt_win(self, url: str | None = None):
+        desired = url or "https://chatgpt.com/"
+        self._open_view_window("gpt0", desired, x=140, y=100, reload_if_same=False)
+
+    def refresh_gpt_account(self, show: bool = False) -> dict:
+        with self._gpt_lock_for(0):
+            try:
+                w = self._ensure_gpt_worker(0, show=show)
+                res = self._call_any_js(w, {"type": "GWB_MODES"}, timeout=20.0)
+                if isinstance(res, dict) and res.get("ok"):
+                    self.server.S.gpt_account = {
+                        "logged_in": bool(res.get("loggedIn")),
+                        "email": res.get("email") or "",
+                        "name": res.get("name") or "",
+                        "tier": res.get("tier") or "",
+                        "current_model": res.get("currentModel") or "",
+                        "models": res.get("models") or [],
+                        "last_seen": time.time(),
+                        "error": "",
+                    }
+                    self.gpt_needs_login = not bool(res.get("loggedIn"))
+                    self.gpt_needs_captcha = False
+                    return {"ok": True, **self.server.S.gpt_account}
+                err = (res or {}).get("error") or "Gagal memeriksa akun ChatGPT"
+                self.server.S.gpt_account["error"] = err
+                return {"ok": False, "error": err}
+            except Exception as e:
+                err = str(e)
+                self.server.S.gpt_account["error"] = err
+                self.server.S.gpt_account["last_seen"] = time.time()
+                return {"ok": False, "error": err}
 
     @staticmethod
     def _is_gemini_host(url: str) -> bool:
@@ -1100,6 +1274,10 @@ class WebViewEngine:
             w = self.workers.pop(a, None)
             self.worker_loaded.pop(a, None)
             self._destroy_win(w)
+        for a in list(self.gpt_workers.keys()):
+            w = self.gpt_workers.pop(a, None)
+            self.gpt_worker_loaded.pop(a, None)
+            self._destroy_win(w)
         trim_process_ws()
         self.log(f"wvengine: worker ditidurkan ({reason}, 0 MB worker RAM)")
 
@@ -1424,9 +1602,21 @@ class WebViewEngine:
 
     def submit_job(self, job: dict, timeout: float = 900.0) -> dict:
         kind = job.get("kind", "run")
+        provider = str(job.get("provider") or "gemini").lower()
         acct = int(job.get("account", 0))
         if kind == "cmd":
             cmd = str(job.get("cmd") or "")
+            if cmd == "GWB_GPT_OPEN":
+                self.open_gpt_win(url=job.get("url"))
+                return {"id": job.get("id"), "ok": True}
+            if cmd == "GWB_GPT_REFRESH":
+                return {"id": job.get("id"), **self.refresh_gpt_account(show=bool(job.get("show")))}
+            if cmd == "GWB_GPT_STOP":
+                w = self.gpt_workers.get(acct)
+                self.gpt_busy_accts.discard(acct)
+                if w is not None:
+                    self._call_any_js(w, {"type": "GWB_STOP"}, timeout=4)
+                return {"id": job.get("id"), "ok": True}
             if cmd == "GWB_REGISTER":
                 self.refresh_accounts(fresh=bool(job.get("fresh")))
                 return {"id": job.get("id"), "ok": True}
@@ -1481,6 +1671,9 @@ class WebViewEngine:
                 self._inject(w)
             self.refresh_accounts(fresh=True)
             return {"id": job.get("id"), "ok": True}
+
+        if provider == "chatgpt":
+            return self._submit_gpt_job(job, timeout=timeout)
 
         self.sleeping = False
         self.server.S.sleeping = False
@@ -1596,12 +1789,57 @@ class WebViewEngine:
             if kind == "run":
                 self._trim_idle_workers(acct)
 
+    def _submit_gpt_job(self, job: dict, timeout: float = 900.0) -> dict:
+        kind = job.get("kind", "run")
+        acct = int(job.get("account", 0))
+        self.sleeping = False
+        self.server.S.sleeping = False
+        self.gpt_busy_accts.add(acct)
+        try:
+            with self._gpt_lock_for(acct):
+                show = not bool(self.server.S.settings.get("hidden_browser", True))
+                if kind == "run":
+                    self.server.set_progress(acct, "Membuka ChatGPT", "Memuat halaman chatgpt.com…", "prep")
+                w = self._ensure_gpt_worker(
+                    acct,
+                    target_url=None if kind in ("chats", "modes") else job.get("chatUrl"),
+                    new_chat=False if kind in ("chats", "modes") else bool(job.get("newChat")),
+                    show=show,
+                )
+                if kind == "modes":
+                    msg = {"id": job.get("id"), "type": "GWB_MODES"}
+                elif kind == "chats":
+                    msg = {"id": job.get("id"), "type": "GWB_CHATS", "limit": job.get("limit") or 200}
+                else:
+                    msg = {
+                        "id": job.get("id"),
+                        "type": "GWB_RUN",
+                        "text": job.get("text") or "",
+                        "mode": job.get("mode"),
+                        "images": job.get("images") or [],
+                    }
+                res = self._call_any_js(w, msg, timeout=timeout)
+                if not isinstance(res, dict):
+                    res = {"ok": False, "error": "respons worker ChatGPT tidak valid"}
+                if isinstance(res.get("media"), list) and res["media"]:
+                    self.server.set_progress(acct, "Mengunduh media hasil", "Menyimpan gambar dari ChatGPT…", "media")
+                    res["media"] = self._resolve_media_with_cookies(w, res["media"])
+                res["id"] = job.get("id")
+                return res
+        except Exception as e:
+            return {"id": job.get("id"), "ok": False, "error": str(e)}
+        finally:
+            self.gpt_busy_accts.discard(acct)
+            self.last_worker_use = time.time()
+            self.server.S.last_poll = self.last_worker_use
+
     def shutdown(self):
         self.quitting = True
         self.sleeping = True
-        for w in [self.login_win, *self.view_wins.values(), *self.workers.values()]:
+        for w in [self.login_win, *self.view_wins.values(), *self.workers.values(), *self.gpt_workers.values()]:
             self._destroy_win(w)
         self.workers.clear()
+        self.gpt_workers.clear()
         self.view_wins.clear()
         self.view_visible.clear()
         self.login_win = None

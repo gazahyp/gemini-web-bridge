@@ -1291,6 +1291,7 @@ function closeConnMenu() {
 
 function render() {
   const s = state;
+  try { if (typeof renderGptPanel === "function") renderGptPanel(); } catch (_) {}
   if (s === undefined) {
     setConnPill("memuat…", "", "Menghubungkan ke bridge…");
     $("#loginBanner").hidden = true;
@@ -5263,3 +5264,129 @@ function initAccountDrag() {
   });
   window.addEventListener("blur", () => { if (ses) finishDrag(true); });
 }
+
+// ---------- Multi-provider switcher (Gemini | ChatGPT | Claude soon)
+let activeProvider = localStorage.getItem("gwb_provider") || "gemini";
+if (activeProvider !== "chatgpt") activeProvider = "gemini";
+
+function applyProviderTab(prov) {
+  activeProvider = prov === "chatgpt" ? "chatgpt" : "gemini";
+  try { localStorage.setItem("gwb_provider", activeProvider); } catch (_) {}
+  document.body.classList.toggle("provider-gpt", activeProvider === "chatgpt");
+  const panel = $("#gptPanel");
+  if (panel) panel.hidden = activeProvider !== "chatgpt";
+  document.querySelectorAll("#providerTabs .ptab").forEach((b) => {
+    b.classList.toggle("on", b.dataset.prov === activeProvider);
+  });
+  const sub = $("#sub");
+  if (sub) sub.textContent = activeProvider === "chatgpt" ? "Hermes \u2194 ChatGPT Web" : "Hermes \u2194 Gemini";
+  renderGptPanel();
+}
+
+function renderGptPanel() {
+  const g = state?.gpt || {};
+  const dot = $("#gptTabDot");
+  if (dot) {
+    dot.classList.toggle("ok", !!g.logged_in && !g.needs_login && !g.needs_captcha);
+    dot.classList.toggle("warn", !!(g.needs_login || g.needs_captcha));
+  }
+  const pill = $("#gptStatePill");
+  if (pill) {
+    pill.textContent = g.busy ? "Sedang berjalan…"
+      : g.needs_captcha ? "Perlu Verifikasi"
+      : g.needs_login ? "Perlu Login"
+      : g.logged_in ? "Siap" : "Belum dicek";
+  }
+  const tierPill = $("#gptTierPill");
+  if (tierPill) {
+    const t = String(g.tier || "").toUpperCase();
+    tierPill.hidden = !t;
+    tierPill.textContent = t;
+  }
+  const sub = $("#gptSub");
+  if (sub) {
+    if (g.logged_in) {
+      const who = g.email || g.name || "Akun ChatGPT aktif";
+      const cur = g.current_model ? ` · Model tab: ${g.current_model}` : "";
+      sub.textContent = `${who}${cur}`;
+    } else if (g.error) {
+      sub.textContent = g.error;
+    } else {
+      sub.textContent = "Klik 'Buka Tab / Login' untuk masuk chatgpt.com, lalu 'Cek Akun'";
+    }
+  }
+  const grid = $("#gptModelsGrid");
+  if (grid) {
+    const ids = Array.isArray(g.models_api) && g.models_api.length
+      ? g.models_api
+      : ["gpt-web-auto", "gpt-web-5", "gpt-web-5-thinking", "gpt-web-4o", "gpt-web-o3", "gpt-web-o4-mini"];
+    grid.innerHTML = ids.map((id, i) =>
+      `<button type="button" class="amd-chip ok" style="--i:${i}" data-gpt-model="${id}"><i></i><span>${id}</span></button>`
+    ).join("");
+    grid.querySelectorAll("[data-gpt-model]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const m = btn.dataset.gptModel;
+        try { await navigator.clipboard.writeText(m); } catch (_) {}
+        btn.classList.add("copied");
+        toast(`Disalin: ${m}`);
+        setTimeout(() => btn.classList.remove("copied"), 1100);
+      });
+    });
+  }
+}
+
+document.querySelectorAll("#providerTabs .ptab[data-prov]").forEach((b) => {
+  b.addEventListener("click", () => {
+    if (!b.disabled) applyProviderTab(b.dataset.prov);
+  });
+});
+
+$("#gptOpenBtn")?.addEventListener("click", async () => {
+  try {
+    await api("/ext/action", { action: "gpt_open" });
+    toast("Tab ChatGPT dibuka — silakan login/verifikasi jika diminta");
+  } catch (e) {
+    toast("Gagal membuka tab ChatGPT: " + (e?.message || e));
+  }
+});
+
+$("#gptRefreshBtn")?.addEventListener("click", async () => {
+  const note = $("#gptNote");
+  const btn = $("#gptRefreshBtn");
+  if (btn) btn.disabled = true;
+  if (note) { note.hidden = false; note.classList.remove("err"); note.textContent = "Memeriksa akun & model ChatGPT…"; }
+  try {
+    const r = await api("/ext/action", { action: "gpt_refresh" });
+    if (r?.ok) {
+      if (note) note.textContent = `Terhubung: ${r.email || r.name || "ChatGPT"}${r.tier ? " (" + r.tier.toUpperCase() + ")" : ""}`;
+    } else {
+      if (note) { note.classList.add("err"); note.textContent = r?.error || "Belum login ChatGPT"; }
+    }
+    if (typeof refresh === "function") await refresh();
+  } catch (e) {
+    if (note) { note.hidden = false; note.classList.add("err"); note.textContent = e?.message || String(e); }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+$("#gptTestBtn")?.addEventListener("click", async () => {
+  const note = $("#gptNote");
+  const btn = $("#gptTestBtn");
+  if (btn) btn.disabled = true;
+  if (note) { note.hidden = false; note.classList.remove("err"); note.textContent = "Mengirim tes ke ChatGPT Web…"; }
+  try {
+    const r = await api("/ext/action", { action: "gpt_test" });
+    if (r?.ok) {
+      if (note) note.textContent = `Tes sukses (${r.dt}s): ${r.reply || "OK"}`;
+    } else {
+      if (note) { note.classList.add("err"); note.textContent = `Tes gagal (${r?.dt || 0}s): ${r?.error || "error"}`; }
+    }
+  } catch (e) {
+    if (note) { note.hidden = false; note.classList.add("err"); note.textContent = e?.message || String(e); }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+applyProviderTab(activeProvider);

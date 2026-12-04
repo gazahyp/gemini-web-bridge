@@ -87,6 +87,11 @@ class State:
         self.stream_sinks: dict[int, tuple[asyncio.AbstractEventLoop, asyncio.Queue, dict]] = {}  # acct -> SSE sink
         self.settings = load_settings()
         self.google_accounts: list[dict] = []  # all Google accounts signed in to Brave (ListAccounts)
+        self.gpt_account: dict = {
+            "logged_in": False, "email": "", "name": "", "tier": "",
+            "current_model": "", "models": [], "last_seen": 0.0, "error": "",
+        }
+        self.gpt_stats: dict = {"ok": 0, "fail": 0, "chars_in": 0, "chars_out": 0}
         self.last_activity = time.time()
         self.sleeping = False
 
@@ -1351,6 +1356,14 @@ async def status():
             "brain": brain.status(),
             "brain_alert": getattr(S, "brain_alert", None),
             "update": updater.get_status(),
+            "gpt": {
+                **S.gpt_account,
+                "needs_login": bool(getattr(eng, "gpt_needs_login", False)) if eng is not None else False,
+                "needs_captcha": bool(getattr(eng, "gpt_needs_captcha", False)) if eng is not None else False,
+                "busy": bool(getattr(eng, "gpt_busy_accts", None)) if eng is not None else False,
+                "stats": S.gpt_stats,
+                "models_api": gpt_base_model_ids(),
+            },
             "active_jobs": active_jobs,
             "ask_hermes": _ask_hermes_status_summary(),
             "extra_stats": S.stats.get(-1, {"ok": 0, "fail": 0, "tools": 0, "chars_in": 0, "chars_out": 0}),
@@ -2041,6 +2054,30 @@ async def ext_action(req: Request):
             _save_activity()
             return {"ok": True, "account": int(acct)}
         return {"ok": False, "error": "Akun tidak valid"}
+    if act == "gpt_open":
+        eng = active_engine()
+        if eng is None:
+            return {"ok": False, "error": "WebView2 engine tidak aktif"}
+        await asyncio.to_thread(eng.submit_job, {"id": f"gpto_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_GPT_OPEN", "url": data.get("url")}, 15)
+        return {"ok": True}
+    if act == "gpt_refresh":
+        eng = active_engine()
+        if eng is None:
+            return {"ok": False, "error": "WebView2 engine tidak aktif"}
+        res = await asyncio.to_thread(eng.submit_job, {"id": f"gptr_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_GPT_REFRESH", "show": bool(data.get("show"))}, 60)
+        return res
+    if act == "gpt_stop":
+        eng = active_engine()
+        if eng is not None:
+            await asyncio.to_thread(eng.submit_job, {"id": f"gpts_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_GPT_STOP", "account": 0}, 5)
+        return {"ok": True}
+    if act == "gpt_test":
+        t0 = time.time()
+        try:
+            text, _ = await _generate_gpt("gpt-web-auto", [{"role": "user", "content": "Balas singkat dengan tepat: OK"}], None, allow_local=False, allow_tools=False)
+            return {"ok": True, "reply": (text or "").strip()[:300], "dt": round(time.time() - t0, 2)}
+        except Exception as e:
+            return {"ok": False, "error": str(e), "dt": round(time.time() - t0, 2)}
     if act == "stop_ask_hermes":
         req_id = str(data.get("req_id") or "").strip()
         stopped_cli = await asyncio.to_thread(local_tools.stop_hermes, req_id)
@@ -2584,11 +2621,11 @@ async def ext_action(req: Request):
 
 async def run_job(account: int, text: str, chat_url: str | None, new_chat: bool, mode: str | None = None,
                   kind: str = "run", extra: dict | None = None, timeout: float = JOB_TIMEOUT,
-                  images: list[dict] | None = None) -> dict:
+                  images: list[dict] | None = None, provider: str = "gemini") -> dict:
     jid = uuid.uuid4().hex
     fut = asyncio.get_running_loop().create_future()
     S.pending[jid] = fut
-    job = {"id": jid, "account": account, "text": text, "chatUrl": chat_url, "newChat": new_chat,
+    job = {"id": jid, "account": account, "provider": provider, "text": text, "chatUrl": chat_url, "newChat": new_chat,
            "pinTabs": bool(S.settings.get("pin_tabs", True)), "lowRam": bool(S.settings.get("low_ram", True)),
            "noThoughtMs": int(S.settings.get("no_thought_timeout_s", 45) or 45) * 1000,
            "mode": mode, "kind": kind, "images": images or []}
@@ -4002,6 +4039,26 @@ def effective_mode(model: str, acct: int) -> dict | None:
     return out
 
 
+GPT_MODEL_IDS = ["gpt-web-auto", "gpt-web-5", "gpt-web-5-thinking", "gpt-web-4o", "gpt-web-o3", "gpt-web-o4-mini"]
+
+
+def is_gpt_model(model: str) -> bool:
+    base = (model or "").split("@", 1)[0].strip().lower()
+    return base == "gpt-web" or base.startswith("gpt-web-") or base == "chatgpt-web" or base.startswith("chatgpt-web-")
+
+
+def gpt_mode(model: str) -> dict | None:
+    base = (model or "").split("@", 1)[0].strip().lower()
+    if not is_gpt_model(base):
+        return None
+    suffix = re.sub(r"^(?:chat)?gpt-web-?", "", base) or "auto"
+    return {"model": suffix}
+
+
+def gpt_base_model_ids() -> list[str]:
+    return list(GPT_MODEL_IDS)
+
+
 def base_model_ids() -> list[str]:
     ids = [f"{DEFAULT_ALIAS}-auto"]
     for m in ("hydrogen", "neon"):
@@ -4615,6 +4672,81 @@ MAX_REFUSAL_RETRIES = 3
 TIMEOUT_ERR_PAT = re.compile(r"tidak membalas|timeout|lambat|belum siap|tidak siap|menu model|balasan kosong|stream.*macet|henti|silent|blank", re.I)
 
 
+async def _generate_gpt(
+    model: str,
+    messages: list[dict],
+    tools: list[dict] | None,
+    allow_local: bool = True,
+    allow_tools: bool = True,
+):
+    eng = active_engine()
+    if eng is None:
+        raise RuntimeError("ChatGPT Web membutuhkan WebView2 engine aktif")
+    if S.settings.get("paused"):
+        raise RuntimeError("bridge di-pause dari popup ekstensi")
+    S.last_activity = time.time()
+    S.sleeping = False
+
+    use_local = allow_tools and (not tools) and allow_local and _local_tools_enabled()
+    hashes = [_msg_hash(m) for m in messages]
+    conv = find_conv(hashes)
+    if conv and conv.get("provider") != "chatgpt":
+        conv = None
+    delta = messages[len(conv["hashes"]):] if conv else None
+    if conv and (int(conv.get("turns") or 1) >= 8 or any(m.get("role") == "assistant" for m in delta)):
+        conv, delta = None, None
+
+    cont = conv is not None and bool(conv.get("chat_url"))
+    if cont:
+        prompt, extra_files = build_fitted_delta_prompt(delta, tools, include_local=use_local, image_hint=False, allow_tools=allow_tools)
+        if not prompt.strip():
+            cont = False
+    if not cont:
+        prompt, extra_files = build_fitted_full_prompt(messages, tools, include_local=use_local, image_hint=False, allow_tools=allow_tools, lean_mode=False)
+    imgs = [*(await asyncio.to_thread(collect_images, delta if cont else messages)), *extra_files]
+
+    t0 = time.time()
+    res = await run_job(
+        0,
+        prompt,
+        conv["chat_url"] if cont else None,
+        not cont,
+        mode=gpt_mode(model),
+        images=imgs,
+        provider="chatgpt",
+    )
+    dt = time.time() - t0
+    if not res.get("ok"):
+        S.gpt_stats["fail"] = int(S.gpt_stats.get("fail") or 0) + 1
+        err = res.get("error") or "ChatGPT Web gagal"
+        raise RuntimeError(err)
+
+    text = res.get("text") or ""
+    media_items = res.get("media") or []
+    media_paths = await asyncio.to_thread(_save_outbound_media, media_items) if media_items else []
+    ext_names = {(t.get("function") or t).get("name") for t in (tools or [])} if allow_tools else set()
+    calls, clean = parse_tool_calls(text, ext_names) if ext_names else ([], text)
+    if media_paths:
+        clean = (clean.rstrip() + "\n\n" if clean.strip() else "") + "\n".join(f"MEDIA:{p}" for p in media_paths)
+
+    S.gpt_stats["ok"] = int(S.gpt_stats.get("ok") or 0) + 1
+    S.gpt_stats["chars_in"] = int(S.gpt_stats.get("chars_in") or 0) + len(prompt)
+    S.gpt_stats["chars_out"] = int(S.gpt_stats.get("chars_out") or 0) + len(clean)
+
+    cu = str(res.get("chatUrl") or "").split("?")[0].strip()
+    if cu and not calls:
+        new_hashes = [*hashes, _msg_hash({"role": "assistant", "content": clean})]
+        if cont and conv in S.convs:
+            conv["hashes"] = new_hashes
+            conv["turns"] = int(conv.get("turns") or 1) + 1
+            conv["chat_url"] = cu
+            conv["ts"] = time.time()
+        else:
+            S.convs.append({"hashes": new_hashes, "account": 0, "provider": "chatgpt", "chat_url": cu, "turns": 1, "ts": time.time()})
+        save_convs()
+    return clean, calls
+
+
 async def generate_resilient(
     model: str,
     messages: list[dict],
@@ -4623,6 +4755,8 @@ async def generate_resilient(
     force_local: bool = False,
     allow_tools: bool = True,
 ):
+    if is_gpt_model(model):
+        return await _generate_gpt(model, messages, tools, allow_local=allow_local, allow_tools=allow_tools)
     strict = bool(S.settings.get("strict_account", False))
     acct_sfx = ("@" + model.split("@", 1)[1]) if (strict and "@" in model) else ""
     same_model = model if strict else _strip_acct(model)
@@ -4747,18 +4881,25 @@ async def connectivity_qr(req: Request):
 
 def _model_list(ids):
     now = int(time.time())
-    return {"object": "list", "data": [{"id": i, "object": "model", "created": now, "owned_by": "gemini-web"} for i in ids]}
+    return {
+        "object": "list",
+        "data": [
+            {"id": i, "object": "model", "created": now, "owned_by": "chatgpt-web" if is_gpt_model(i) else "gemini-web"}
+            for i in ids
+        ],
+    }
 
 
 @app.get("/v1/models")
 async def models(full: int = 0):
     # default: rotating models only; per-account models live under /a/<akun>/v1 (one Hermes provider per akun)
-    return _model_list(catalog_ids() if full else base_model_ids())
+    base = (catalog_ids() if full else base_model_ids()) + gpt_base_model_ids()
+    return _model_list(base)
 
 
 @app.get("/a/{acct}/v1/models")
 async def models_acct(acct: str):
-    return _model_list(base_model_ids())
+    return _model_list(base_model_ids() + gpt_base_model_ids())
 
 
 @app.post("/a/{acct}/v1/chat/completions")

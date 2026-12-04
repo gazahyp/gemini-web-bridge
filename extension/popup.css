@@ -2528,3 +2528,51 @@ html:has(body.cs-lock), body.cs-lock { overflow: hidden; }
 .amd-scan:hover:not(:disabled) { background: rgba(124,140,255,.24); transform: translateY(-1px); }
 .amd-scan:disabled { opacity: .6; cursor: wait; }
 .amd-scan svg { width: 10px; height: 10px; }
+
+
+/* Provider Switcher Tabs & ChatGPT Web Panel */
+.provider-tabs {
+  display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px;
+  margin: 0 0 10px; padding: 4px; border-radius: 12px;
+  background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.08);
+}
+.ptab {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: 0; border-radius: 9px; padding: 7px 8px;
+  background: transparent; color: var(--muted);
+  font: 600 11.5px/1 var(--font); cursor: pointer;
+  transition: background .18s ease, color .18s ease, transform .14s ease;
+}
+.ptab:hover:not(:disabled) { color: var(--fg); background: rgba(255,255,255,.05); }
+.ptab.on {
+  background: linear-gradient(135deg, rgba(108,140,255,.24), rgba(155,114,203,.22));
+  color: #f3f6ff; box-shadow: inset 0 0 0 1px rgba(124,140,255,.45);
+}
+.ptab.soon { opacity: .55; cursor: not-allowed; }
+.ptab-dot { width: 7px; height: 7px; border-radius: 50%; background: #64748b; }
+.ptab-dot.ok { background: #34c38f; box-shadow: 0 0 6px rgba(52,195,143,.7); }
+.ptab-dot.warn { background: #f59e0b; box-shadow: 0 0 6px rgba(245,158,11,.7); }
+.ptab-soon {
+  font-size: 9px; padding: 2px 5px; border-radius: 99px;
+  background: rgba(255,255,255,.08); color: var(--muted); font-weight: 600;
+}
+
+body.provider-gpt #accounts,
+body.provider-gpt .toolbar,
+body.provider-gpt #clientSetupCard,
+body.provider-gpt #modeCard,
+body.provider-gpt #toolsCard { display: none !important; }
+body.provider-gpt #gptPanel { display: block !important; }
+
+.gpt-panel { display: flex; flex-direction: column; gap: 10px; }
+.gpt-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.gpt-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.gpt-actions .btn { flex: 1 1 auto; min-width: 90px; }
+.gpt-note {
+  margin-top: 8px; padding: 7px 9px; border-radius: 9px; font-size: 11px;
+  background: rgba(124,140,255,.1); border: 1px solid rgba(124,140,255,.28); color: #dbe4ff;
+}
+.gpt-note.err { background: rgba(239,91,107,.12); border-color: rgba(239,91,107,.32); color: #ffb4be; }
+.gpt-models-wrap { margin-top: 10px; padding-top: 9px; border-top: 1px solid rgba(255,255,255,.06); }
+.gpt-models-title { font-size: 10.5px; color: var(--muted); font-weight: 600; margin-bottom: 7px; }
+.gpt-ep { margin-top: 8px; font-size: 10.5px; }

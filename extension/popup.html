@@ -65,6 +65,12 @@
     </div>
   </header>
 
+  <nav class="provider-tabs" id="providerTabs" aria-label="Provider AI">
+    <button type="button" class="ptab on" data-prov="gemini"><span class="ptab-dot ok"></span>Gemini</button>
+    <button type="button" class="ptab" data-prov="chatgpt"><span class="ptab-dot" id="gptTabDot"></span>ChatGPT</button>
+    <button type="button" class="ptab soon" data-prov="claude" disabled title="Segera hadir">Claude <span class="ptab-soon">Segera</span></button>
+  </nav>
+
   <section class="card row">
     <div class="bridge-info">
       <div class="label">Bridge</div>
@@ -75,6 +81,27 @@
       <button class="sync-btn" id="syncHermes" data-tip="Sinkronkan ke Hermes" aria-label="Sinkronkan ke Hermes"></button>
       <label class="switch"><input type="checkbox" id="active" /><span></span></label>
     </div>
+  </section>
+
+  <section class="card gpt-panel" id="gptPanel" hidden>
+    <div class="gpt-head">
+      <div>
+        <div class="label">ChatGPT Web <span class="tier-pill" id="gptTierPill" hidden></span></div>
+        <div class="hint" id="gptSub">Belum terhubung — buka tab ChatGPT untuk login</div>
+      </div>
+      <span class="pill" id="gptStatePill">Siap</span>
+    </div>
+    <div class="gpt-actions">
+      <button type="button" class="btn primary" id="gptOpenBtn">Buka Tab / Login</button>
+      <button type="button" class="btn" id="gptRefreshBtn">Cek Akun</button>
+      <button type="button" class="btn" id="gptTestBtn">Tes ChatGPT</button>
+    </div>
+    <div class="gpt-note" id="gptNote" hidden></div>
+    <div class="gpt-models-wrap">
+      <div class="gpt-models-title">Model GPT Web (klik untuk salin ID)</div>
+      <div class="amd-grid" id="gptModelsGrid"></div>
+    </div>
+    <div class="hint gpt-ep">Endpoint sama: <code>http://127.0.0.1:38480/v1</code></div>
   </section>
 
   <section class="card crash-banner" id="crashBanner" hidden>
