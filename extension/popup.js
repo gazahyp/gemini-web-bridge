@@ -5372,12 +5372,14 @@ function applyProviderTab(prov) {
     document.body.classList.remove("prov-anim");
     void document.body.offsetWidth;
     document.body.classList.add("prov-anim");
-    setTimeout(() => document.body.classList.remove("prov-anim"), 320);
+    clearTimeout(window.__provAnimT);
+    window.__provAnimT = setTimeout(() => document.body.classList.remove("prov-anim"), 440);
   }
   const panel = $("#gptPanel");
   if (panel) panel.hidden = activeProvider !== "chatgpt";
   const claudePanel = $("#claudePanel");
   if (claudePanel) claudePanel.hidden = activeProvider !== "claude";
+  const logoBtn = $("#logoBtn");
   const logoImg = $("#logoBtn img.logo");
   if (logoImg) {
     const nextSrc = activeProvider === "chatgpt"
@@ -5385,7 +5387,19 @@ function applyProviderTab(prov) {
       : activeProvider === "claude"
         ? "icons/claude-48.png"
         : "icons/gemini-48.png";
-    if (logoImg.getAttribute("src") !== nextSrc) logoImg.setAttribute("src", nextSrc);
+    if (changed && logoBtn) {
+      logoBtn.classList.remove("switching");
+      void logoBtn.offsetWidth;
+      logoBtn.classList.add("switching");
+      clearTimeout(window.__logoSwapT);
+      clearTimeout(window.__logoAnimT);
+      window.__logoSwapT = setTimeout(() => {
+        if (logoImg.getAttribute("src") !== nextSrc) logoImg.setAttribute("src", nextSrc);
+      }, 115);
+      window.__logoAnimT = setTimeout(() => logoBtn.classList.remove("switching"), 540);
+    } else if (logoImg.getAttribute("src") !== nextSrc) {
+      logoImg.setAttribute("src", nextSrc);
+    }
   }
   document.querySelectorAll("#providerTabs .ptab").forEach((b) => {
     b.classList.toggle("on", b.dataset.prov === activeProvider);
