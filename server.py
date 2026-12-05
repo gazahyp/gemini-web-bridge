@@ -4040,6 +4040,12 @@ def _clean_user_intent_text(txt: str) -> str:
     return s.strip()
 
 
+_NEG_IMG_PAT = re.compile(
+    r"\b(?:jangan|tak\s+usah|tidak\s+(?:usah|perlu)|ga\s+usah|gak\s+usah|nggak\s+usah|tanpa|bukan|don'?t|do\s+not|no|without)\b.{0,20}?\b(?:buat(?:in|kan)?|bikin(?:in|kan)?|gambar(?:in|kan)?|create|generate|draw|make)\b.{0,25}?\b(?:gambar|foto|ilustrasi|image|picture|photo)\b",
+    re.I,
+)
+
+
 def _image_gen_state(messages: list[dict]) -> tuple[bool, bool]:
     """Return (want_image_gen, has_subject) inspecting clean user turns without injected metadata."""
     user_msgs = [m for m in messages if m.get("role") == "user"]
@@ -4048,6 +4054,8 @@ def _image_gen_state(messages: list[dict]) -> tuple[bool, bool]:
     users = [_clean_user_intent_text(_content_to_text(m.get("content"))) for m in user_msgs]
     last_u = users[-1]
     if not last_u:
+        return False, False
+    if _NEG_IMG_PAT.search(last_u):
         return False, False
     if _msg_has_media(user_msgs[-1]) and not (IMAGE_GEN_INTENT_PAT.search(last_u) and _EDIT_IMG_PAT.search(last_u)):
         return False, False
