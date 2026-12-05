@@ -1349,7 +1349,11 @@ function render() {
   renderBootSplash(s);
   const engName = (s.engine_mode || s.engine) === "brave" ? "Brave" : "WebView2";
   const subEl = $("#sub");
-  if (subEl) subEl.textContent = activeProvider === "chatgpt" ? `ChatGPT Web · ${engName}` : `Hermes ↔ Gemini · ${engName}`;
+  if (subEl) subEl.textContent = activeProvider === "chatgpt"
+    ? `Hermes ↔ ChatGPT · ${engName}`
+    : activeProvider === "claude"
+      ? `Hermes ↔ Claude · ${engName}`
+      : `Hermes ↔ Gemini · ${engName}`;
   if (s.settings.paused) {
     setConnPill("dijeda", "warn", `Dijeda · Engine: ${engName} · klik untuk ganti mode`);
   } else if (s.browser_sleeping) {
@@ -5406,7 +5410,11 @@ function applyProviderTab(prov) {
   });
   const sub = $("#sub");
   const engName = (state?.engine_mode || state?.engine) === "brave" ? "Brave" : "WebView2";
-  if (sub) sub.textContent = activeProvider === "chatgpt" ? `ChatGPT Web · ${engName}` : activeProvider === "claude" ? `Claude Web · ${engName}` : `Hermes ↔ Gemini · ${engName}`;
+  if (sub) sub.textContent = activeProvider === "chatgpt"
+    ? `Hermes ↔ ChatGPT · ${engName}`
+    : activeProvider === "claude"
+      ? `Hermes ↔ Claude · ${engName}`
+      : `Hermes ↔ Gemini · ${engName}`;
   lastGptAcctsKey = "";
   if (changed && state) { try { render(); } catch (_) {} }
   renderGptPanel();
