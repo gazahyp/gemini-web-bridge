@@ -18,11 +18,12 @@
         <defs>
           <linearGradient id="gwbTileGrad" x1="28" y1="28" x2="484" y2="484" gradientUnits="userSpaceOnUse">
             <stop offset="0%" stop-color="#3b82f6" />
-            <stop offset="50%" stop-color="#8b5cf6" />
+            <stop offset="35%" stop-color="#8b5cf6" />
+            <stop offset="68%" stop-color="#ea580c" />
             <stop offset="100%" stop-color="#10a37f" />
           </linearGradient>
           <filter id="gwbStarGlow" x="-30%" y="-30%" width="160%" height="160%">
-            <feDropShadow dx="0" dy="0" stdDeviation="12" flood-color="#ffffff" flood-opacity="0.75" />
+            <feDropShadow dx="0" dy="0" stdDeviation="10" flood-color="#ffffff" flood-opacity="0.7" />
           </filter>
         </defs>
         <rect class="bp-tile" x="28" y="28" width="456" height="456" rx="112" fill="url(#gwbTileGrad)" />
@@ -33,12 +34,31 @@
           <line class="bp-base" x1="108" y1="435" x2="404" y2="435" stroke-width="22" />
         </g>
         <g class="bp-nodes" fill="#ffffff" fill-opacity="0.9">
-          <circle cx="136" cy="155" r="16" />
-          <circle cx="376" cy="155" r="16" />
-          <circle cx="256" cy="82" r="16" />
+          <circle cx="166" cy="92" r="12" />
+          <circle cx="346" cy="92" r="12" />
+          <circle cx="256" cy="176" r="10" />
         </g>
-        <path class="bp-sparkle" filter="url(#gwbStarGlow)" fill="#ffffff"
-          d="M 256 105 Q 256 215 366 215 Q 256 215 256 325 Q 256 215 146 215 Q 256 215 256 105 Z" />
+        <g class="bp-sparkle" filter="url(#gwbStarGlow)">
+          <!-- Gemini 4-point star (top-left) -->
+          <path fill="#ffffff" d="M 166 96 Q 166 154 224 154 Q 166 154 166 212 Q 166 154 108 154 Q 166 154 166 96 Z" />
+          <!-- Claude sunburst (top-right) -->
+          <g stroke="#ffffff" stroke-width="12" stroke-linecap="round">
+            <line x1="346" y1="104" x2="346" y2="204" />
+            <line x1="296" y1="154" x2="396" y2="154" />
+            <line x1="311" y1="119" x2="381" y2="189" />
+            <line x1="381" y1="119" x2="311" y2="189" />
+          </g>
+          <circle cx="346" cy="154" r="16" fill="#ffffff" />
+          <!-- ChatGPT 6-petal rosette (center-lower) -->
+          <g stroke="#ffffff" stroke-width="9" fill="none">
+            <circle cx="256" cy="214" r="20" />
+            <circle cx="277" cy="226" r="20" />
+            <circle cx="277" cy="250" r="20" />
+            <circle cx="256" cy="262" r="20" />
+            <circle cx="235" cy="250" r="20" />
+            <circle cx="235" cy="226" r="20" />
+          </g>
+        </g>
       </svg>
       </div>
       <div class="boot-brand">

@@ -340,7 +340,9 @@ class WebViewEngine:
         self.content_js_path = content_js_path
         self.chatgpt_content_js_path = content_js_path.parent / "chatgpt_content.js"
         self.icon_ico = icon_ico
+        self.gemini_icon_ico = content_js_path.parent / "icons" / "gemini.ico"
         self.gpt_icon_ico = content_js_path.parent / "icons" / "gpt.ico"
+        self.claude_icon_ico = content_js_path.parent / "icons" / "claude.ico"
         self.log = log_fn
         self.server = server_mod
 
@@ -1106,12 +1108,13 @@ class WebViewEngine:
                 return False
 
             def _on_loaded(_a=acct, _w=w, _ev=ev):
-                apply_dark_chrome(_w, self.icon_ico, toolwindow=True)
+                gem_ico = self.gemini_icon_ico if self.gemini_icon_ico.exists() else self.icon_ico
+                apply_dark_chrome(_w, gem_ico, toolwindow=True)
                 self._init_worker_webview(_w, _a)
                 self._inject(_w)
                 _ev.set()
 
-            w.events.before_show += lambda _w=w: (apply_dark_chrome(_w, self.icon_ico, toolwindow=True), set_wv_mem_state(_w, low=False, suspend=False))
+            w.events.before_show += lambda _w=w: (apply_dark_chrome(_w, self.gemini_icon_ico if self.gemini_icon_ico.exists() else self.icon_ico, toolwindow=True), set_wv_mem_state(_w, low=False, suspend=False))
             w.events.closing += _on_close
             w.events.loaded += _on_loaded
             self.workers[acct] = w
@@ -1361,9 +1364,15 @@ class WebViewEngine:
                     threading.Thread(target=_after_view_close, daemon=True).start()
                     return False
 
+                def _ico_for_key(_k: str):
+                    if _k.startswith("gpt") and self.gpt_icon_ico.exists():
+                        return self.gpt_icon_ico
+                    if _k.startswith("claude") and self.claude_icon_ico.exists():
+                        return self.claude_icon_ico
+                    return self.gemini_icon_ico if self.gemini_icon_ico.exists() else self.icon_ico
+
                 def _on_loaded(_w=w, _k=key):
-                    ico = (self.gpt_icon_ico if (_k.startswith("gpt") and self.gpt_icon_ico.exists()) else self.icon_ico)
-                    apply_dark_chrome(_w, ico, toolwindow=False)
+                    apply_dark_chrome(_w, _ico_for_key(_k), toolwindow=False)
                     self._bring_front(_w)
                     if _k == "login":
                         self.login_loaded.set()
@@ -1386,7 +1395,7 @@ class WebViewEngine:
                                 pass
                         threading.Thread(target=lambda: self.refresh_accounts(fresh=True, source_win=_w), daemon=True).start()
 
-                w.events.before_show += lambda _w=w, _k=key: (apply_dark_chrome(_w, (self.gpt_icon_ico if (_k.startswith("gpt") and self.gpt_icon_ico.exists()) else self.icon_ico), toolwindow=False), set_wv_mem_state(_w, low=False, suspend=False))
+                w.events.before_show += lambda _w=w, _k=key: (apply_dark_chrome(_w, _ico_for_key(_k), toolwindow=False), set_wv_mem_state(_w, low=False, suspend=False))
                 w.events.closing += _on_close
                 w.events.loaded += _on_loaded
                 self.view_wins[key] = w

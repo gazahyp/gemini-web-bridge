@@ -5378,6 +5378,15 @@ function applyProviderTab(prov) {
   if (panel) panel.hidden = activeProvider !== "chatgpt";
   const claudePanel = $("#claudePanel");
   if (claudePanel) claudePanel.hidden = activeProvider !== "claude";
+  const logoImg = $("#logoBtn img.logo");
+  if (logoImg) {
+    const nextSrc = activeProvider === "chatgpt"
+      ? "icons/gpt-48.png"
+      : activeProvider === "claude"
+        ? "icons/claude-48.png"
+        : "icons/gemini-48.png";
+    if (logoImg.getAttribute("src") !== nextSrc) logoImg.setAttribute("src", nextSrc);
+  }
   document.querySelectorAll("#providerTabs .ptab").forEach((b) => {
     b.classList.toggle("on", b.dataset.prov === activeProvider);
   });
