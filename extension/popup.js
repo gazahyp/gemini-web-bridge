@@ -1318,6 +1318,7 @@ function render() {
   const s = state;
   try { if (typeof renderGptPanel === "function") renderGptPanel(); } catch (_) {}
   try { if (typeof renderClaudePanel === "function") renderClaudePanel(); } catch (_) {}
+  if (s !== undefined) ensureClaudeWebView();
   if (s === undefined) {
     setConnPill("memuat…", "", "Menghubungkan ke bridge…");
     $("#loginBanner").hidden = true;
@@ -5349,6 +5350,14 @@ if (!["gemini", "chatgpt", "claude"].includes(activeProvider)) activeProvider = 
 let lastGptModelsKey = "";
 let gptAutoProbed = false;
 let claudeAutoProbed = false;
+function ensureClaudeWebView() {
+  if (activeProvider !== "claude" || claudeAutoProbed || !state || state.claude?.logged_in || state.claude?.busy) return;
+  claudeAutoProbed = true;
+  // Show the login window as soon as the Claude tab is selected, so the first slot is usable immediately.
+  api("/ext/action", { action: "claude_refresh", account: 0, show: true })
+    .then(() => { if (typeof refresh === "function") refresh(); })
+    .catch(() => {});
+}
 
 function applyProviderTab(prov) {
   const next = ["chatgpt", "claude"].includes(prov) ? prov : "gemini";
@@ -5372,7 +5381,7 @@ function applyProviderTab(prov) {
   });
   const sub = $("#sub");
   const engName = (state?.engine_mode || state?.engine) === "brave" ? "Brave" : "WebView2";
-  if (sub) sub.textContent = activeProvider === "chatgpt" ? `ChatGPT Web · ${engName}` : `Hermes ↔ Gemini · ${engName}`;
+  if (sub) sub.textContent = activeProvider === "chatgpt" ? `ChatGPT Web · ${engName}` : activeProvider === "claude" ? `Claude Web · ${engName}` : `Hermes ↔ Gemini · ${engName}`;
   lastGptAcctsKey = "";
   if (changed && state) { try { render(); } catch (_) {} }
   renderGptPanel();
@@ -5383,10 +5392,7 @@ function applyProviderTab(prov) {
     else if (activeProvider === "claude") claudeSyncThumbs();
     else { syncModeThumb(true); syncPresetThumb($("#presetSeg")); syncAcctLockRing(true); }
   });
-  if (activeProvider === "claude" && !claudeAutoProbed && state && !state.claude?.logged_in && !state.claude?.busy) {
-    claudeAutoProbed = true;
-    api("/ext/action", { action: "claude_refresh", account: 0 }).then(() => { if (typeof refresh === "function") refresh(); }).catch(() => {});
-  }
+  ensureClaudeWebView();
   if (activeProvider === "chatgpt" && !gptAutoProbed && state && !state.gpt?.logged_in && !state.gpt?.busy) {
     gptAutoProbed = true;
     api("/ext/action", { action: "gpt_refresh", account: 0 }).then(() => { if (typeof refresh === "function") refresh(); }).catch(() => {});
@@ -5447,10 +5453,6 @@ function renderGptPanel() {
     ? g.accounts
     : [{ index: 0, logged_in: g.logged_in, name: g.name, email: g.email, tier: g.tier, models: g.models || [], enabled: true, busy: g.busy, error: g.error }];
   const anyReady = accts.some((a) => a.logged_in);
-  if (activeProvider === "claude" && !claudeAutoProbed && state && !state.claude?.logged_in && !state.claude?.busy) {
-    claudeAutoProbed = true;
-    api("/ext/action", { action: "claude_refresh", account: 0 }).then(() => { if (typeof refresh === "function") refresh(); }).catch(() => {});
-  }
   if (activeProvider === "chatgpt" && !gptAutoProbed && state && !anyReady && !g.busy && !g.last_seen) {
     gptAutoProbed = true;
     api("/ext/action", { action: "gpt_refresh", account: 0 }).then(() => { if (typeof refresh === "function") refresh(); }).catch(() => {});
@@ -5976,10 +5978,6 @@ function renderClaudePanel() {
     ? g.accounts
     : [{ index: 0, logged_in: g.logged_in, name: g.name, email: g.email, tier: g.tier, models: g.models || [], enabled: true, busy: g.busy, error: g.error }];
   const anyReady = accts.some((a) => a.logged_in);
-  if (activeProvider === "claude" && !claudeAutoProbed && state && !anyReady && !g.busy && !g.last_seen) {
-    claudeAutoProbed = true;
-    api("/ext/action", { action: "claude_refresh", account: 0 }).then(() => { if (typeof refresh === "function") refresh(); }).catch(() => {});
-  }
   const dot = $("#claudeTabDot");
   if (dot) {
     dot.classList.toggle("ok", anyReady && !g.needs_captcha);
