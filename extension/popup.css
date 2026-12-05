@@ -1179,15 +1179,28 @@ body.app-reloading { animation: winReloadOut .20s cubic-bezier(.4, 0, .2, 1) for
   50% { opacity: .95; transform: translateY(-5px) scale(1.25); }
 }
 .boot-logo {
-  width: 84px; height: 84px; overflow: visible; position: relative; z-index: 1;
-  filter: drop-shadow(0 12px 26px rgba(66,133,244,.34));
+  width: 92px; height: 92px; object-fit: contain; position: relative; z-index: 1;
+  opacity: 0; transform: perspective(600px) rotateX(22deg) scale(.62) translateY(10px);
+  filter: drop-shadow(0 14px 28px rgba(0,0,0,.5)) drop-shadow(0 0 18px rgba(99,102,241,.28));
 }
 .boot-splash.play .boot-logo {
-  animation: bootLogoFloat 3.8s ease-in-out 1.5s infinite;
+  animation:
+    bootLogo3dIn .72s cubic-bezier(.16, 1.28, .36, 1) .08s forwards,
+    bootLogoFloat 3.6s ease-in-out .9s infinite;
+}
+.boot-splash.play.fast .boot-logo {
+  animation:
+    bootLogo3dIn .38s cubic-bezier(.16, 1.28, .36, 1) .03s forwards,
+    bootLogoFloat 3.6s ease-in-out .45s infinite;
+}
+@keyframes bootLogo3dIn {
+  0% { opacity: 0; transform: perspective(600px) rotateX(24deg) rotateY(-12deg) scale(.55) translateY(12px); filter: blur(4px) drop-shadow(0 6px 12px rgba(0,0,0,.4)); }
+  65% { opacity: 1; transform: perspective(600px) rotateX(-4deg) rotateY(4deg) scale(1.06) translateY(-2px); filter: blur(0) drop-shadow(0 18px 34px rgba(59,130,246,.38)); }
+  100% { opacity: 1; transform: perspective(600px) rotateX(0deg) rotateY(0deg) scale(1) translateY(0); filter: blur(0) drop-shadow(0 14px 28px rgba(0,0,0,.5)) drop-shadow(0 0 18px rgba(99,102,241,.28)); }
 }
 @keyframes bootLogoFloat {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-4px); }
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-5px) scale(1.02); }
 }
 
 /* 5-part assembling animation */
