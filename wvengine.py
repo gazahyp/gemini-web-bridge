@@ -801,13 +801,31 @@ class WebViewEngine:
         if not port:
             proc.terminate()
             raise RuntimeError(f"worker {label} #{acct + 1} tidak merespons")
-        info = {"proc": proc, "port": port, "token": tok}
+        info = {"proc": proc, "port": port, "token": tok, "shown": bool(show)}
         procs[acct] = info
         return info
 
     def _call_gpt_proc(self, acct: int, body: dict, timeout: float = 300.0, show: bool = False, provider: str = "chatgpt") -> dict:
         import urllib.request
         info = self._ensure_gpt_proc(acct, show=show, provider=provider)
+        cmd_name = body.get("cmd")
+        if cmd_name == "show":
+            info["shown"] = True
+        elif cmd_name == "hide":
+            info["shown"] = False
+        elif not show and info.get("shown"):
+            try:
+                h_req = urllib.request.Request(
+                    f"http://127.0.0.1:{info['port']}/",
+                    data=b'{"cmd":"hide"}',
+                    headers={"Content-Type": "application/json", "X-Gwb-Token": info["token"]},
+                    method="POST",
+                )
+                with urllib.request.urlopen(h_req, timeout=5.0):
+                    pass
+                info["shown"] = False
+            except Exception:
+                pass
         req = urllib.request.Request(
             f"http://127.0.0.1:{info['port']}/",
             data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -1458,6 +1476,19 @@ class WebViewEngine:
                     set_wv_mem_state(w, low=True, suspend=True)
                 except Exception:
                     pass
+            for w in list(self.gpt_workers.values()):
+                try:
+                    w.hide()
+                    set_wv_mem_state(w, low=True, suspend=True)
+                except Exception:
+                    pass
+            for prov_name, procs_map in (("chatgpt", self.gpt_procs), ("claude", self.claude_procs)):
+                for a, info in list(procs_map.items()):
+                    if info and info.get("proc") and info["proc"].poll() is None:
+                        try:
+                            self._call_gpt_proc(a, {"cmd": "hide"}, timeout=5.0, show=False, provider=prov_name)
+                        except Exception:
+                            pass
             trim_process_ws()
         else:
             # Reveal active worker or open Gemini/Login window cleanly inside the app

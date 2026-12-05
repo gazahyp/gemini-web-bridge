@@ -305,9 +305,12 @@
 
   function extractAssistantText(msgEl) {
     if (!msgEl) return "";
-    const clone = msgEl.cloneNode(true);
-    // drop UI chrome: buttons (Copy/Retry), thinking summaries, artifact cards' controls
-    for (const n of clone.querySelectorAll("button, [role='button'], svg, [data-testid*='thinking' i], .sr-only")) n.remove();
+    const bodyEl = msgEl.querySelector(".standard-markdown, .progressive-markdown") || msgEl;
+    const clone = bodyEl.cloneNode(true);
+    // drop UI chrome: buttons (Copy/Retry), thinking summaries, timestamps/tooltips, sr-only/hidden nodes
+    for (const n of clone.querySelectorAll(
+      "button, [role='button'], svg, time, [aria-hidden='true'], [role='tooltip'], [data-testid*='thinking' i], [data-testid*='action' i], [data-testid*='footer' i], .sr-only, [class*='visually-hidden']"
+    )) n.remove();
     for (const pre of clone.querySelectorAll("pre")) {
       const code = pre.querySelector("code");
       const cls = code?.className || "";

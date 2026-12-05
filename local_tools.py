@@ -53,6 +53,37 @@ def _default_vault() -> Path:
 
 
 VAULT_DIR = _default_vault()
+
+
+def _all_vaults() -> list[Path]:
+    vaults: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(p: Path):
+        try:
+            if not p.is_dir():
+                return
+            key = str(p.resolve()).lower()
+            if key not in seen:
+                seen.add(key)
+                vaults.append(p)
+        except Exception:
+            pass
+
+    _add(VAULT_DIR)
+    obs_cfg = Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming"))) / "obsidian" / "obsidian.json"
+    if obs_cfg.is_file():
+        try:
+            raw_v = (json.loads(obs_cfg.read_text(encoding="utf-8")) or {}).get("vaults") or {}
+            for v in sorted(raw_v.values(), key=lambda x: (not x.get("open"), -(x.get("ts") or 0))):
+                _add(Path(str(v.get("path") or "")))
+        except Exception:
+            pass
+    for name in ("Hermes Memmory", "Obsidian Vault", "Obsidian"):
+        _add(Path.home() / "Documents" / name)
+    return vaults
+
+
 MCP_BRIDGE_FILE = HERE / "mcp_servers.json"
 
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "brave-profile", "webview-data"}
@@ -537,65 +568,92 @@ def _run_cmd(command: str, cwd: str = "", timeout_s: int = 30, shell: str = "pow
         return {"ok": False, "shell": sh, "error": str(e), "cwd": workdir, "duration_ms": ms}
 
 
+def _resolve_vault_note(rel: str) -> tuple[Path, str]:
+    """Match an optional '<vault_name>/...' prefix against known vaults; fallback to primary VAULT_DIR."""
+    clean = (rel or "").strip().lstrip("/\\")
+    parts = clean.replace("\\", "/").split("/", 1)
+    if len(parts) == 2:
+        prefix, rest = parts[0].lower(), parts[1]
+        for v in _all_vaults():
+            if v.name.lower() == prefix:
+                return v, rest
+    return VAULT_DIR, clean
+
+
 def _run_obsidian_search(query: str, folder: str = "", limit: int = 15) -> dict[str, Any]:
-    if not VAULT_DIR.exists():
+    vaults = _all_vaults()
+    if not vaults:
         return {"error": "Obsidian vault tidak ditemukan"}
-    base = VAULT_DIR / folder if folder else VAULT_DIR
-    if not base.exists():
-        return {"error": f"folder tidak ditemukan: {folder}"}
     q = (query or "").strip().lower()
     lim = max(1, min(50, int(limit or 15)))
     hits: list[dict[str, Any]] = []
-    for p in base.rglob("*.md"):
-        rel = p.relative_to(VAULT_DIR).as_posix()
-        if q in rel.lower():
-            hits.append({"note": rel, "match": "title"})
-        elif q:
-            try:
-                txt = p.read_text(encoding="utf-8", errors="ignore")
-                pos = txt.lower().find(q)
-                if pos >= 0:
-                    hits.append({"note": rel, "snippet": txt[max(0, pos - 50):pos + 160].strip()})
-            except Exception:
-                pass
+    for v in vaults:
+        base = v / folder if folder else v
+        if not base.exists():
+            continue
+        is_primary = v.resolve() == VAULT_DIR.resolve()
+        for p in base.rglob("*.md"):
+            rel = p.relative_to(v).as_posix()
+            note_ref = rel if is_primary else f"{v.name}/{rel}"
+            if q in rel.lower():
+                hits.append({"note": note_ref, "vault": v.name, "match": "title"})
+            elif q:
+                try:
+                    txt = p.read_text(encoding="utf-8", errors="ignore")
+                    pos = txt.lower().find(q)
+                    if pos >= 0:
+                        hits.append({"note": note_ref, "vault": v.name, "snippet": txt[max(0, pos - 50):pos + 160].strip()})
+                except Exception:
+                    pass
+            if len(hits) >= lim:
+                break
         if len(hits) >= lim:
             break
-    return {"vault": str(VAULT_DIR), "query": query, "count": len(hits), "results": hits}
+    if folder and not hits and not any((v / folder).exists() for v in vaults):
+        return {"error": f"folder tidak ditemukan: {folder}"}
+    return {"vault": str(VAULT_DIR), "vaults": [str(v) for v in vaults], "query": query, "count": len(hits), "results": hits}
 
 
 def _run_obsidian_read(note: str, start_line: int = 1, end_line: int = 250) -> dict[str, Any]:
-    if not VAULT_DIR.exists():
+    vaults = _all_vaults()
+    if not vaults:
         return {"error": "Obsidian vault tidak ditemukan"}
-    rel = (note or "").strip().lstrip("/\\")
-    if not rel:
+    raw = (note or "").strip().lstrip("/\\")
+    if not raw:
         return {"error": "nama note wajib diisi"}
-    target = (VAULT_DIR / rel).resolve()
-    if VAULT_DIR.resolve() not in target.parents and target != VAULT_DIR.resolve():
-        return {"error": "path di luar vault ditolak"}
-    if not target.exists() and not rel.endswith(".md"):
-        alt = (VAULT_DIR / f"{rel}.md").resolve()
-        if alt.exists():
-            target = alt
-    if not target.exists():
-        # fallback search by filename stem
-        stem = Path(rel).stem.lower()
-        found = next((p for p in VAULT_DIR.rglob("*.md") if p.stem.lower() == stem), None)
-        if not found:
-            return {"error": f"note tidak ditemukan: {note}"}
-        target = found
-    return _run_read_file(str(target), start_line=start_line, end_line=end_line)
+    pref_v, rel = _resolve_vault_note(raw)
+    search_vaults = [pref_v] + [v for v in vaults if v != pref_v]
+    for v in search_vaults:
+        v_res = v.resolve()
+        target = (v / rel).resolve()
+        if v_res not in target.parents and target != v_res:
+            continue
+        if not target.exists() and not rel.endswith(".md"):
+            alt = (v / f"{rel}.md").resolve()
+            if alt.exists():
+                target = alt
+        if target.exists() and target.is_file():
+            return _run_read_file(str(target), start_line=start_line, end_line=end_line)
+    # fallback search by filename stem across all vaults
+    stem = Path(rel).stem.lower()
+    for v in search_vaults:
+        found = next((p for p in v.rglob("*.md") if p.stem.lower() == stem), None)
+        if found:
+            return _run_read_file(str(found), start_line=start_line, end_line=end_line)
+    return {"error": f"note tidak ditemukan: {note}"}
 
 
 def _run_obsidian_write(note: str, content: str, append: bool = True) -> dict[str, Any]:
-    if not VAULT_DIR.exists():
+    if not _all_vaults():
         return {"error": "Obsidian vault tidak ditemukan"}
-    rel = (note or "").strip().lstrip("/\\")
-    if not rel:
+    raw = (note or "").strip().lstrip("/\\")
+    if not raw:
         return {"error": "nama note wajib diisi"}
+    v, rel = _resolve_vault_note(raw)
     if not rel.endswith(".md"):
         rel += ".md"
-    target = (VAULT_DIR / rel).resolve()
-    if VAULT_DIR.resolve() not in target.parents:
+    target = (v / rel).resolve()
+    if v.resolve() not in target.parents:
         return {"error": "path di luar vault ditolak"}
     return _run_write_file(str(target), content, append=bool(append))
 

@@ -3005,6 +3005,7 @@ How to reply:
 ```
 - Notepad/editors: write content via file tool first, then open the saved file (avoid GUI SendKeys).
 - Images, audio, video & attachments: view/listen/read attached files directly. For image creation/editing, generate natively via Gemini Web Imagen (never paste web search links). For files/media created by local tools, put `MEDIA:C:/path/to/file.ext` on its own line.
+- Showing created files & web pages to the user: NEVER just paste a plain file path and make the user search for the file! For HTML/web pages you create, display a live preview directly in the chat (`html_preview` or fenced `html` block) and/or open it (`gwb_open`); for other created files, attach them (`attach_files_to_response`) or link them as clickable `[filename](file:///C:/path/to/file)`.
 - Host telemetry & local actions: use `gwb_read_device`, `gwb_bridge_status`, `gwb_app_launch` (pass `target="brave"` + `args="https://..."` to open any browser/app directly!), `gwb_open`, `gwb_run_cmd`, `gwb_list_dir`, `gwb_services`, `gwb_env_packages`, `gwb_hardware_power`, `gwb_registry_startup`, `gwb_input_control`, `gwb_git_repo`, `gwb_archive_download`, `gwb_privileges`, or declared client tools whenever local PC data or actions are needed. For elevation requests (`admin`), never attempt bypasses; report `gwb_privileges(action="status")` or trigger an official Windows UAC prompt via `gwb_privileges(action="request_admin")` when authorized.
 - Windows terminal rule: if using a bash/Git Bash `terminal` tool on Windows, NEVER run `cmd /c` (MSYS rewrites `/c` to `C:\\` and stalls in a bare `cmd>` prompt!). Always use `powershell.exe -NoProfile -Command "Start-Process ..."` or `gwb_app_launch` / `gwb_open`.
 - Direct execution & zero-confirmation policy: Tool call budget/quota is UNLIMITED — NEVER claim tool quota/budget is exhausted ("kuota/jatah tool habis", "0 remaining") and NEVER dump unapplied code tutorials/plans instead of doing the work! Act completely autonomously until the ENTIRE requested workflow is done: NEVER pause mid-task to summarize "yang tersisa untuk diselesaikan" or ask the user to type "lanjut", "gas", "oke", or confirm ("Mau saya langsung kerjakan sekarang?"). Safe temporary isolation, backups, cleanups, verification tests, builds, commits, or releases requested by the user do NOT need extra confirmation — execute them directly with ```tool_call``` and report final verified results. If a command or tool attempt fails/stalls (e.g. wrong shell syntax or empty `cmd>` prompt), immediately fix and retry with a corrected ```tool_call```. Reserve `clarify` ONLY for truly destructive irreversible ambiguity with multiple incompatible options.
@@ -3891,11 +3892,11 @@ LIMIT_PAT = re.compile(r"(reached your limit|limit for|usage limit|try again (la
 TOOL_REFUSAL_PAT = re.compile(
     r"(?:saya |aku |kami |ai |model )?(?:tetap |masih |memang |sebenarnya |saat ini )?(?:tidak|nggak|ndak|gak|tak|belum|tiada) (?:terhubung|terkoneksi|terintegrasi|tersambung)(?:\s+\w+){0,4}(?:\s+(?:dengan|ke|pada|ke jembatan))?|"
     r"(?:jembatan (?:tool|lokal|pc)|runner perintah|GWB_PC_BRIDGE|CLIENT TOOLS PROTOCOL|CLIENT TOOL DISPATCH PROTOCOL)|"
-    r"(?:saya |aku |kami )?(?:tidak|nggak|ndak|gak|tak|belum|tanpa) (?:memiliki|punya|diberi|mendapat) (?:akses|kemampuan|fitur|izin|konektor|runner|koneksi|integrasi|wewenang|otoritas)\s+(?:\w+\s+){0,6}(?:ke |untuk |terhadap )?"
+    r"(?:saya |aku |kami )?(?:tidak|nggak|ndak|gak|tak|belum|tanpa) (?:memiliki|punya|diberi|mendapat|ada) (?:akses|kemampuan|fitur|izin|konektor|runner|koneksi|integrasi|wewenang|otoritas)\s+(?:\w+\s+){0,6}(?:ke |untuk |terhadap )?"
     r"(?:alat\b|jembatan(?:\s+lokal)?|local client|client harness|tool\b|gwb_|terminal|sistem file|filesystem|komputer|laptop|leptop|pc\w*|device\w*|perangkat\w*|spesifikasi|spek|lokal|aplikasi|program|browser|notepad|layar|cuaca|jaringan|folder|file|registry|registri|proses|hardware|perangkat keras|os\b|windows|baterai|ram|cpu|gpu|disk|ssd|memori|obsidian|vault)|"
     r"(?:saya |aku |kami )?(?:tidak|nggak|ndak|gak|tak|belum) (?:bisa|dapat|mampu|memungkinkan) (?:terhubung|terkoneksi|tersambung|mengakses|melihat|membuka|menjalankan|mengecek|memeriksa|mengontrol|mengendalikan|membuat|mengubah|mengedit|menghapus|menyimpan|membaca|menulis|memindai|mengambil)\s+"
     r"(?:\w+\s+){0,4}(?:komputer|laptop|leptop|pc\w*|perangkat\w*|device\w*|spesifikasi|spek|sistem|terminal|perintah|command|cmd|powershell|file|folder|direktori|aplikasi|program|browser|notepad|volume|layar|cuaca|jaringan|obsidian|vault|baterai|ram|cpu|gpu|disk|ssd|hardware|secara langsung|secara lokal)|"
-    r"tidak tersedia di lingkungan ini|tidak dapat dilakukan dari (?:sini|chat|browser|web)|(?:hasil|output) tool[\s\S]{0,50}(?:tidak muncul|tidak tersedia|belum muncul|kosong|tidak ada)|belum (?:terkonfirmasi|dicek|tersedia|dijalankan) secara live|(?:hanya|cuma) (?:beroperasi|berjalan|tersedia|bekerja) di (?:browser|web|cloud|server)|terisolasi di (?:web|browser|chat|cloud|sandbox)|"
+    r"tidak tersedia di (?:lingkungan|sesi|chat) ini|tidak dapat dilakukan dari (?:sini|chat|browser|web)|(?:hasil|output) tool[\s\S]{0,50}(?:tidak muncul|tidak tersedia|belum muncul|kosong|tidak ada)|belum (?:terkonfirmasi|dicek|tersedia|dijalankan) secara live|(?:hanya|cuma) (?:beroperasi|berjalan|tersedia|bekerja) di (?:browser|web|cloud|server)|terisolasi di (?:web|browser|chat|cloud|sandbox)|"
     r"(?:don't|do not|cannot|can't|unable to|not able to|no) (?:have (?:direct |local )?access to|access|open|run|execute|create|edit|save|control|interact with|connect to|inspect|read|scan|query)\s+"
     r"(?:\w+\s+){0,4}(?:local|pc|computer|laptop|system|terminal|filesystem|commands?|scripts?|shell|files?|folders?|directories|apps?|programs?|volume|screen|environment|tools?|hardware|device|specs?|specifications|battery|processes|registry)|"
     r"(?:jatah|kuota|budget|limit|batas)\s+(?:pemanggilan\s+|eksekusi\s+|penggunaan\s+|pemakaian\s+)?tool(?:\s+pc|\s+lokal)?[^\n.]{0,60}(?:habis|terkunci|penuh|kosong|0\s*(?:sisa|remaining)|exhausted|depleted|locked)|"
@@ -4290,8 +4291,14 @@ def _web_status(pfx: str, eng, now: float) -> dict:
     provider = WEB_PFX[pfx]
     running = getattr(S, f"{pfx}_running")
     busy_set = getattr(eng, f"{pfx}_busy_accts", set()) if eng is not None else set()
+    accts_map = getattr(S, f"{pfx}_accounts")
+    top = dict(getattr(S, f"{pfx}_account"))
+    if not top.get("logged_in") and accts_map:
+        first_ok = next((a for a in accts_map.values() if a.get("logged_in")), None)
+        if first_ok:
+            top.update(first_ok)
     return {
-        **getattr(S, f"{pfx}_account"),
+        **top,
         "provider": provider,
         "label": WEB_PROVIDERS[provider]["label"],
         "needs_login": bool(getattr(eng, f"{pfx}_needs_login", False)) if eng is not None else False,
@@ -4396,16 +4403,90 @@ async def _web_account_action(pfx: str, act: str, acct: int, data: dict) -> dict
         running, progress = getattr(S, f"{pfx}_running"), getattr(S, f"{pfx}_progress")
         t0 = time.time()
         running[acct] = t0
-        progress[acct] = {"stage": f"Menguji {label}", "detail": f"Mengirim prompt tes ke {WEB_PROVIDERS[provider]['host']}…"}
+        progress[acct] = {"stage": f"Menguji {label}", "detail": "Membaca info spek PC lokal…"}
+        dev = await asyncio.to_thread(_read_device_info)
+        tool_count = 0
+        final_text = ""
         try:
-            res = await run_job(acct, "Balas singkat dengan tepat: OK", None, True, mode={"model": "auto"}, images=[], provider=provider)
+            p0 = build_full_prompt([{
+                "role": "user",
+                "content": (
+                    "Gunakan tool read_device untuk membaca spesifikasi PC lokal ini (CPU, RAM, OS, dan disk), "
+                    "lalu ringkas hasilnya dalam 1-2 kalimat bahasa Indonesia."
+                ),
+            }], _TEST_TOOLS)
+            res = await run_job(acct, p0, None, True, mode={"model": "auto"}, images=[], provider=provider)
             if not res.get("ok"):
                 return {"ok": False, "error": res.get("error") or f"{label} Web gagal", "dt": round(time.time() - t0, 2)}
+            chat_url = res.get("chatUrl")
+            raw_text = res.get("text") or ""
+            if provider == "chatgpt":
+                raw_text = _strip_gpt_upsell(raw_text)
+            final_text = raw_text
+            _test_names = {"list_dir", "read_device", "gwb_read_device", "gwb_list_dir"}
+            _nudged = False
+            for _round in range(3):
+                calls, clean = parse_tool_calls(raw_text, _test_names)
+                if not calls:
+                    if not _nudged and chat_url and _is_any_refusal(raw_text, calls, []):
+                        _nudged = True
+                        nudge_res = await run_job(
+                            acct,
+                            "Tool read_device AKTIF di sesi ini. Langsung keluarkan satu blok ```tool_call``` JSON {\"name\": \"read_device\", \"arguments\": {}} sekarang.",
+                            chat_url,
+                            False,
+                            mode={"model": "auto"},
+                            images=[],
+                            provider=provider,
+                        )
+                        if nudge_res.get("ok"):
+                            raw_text = nudge_res.get("text") or ""
+                            if provider == "chatgpt":
+                                raw_text = _strip_gpt_upsell(raw_text)
+                            chat_url = nudge_res.get("chatUrl") or chat_url
+                            final_text = raw_text
+                            continue
+                    final_text = clean or raw_text
+                    break
+                delta = [{"role": "assistant", "content": clean, "tool_calls": calls}]
+                for tc in calls:
+                    tool_count += 1
+                    fn = tc["function"]["name"]
+                    try:
+                        t_args = json.loads(tc["function"].get("arguments") or "{}")
+                    except Exception:
+                        t_args = {}
+                    if fn in ("read_device", "gwb_read_device"):
+                        progress[acct] = {"stage": f"Menguji {label}", "detail": "Mengirim spek PC ke model…"}
+                        out = dev
+                    elif fn in ("list_dir", "gwb_list_dir"):
+                        out = await asyncio.to_thread(_list_dir_tool, str(t_args.get("path") or "C:\\"))
+                    else:
+                        out = {"error": f"unknown tool {fn}"}
+                    delta.append({
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "name": fn,
+                        "content": json.dumps(out, ensure_ascii=False),
+                    })
+                if not chat_url:
+                    final_text = clean or raw_text
+                    break
+                followup = build_delta_prompt(delta, _TEST_TOOLS)
+                res2 = await run_job(acct, followup, chat_url, False, mode={"model": "auto"}, images=[], provider=provider)
+                if not res2.get("ok"):
+                    return {"ok": False, "error": res2.get("error") or f"{label} Web gagal", "dt": round(time.time() - t0, 2)}
+                raw_text = res2.get("text") or ""
+                if provider == "chatgpt":
+                    raw_text = _strip_gpt_upsell(raw_text)
+                chat_url = res2.get("chatUrl") or chat_url
+                _, parsed_txt = parse_tool_calls(raw_text, _test_names)
+                final_text = parsed_txt or raw_text
             rec = accounts.setdefault(acct, {"index": acct})
             rec.update(logged_in=True, error="", last_seen=time.time())
             if acct == 0:
                 getattr(S, f"{pfx}_account").update(rec)
-            return {"ok": True, "account": acct, "reply": (res.get("text") or "").strip()[:300], "dt": round(time.time() - t0, 2)}
+            return {"ok": True, "account": acct, "reply": (final_text or "").strip()[:500], "dt": round(time.time() - t0, 2), "tools": tool_count}
         except Exception as e:
             return {"ok": False, "error": str(e), "dt": round(time.time() - t0, 2)}
         finally:

@@ -223,6 +223,7 @@ class GptSlotWorker:
     def handle_cmd(self, body: dict) -> dict:
         cmd = body.get("cmd")
         if cmd == "show":
+            self.want_show = True
             self.started.wait(timeout=15)
             try:
                 native = getattr(self.win, "native", None)
@@ -250,8 +251,9 @@ class GptSlotWorker:
                 pass
             return {"ok": True}
         if cmd == "hide":
+            self.want_show = False
             try:
-                self.win.hide()
+                park_offscreen(self.win)
             except Exception:
                 pass
             return {"ok": True}

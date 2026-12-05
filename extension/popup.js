@@ -5351,10 +5351,12 @@ let lastGptModelsKey = "";
 let gptAutoProbed = false;
 let claudeAutoProbed = false;
 function ensureClaudeWebView() {
-  if (activeProvider !== "claude" || claudeAutoProbed || !state || state.claude?.logged_in || state.claude?.busy) return;
+  const c = state?.claude;
+  const accts = Array.isArray(c?.accounts) ? c.accounts : [];
+  const anyReady = !!c?.logged_in || accts.some((a) => a.logged_in);
+  if (activeProvider !== "claude" || claudeAutoProbed || !state || anyReady || c?.busy || c?.last_seen) return;
   claudeAutoProbed = true;
-  // Show the login window as soon as the Claude tab is selected, so the first slot is usable immediately.
-  api("/ext/action", { action: "claude_refresh", account: 0, show: true })
+  api("/ext/action", { action: "claude_refresh", account: 0 })
     .then(() => { if (typeof refresh === "function") refresh(); })
     .catch(() => {});
 }
