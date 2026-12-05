@@ -3087,3 +3087,73 @@ body.provider-claude .b-locked { background: rgba(217,119,6,.2); color: #8ff0c8;
 body.provider-claude #accounts, body.provider-claude .toolbar:not(.claude-toolbar), body.provider-claude #clientSetupCard, body.provider-claude #modeCard, body.provider-claude #toolsCard { display:none !important; }
 body.provider-claude #claudePanel { display:block !important; }
 body.provider-claude .ptab.on { background:linear-gradient(135deg,rgba(217,119,6,.28),rgba(245,158,11,.18)); color:#fff7ed; box-shadow:inset 0 0 0 1px rgba(245,158,11,.55); }
+
+/* Universal tactile button animations, click ripple & pop across Gemini / ChatGPT / Claude */
+#gptPanel button,
+#claudePanel button,
+.btn,
+.act,
+.models-btn,
+.mode-add-btn,
+.amd-scan,
+.acct-menu-btn,
+.gpt-acct-menu button,
+.claude-acct-menu button,
+.effort-opt,
+.preset-seg button,
+.mini-btn,
+.mini-pill {
+  position: relative;
+  overflow: hidden;
+  transition: transform .18s cubic-bezier(.22, 1.35, .36, 1), background .2s ease, border-color .2s ease, box-shadow .2s ease, color .18s ease, filter .18s ease;
+}
+#gptPanel button:hover:not(:disabled),
+#claudePanel button:hover:not(:disabled),
+.btn:hover:not(:disabled),
+.act:hover:not(:disabled),
+.acct-menu-btn:hover:not(:disabled),
+.amd-scan:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+#gptPanel button:active:not(:disabled),
+#claudePanel button:active:not(:disabled),
+.btn:active:not(:disabled),
+.act:active:not(:disabled),
+.models-btn:active:not(:disabled),
+.amd-scan:active:not(:disabled),
+.acct-menu-btn:active:not(:disabled),
+.gpt-acct-menu button:active:not(:disabled),
+.claude-acct-menu button:active:not(:disabled),
+.effort-opt:active:not(:disabled),
+.preset-seg button:active:not(:disabled),
+.mini-btn:active:not(:disabled),
+.mini-pill:active:not(:disabled) {
+  transform: scale(.93) !important;
+  transition-duration: .07s;
+}
+.gwb-ripple {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  transform: translate(-50%, -50%) scale(0);
+  background: radial-gradient(circle, rgba(255,255,255,.45) 0%, var(--accent, rgba(155,114,203,.38)) 55%, transparent 72%);
+  animation: gwbRipple .48s cubic-bezier(.16, 1, .3, 1) forwards;
+  z-index: 2;
+}
+@keyframes gwbRipple {
+  0% { transform: translate(-50%, -50%) scale(0); opacity: .85; }
+  100% { transform: translate(-50%, -50%) scale(2.4); opacity: 0; }
+}
+.btn-pop {
+  animation: gwbBtnPop .32s cubic-bezier(.22, 1.4, .36, 1);
+}
+@keyframes gwbBtnPop {
+  0% { transform: scale(.94); }
+  55% { transform: scale(1.04); }
+  100% { transform: scale(1); }
+}
+.gpt-acct-menu,
+.claude-acct-menu,
+.acct-models-drawer {
+  animation: provSwapIn .22s cubic-bezier(.16, 1.15, .3, 1) both;
+}

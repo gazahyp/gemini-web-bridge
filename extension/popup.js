@@ -6462,3 +6462,31 @@ initAccountDrag({
 });
 
 applyProviderTab(activeProvider);
+
+// Universal click ripple + spring pop feedback for buttons across Gemini, ChatGPT & Claude
+document.addEventListener("pointerdown", (ev) => {
+  if (ev.button !== 0) return;
+  const btn = ev.target.closest("button, .qring");
+  if (!btn || btn.disabled) return;
+  const rect = btn.getBoundingClientRect();
+  if (rect.width < 4 || rect.height < 4) return;
+  if (!btn.classList.contains("qring") && getComputedStyle(btn).position === "static") {
+    btn.style.position = "relative";
+  }
+  const sz = Math.max(rect.width, rect.height);
+  const rip = document.createElement("span");
+  rip.className = "gwb-ripple";
+  rip.style.width = `${sz}px`;
+  rip.style.height = `${sz}px`;
+  rip.style.left = `${ev.clientX - rect.left}px`;
+  rip.style.top = `${ev.clientY - rect.top}px`;
+  btn.appendChild(rip);
+  rip.addEventListener("animationend", () => rip.remove(), { once: true });
+  setTimeout(() => rip.remove(), 550);
+  if (!btn.classList.contains("logo-btn") && !btn.classList.contains("qring")) {
+    btn.classList.remove("btn-pop");
+    void btn.offsetWidth;
+    btn.classList.add("btn-pop");
+    setTimeout(() => btn.classList.remove("btn-pop"), 340);
+  }
+});
