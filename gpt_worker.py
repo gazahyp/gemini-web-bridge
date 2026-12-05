@@ -1,4 +1,4 @@
-"""Isolated WebView2 worker process for additional ChatGPT Web accounts (slot >= 1)."""
+"""Isolated WebView2 worker process for web-AI accounts (ChatGPT slot >= 1, every Claude slot)."""
 from __future__ import annotations
 
 import argparse
@@ -17,8 +17,39 @@ from pathlib import Path
 import webview
 
 HERE = Path(__file__).resolve().parent
-CONTENT_JS = HERE / "extension" / "chatgpt_content.js"
-GPT_ICO = HERE / "extension" / "icons" / "gpt.ico"
+PROVIDERS = {
+    "chatgpt": {
+        "label": "ChatGPT",
+        "url": "https://chatgpt.com/",
+        "new_url": "https://chatgpt.com/",
+        "chat_marker": "/c/",
+        "js": "chatgpt_content.js",
+        "ico": "gpt.ico",
+        "storage": "webview-data-gpt-",
+        "login_hints": ("auth.openai.com", "/auth/login"),
+    },
+    "claude": {
+        "label": "Claude",
+        "url": "https://claude.ai/new",
+        "new_url": "https://claude.ai/new",
+        "chat_marker": "/chat/",
+        "js": "claude_content.js",
+        "ico": "claude.ico",
+        "storage": "webview-data-claude-",
+        "login_hints": ("claude.ai/login", "/magic-link", "accounts.google.com"),
+    },
+}
+PROV = PROVIDERS["chatgpt"]
+CONTENT_JS = HERE / "extension" / PROV["js"]
+GPT_ICO = HERE / "extension" / "icons" / PROV["ico"]
+
+
+def _set_provider(name: str):
+    global PROV, CONTENT_JS, GPT_ICO
+    PROV = PROVIDERS.get(name) or PROVIDERS["chatgpt"]
+    CONTENT_JS = HERE / "extension" / PROV["js"]
+    ico = HERE / "extension" / "icons" / PROV["ico"]
+    GPT_ICO = ico if ico.exists() else HERE / "extension" / "icons" / "gpt.ico"
 
 
 def apply_dark_chrome(win: webview.Window, icon_ico: Path | None = None):
@@ -134,6 +165,8 @@ class GptSlotWorker:
     def _is_chatgpt_host(url: str) -> bool:
         try:
             host = urllib.parse.urlsplit(str(url or "")).netloc.lower()
+            if PROV is PROVIDERS["claude"]:
+                return host == "claude.ai" or host.endswith(".claude.ai")
             return host == "chatgpt.com" or host.endswith(".chatgpt.com") or host == "chat.openai.com"
         except Exception:
             return False
@@ -153,19 +186,19 @@ class GptSlotWorker:
                     info = self.win.evaluate_js("window.__gwbWvHandle ? window.__gwbWvHandle({type:'GWB_PING'}) : null")
                     if isinstance(info, dict):
                         if info.get("challenge"):
-                            raise RuntimeError(f"Akun ChatGPT #{self.slot + 1} meminta verifikasi Cloudflare — buka tab akun")
+                            raise RuntimeError(f"Akun {PROV['label']} #{self.slot + 1} meminta verifikasi Cloudflare — buka tab akun")
                         if info.get("hasInput") or (info.get("ready") and not info.get("signedOut") and (deadline - time.time() < 2.0)):
                             return info
                         if info.get("signedOut") and (time.time() - t0 > 4.0):
-                            raise RuntimeError(f"Akun ChatGPT #{self.slot + 1} belum login — klik Buka Tab / Login")
+                            raise RuntimeError(f"Akun {PROV['label']} #{self.slot + 1} belum login — klik Buka Tab / Login")
                 except RuntimeError:
                     raise
                 except Exception:
                     pass
-            elif ("auth.openai.com" in url or "/auth/login" in url.lower()) and (time.time() - t0 > 3.0):
-                raise RuntimeError(f"Akun ChatGPT #{self.slot + 1} belum login — klik Buka Tab / Login")
+            elif any(h in url.lower() for h in PROV["login_hints"]) and (time.time() - t0 > 3.0):
+                raise RuntimeError(f"Akun {PROV['label']} #{self.slot + 1} belum login — klik Buka Tab / Login")
             time.sleep(0.18)
-        raise RuntimeError(f"halaman ChatGPT #{self.slot + 1} belum siap")
+        raise RuntimeError(f"halaman {PROV['label']} #{self.slot + 1} belum siap")
 
     def call_js(self, msg: dict, timeout: float = 300.0) -> dict:
         jid = msg.get("id") or uuid.uuid4().hex
@@ -179,9 +212,9 @@ class GptSlotWorker:
             payload = json.dumps(msg, ensure_ascii=False)
             ok = self.win.evaluate_js(f"window.__gwbWvHandle && window.__gwbWvHandle({payload})")
             if not ok:
-                return {"ok": False, "error": "script ChatGPT tidak aktif"}
+                return {"ok": False, "error": f"script {PROV['label']} tidak aktif"}
             if not ev.wait(timeout=timeout):
-                return {"ok": False, "error": "timeout menunggu ChatGPT"}
+                return {"ok": False, "error": f"timeout menunggu {PROV['label']}"}
             return box.get("data") or {"ok": False, "error": "hasil kosong"}
         finally:
             with self._pending_lock:
@@ -244,9 +277,9 @@ class GptSlotWorker:
                     target_url = body.get("chatUrl")
                     new_chat = bool(body.get("newChat"))
                     cur = (self.win.get_current_url() or "").split("?")[0]
-                    if new_chat and "/c/" in cur:
+                    if new_chat and (PROV["chat_marker"] in cur or not self._is_chatgpt_host(cur)):
                         self.loaded.clear()
-                        self.win.load_url("https://chatgpt.com/")
+                        self.win.load_url(PROV["new_url"])
                         self.loaded.wait(timeout=25)
                     elif target_url and cur.rstrip("/") != target_url.split("?")[0].rstrip("/"):
                         self.loaded.clear()
@@ -264,6 +297,12 @@ class GptSlotWorker:
                     return {"ok": False, "error": str(e)}
             if cmd == "stop":
                 return self.call_js({"type": "GWB_STOP"}, timeout=4.0)
+            if cmd == "chats":
+                try:
+                    self._wait_ready(timeout=30.0)
+                    return self.call_js({"type": "GWB_CHATS", "limit": body.get("limit") or 200}, timeout=20.0)
+                except Exception as e:
+                    return {"ok": False, "error": str(e)}
         return {"ok": False, "error": f"unknown cmd: {cmd}"}
 
     def start_http(self) -> int:
@@ -303,9 +342,11 @@ def main():
     ap.add_argument("--slot", type=int, required=True)
     ap.add_argument("--token", type=str, required=True)
     ap.add_argument("--show", action="store_true")
+    ap.add_argument("--provider", type=str, default="chatgpt")
     args = ap.parse_args()
+    _set_provider(args.provider)
 
-    storage = HERE / f"webview-data-gpt-{args.slot}"
+    storage = HERE / f"{PROV['storage']}{args.slot}"
     storage.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--disable-features=msWebOOUI,msPdfOOUI")
 
@@ -313,8 +354,8 @@ def main():
     port = worker.start_http()
 
     win = webview.create_window(
-        f"AI Web Bridge · ChatGPT #{args.slot + 1}",
-        url="https://chatgpt.com/",
+        f"AI Web Bridge · {PROV['label']} #{args.slot + 1}",
+        url=PROV["url"],
         width=1020,
         height=740,
         x=140 + (args.slot % 4) * 30 if args.show else -32000,

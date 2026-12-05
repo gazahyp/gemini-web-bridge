@@ -229,24 +229,26 @@ window.addEventListener("scroll", (ev) => {
 }, { passive: true, capture: true });
 function openEffortMenu(acctIdx, btn, prov = "gemini") {
   const isGpt = prov === "gpt";
-  const key = isGpt ? `gpt:${acctIdx}` : acctIdx;
+  const isClaude = prov === "claude";
+  const isWeb = isGpt || isClaude;
+  const key = isWeb ? `${prov}:${acctIdx}` : acctIdx;
   const wasSame = effortMenuAcct === key;
   closeMenu();
   if (wasSame) return;
   const card = btn.closest(".card");
   if (!card) return;
-  const curVal = (state?.settings?.[isGpt ? "gpt_account_efforts" : "account_efforts"] || {})[String(acctIdx)] || "";
+  const curVal = (state?.settings?.[isWeb ? `${prov}_account_efforts` : "account_efforts"] || {})[String(acctIdx)] || "";
   effortMenuAcct = key;
   card.classList.add("menu-open");
   btn.classList.add("effort-open");
   const m = document.createElement("div");
-  m.className = `effort-menu${isGpt ? " gpt-menu" : ""}`;
-  const who = isGpt ? gptShort((state?.gpt?.accounts || []).find((x) => Number(x.index) === acctIdx) || { index: acctIdx }) : labelOf(acctIdx);
+  m.className = `effort-menu${isWeb ? ` ${prov}-menu` : ""}`;
+  const who = isGpt ? gptShort((state?.gpt?.accounts || []).find((x) => Number(x.index) === acctIdx) || { index: acctIdx }) : isClaude ? claudeShort((state?.claude?.accounts || []).find((x) => Number(x.index) === acctIdx) || { index: acctIdx }) : labelOf(acctIdx);
   m.innerHTML = `<div class="menu-title">Tingkat Penalaran (${esc(who)})</div>` +
     EFFORT_OPTS.map((o, idx) => {
       const cur = o.val === curVal;
-      const desc = isGpt ? (GPT_EFFORT_DESC[o.val] || o.desc) : o.desc;
-      return `<button type="button" class="effort-opt ${o.cls}${cur ? " cur" : ""}" style="--i:${idx}" data-effort-pick="${esc(o.val)}" data-acct="${acctIdx}" data-prov="${isGpt ? "gpt" : "gemini"}">
+      const desc = isGpt ? (GPT_EFFORT_DESC[o.val] || o.desc) : isClaude ? (CLAUDE_EFFORT_DESC[o.val] || o.desc) : o.desc;
+      return `<button type="button" class="effort-opt ${o.cls}${cur ? " cur" : ""}" style="--i:${idx}" data-effort-pick="${esc(o.val)}" data-acct="${acctIdx}" data-prov="${isWeb ? prov : "gemini"}">
         <span class="ef-dot-lg"></span>
         <span class="ef-txt"><b>${esc(o.label)}</b><small>${esc(desc)}</small></span>
         ${cur ? `<span class="ef-chk">${icon("check")}</span>` : ""}
@@ -1315,6 +1317,7 @@ function closeConnMenu() {
 function render() {
   const s = state;
   try { if (typeof renderGptPanel === "function") renderGptPanel(); } catch (_) {}
+  try { if (typeof renderClaudePanel === "function") renderClaudePanel(); } catch (_) {}
   if (s === undefined) {
     setConnPill("memuat…", "", "Menghubungkan ke bridge…");
     $("#loginBanner").hidden = true;
@@ -2191,8 +2194,9 @@ document.addEventListener("click", async (ev) => {
     const meta = effortMeta(val);
     acctHoldUntil = Date.now() + 450;
     closeEffortMenu();
-    if (b.dataset.prov === "gpt") {
-      await setSettings({ gpt_account_efforts: { [String(idx)]: val } }, `Effort ChatGPT #${idx + 1}: ${meta.label}`);
+    if (b.dataset.prov === "gpt" || b.dataset.prov === "claude") {
+      const p = b.dataset.prov;
+      await setSettings({ [`${p}_account_efforts`]: { [String(idx)]: val } }, `Effort ${p === "gpt" ? "ChatGPT" : "Claude"} #${idx + 1}: ${meta.label}`);
       return refresh();
     }
     await setSettings({ account_efforts: { [String(idx)]: val } }, `Effort ${labelOf(idx)}: ${meta.label}`);
@@ -5341,16 +5345,18 @@ function initAccountDrag(opt = {}) {
 
 // ---------- Multi-provider switcher (Gemini | ChatGPT | Claude soon)
 let activeProvider = localStorage.getItem("gwb_provider") || "gemini";
-if (activeProvider !== "chatgpt") activeProvider = "gemini";
+if (!["gemini", "chatgpt", "claude"].includes(activeProvider)) activeProvider = "gemini";
 let lastGptModelsKey = "";
 let gptAutoProbed = false;
+let claudeAutoProbed = false;
 
 function applyProviderTab(prov) {
-  const next = prov === "chatgpt" ? "chatgpt" : "gemini";
+  const next = ["chatgpt", "claude"].includes(prov) ? prov : "gemini";
   const changed = next !== activeProvider;
   activeProvider = next;
   try { localStorage.setItem("gwb_provider", activeProvider); } catch (_) {}
   document.body.classList.toggle("provider-gpt", activeProvider === "chatgpt");
+  document.body.classList.toggle("provider-claude", activeProvider === "claude");
   if (changed) {
     document.body.classList.remove("prov-anim");
     void document.body.offsetWidth;
@@ -5359,6 +5365,8 @@ function applyProviderTab(prov) {
   }
   const panel = $("#gptPanel");
   if (panel) panel.hidden = activeProvider !== "chatgpt";
+  const claudePanel = $("#claudePanel");
+  if (claudePanel) claudePanel.hidden = activeProvider !== "claude";
   document.querySelectorAll("#providerTabs .ptab").forEach((b) => {
     b.classList.toggle("on", b.dataset.prov === activeProvider);
   });
@@ -5368,11 +5376,17 @@ function applyProviderTab(prov) {
   lastGptAcctsKey = "";
   if (changed && state) { try { render(); } catch (_) {} }
   renderGptPanel();
+  renderClaudePanel();
   // thumbs measured while hidden are 0-wide: re-measure after the panel becomes visible
   requestAnimationFrame(() => {
     if (activeProvider === "chatgpt") gptSyncThumbs();
+    else if (activeProvider === "claude") claudeSyncThumbs();
     else { syncModeThumb(true); syncPresetThumb($("#presetSeg")); syncAcctLockRing(true); }
   });
+  if (activeProvider === "claude" && !claudeAutoProbed && state && !state.claude?.logged_in && !state.claude?.busy) {
+    claudeAutoProbed = true;
+    api("/ext/action", { action: "claude_refresh", account: 0 }).then(() => { if (typeof refresh === "function") refresh(); }).catch(() => {});
+  }
   if (activeProvider === "chatgpt" && !gptAutoProbed && state && !state.gpt?.logged_in && !state.gpt?.busy) {
     gptAutoProbed = true;
     api("/ext/action", { action: "gpt_refresh", account: 0 }).then(() => { if (typeof refresh === "function") refresh(); }).catch(() => {});
@@ -5433,6 +5447,10 @@ function renderGptPanel() {
     ? g.accounts
     : [{ index: 0, logged_in: g.logged_in, name: g.name, email: g.email, tier: g.tier, models: g.models || [], enabled: true, busy: g.busy, error: g.error }];
   const anyReady = accts.some((a) => a.logged_in);
+  if (activeProvider === "claude" && !claudeAutoProbed && state && !state.claude?.logged_in && !state.claude?.busy) {
+    claudeAutoProbed = true;
+    api("/ext/action", { action: "claude_refresh", account: 0 }).then(() => { if (typeof refresh === "function") refresh(); }).catch(() => {});
+  }
   if (activeProvider === "chatgpt" && !gptAutoProbed && state && !anyReady && !g.busy && !g.last_seen) {
     gptAutoProbed = true;
     api("/ext/action", { action: "gpt_refresh", account: 0 }).then(() => { if (typeof refresh === "function") refresh(); }).catch(() => {});
@@ -5508,6 +5526,7 @@ function renderGptPanel() {
     modeSeg.classList.toggle("has-busy", busyAccts.length > 0);
   }
   if (activeProvider === "chatgpt") requestAnimationFrame(gptSyncThumbs);
+  if (activeProvider === "claude") requestAnimationFrame(claudeSyncThumbs);
 
   if (gptMenu) return; // keep an open add/switch menu stable (same as Gemini)
   if (Date.now() < gptHoldUntil) return; // mid-drag: don't rebuild cards
@@ -5898,6 +5917,524 @@ initAccountDrag({
     }
     lastGptAcctsKey = "";
     await gptAct("gpt_reorder", { slots: newSlots }, "Urutan akun ChatGPT diperbarui");
+  },
+});
+
+
+// ---------- Claude account panel (same controls and behavior as ChatGPT)
+let lastClaudeAcctsKey = "";
+let claudeHoldUntil = 0;
+let openClaudeModelsAcct = null;
+let claudeProbing = {};
+let claudeTesting = {};
+let claudeTestResults = {};
+let claudePreset = "balanced";
+
+const CLAUDE_EFFORT_DESC = {
+  "": "Model default Claude",
+  low: "Instant: cepat & ringan",
+  medium: "Auto Claude seimbang",
+  high: "Thinking: penalaran mendalam",
+};
+
+function claudeShort(a) {
+  return (a?.email ? a.email.split("@")[0] : (a?.name || `claude${Number(a?.index || 0) + 1}`)).slice(0, 14);
+}
+
+function claudeState(a) {
+  if (a.enabled === false) return "disabled";
+  if (a.busy || claudeTesting[Number(a.index || 0)]) return "busy";
+  if (a.cooldown_s > 0) return "limit";
+  if (a.logged_in) return "ready";
+  return "offline";
+}
+
+// Claude Web tidak memberi angka kuota: ring = ketersediaan akun (turun saat jeda limit)
+function claudeRing(a) {
+  const pct = !a.logged_in ? 0 : a.cooldown_s > 0 ? Math.max(5, 100 - Math.round(a.cooldown_s / 18)) : 100;
+  const cls = !a.logged_in ? "q-none" : pct > 50 ? "q-good" : pct > 20 ? "q-mid" : "q-low";
+  const tip = !a.logged_in
+    ? "Belum login Claude"
+    : a.cooldown_s > 0
+      ? `Jeda limit, siap lagi ±${fmtDur(a.cooldown_s)}`
+      : "Siap dipakai (Claude Web tidak menampilkan angka kuota)";
+  const r = 9, c = 2 * Math.PI * r;
+  const off = c * (1 - pct / 100);
+  return `<span class="qring ${cls}" role="button" data-claude-ring="${Number(a.index || 0)}" data-tip="${esc(tip + "\nKlik untuk cek ulang akun")}">
+    <svg viewBox="0 0 24 24"><circle class="qbg" cx="12" cy="12" r="${r}"/><circle class="qfg" cx="12" cy="12" r="${r}" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}"/></svg>
+    <b>${a.logged_in ? pct : "–"}</b></span>`;
+}
+
+function claudeSyncThumbs() {
+  syncModeThumb(true, "#claudeModeSeg");
+  syncPresetThumb($("#claudePresetSeg"));
+}
+
+function renderClaudePanel() {
+  const g = state?.claude || {};
+  const accts = Array.isArray(g.accounts) && g.accounts.length
+    ? g.accounts
+    : [{ index: 0, logged_in: g.logged_in, name: g.name, email: g.email, tier: g.tier, models: g.models || [], enabled: true, busy: g.busy, error: g.error }];
+  const anyReady = accts.some((a) => a.logged_in);
+  if (activeProvider === "claude" && !claudeAutoProbed && state && !anyReady && !g.busy && !g.last_seen) {
+    claudeAutoProbed = true;
+    api("/ext/action", { action: "claude_refresh", account: 0 }).then(() => { if (typeof refresh === "function") refresh(); }).catch(() => {});
+  }
+  const dot = $("#claudeTabDot");
+  if (dot) {
+    dot.classList.toggle("ok", anyReady && !g.needs_captcha);
+    dot.classList.toggle("warn", !!(g.needs_login || g.needs_captcha));
+  }
+  const settings = state?.settings || {};
+  const claudeMode = String(g.mode || settings.claude_mode || "auto");
+  claudePreset = String(settings.claude_preset_mode || claudePreset || "balanced");
+  const efforts = settings.claude_account_efforts || {};
+  const count = accts.length;
+
+  const addBtn = $("#claudeAddBtn");
+  if (addBtn) {
+    addBtn.disabled = count >= 5;
+    const html = count >= 5 ? `${icon("check")}<span>5/5</span>` : `${icon("plus")}<span>Tambah (${count}/5)</span>`;
+    if (addBtn.innerHTML !== html) addBtn.innerHTML = html;
+  }
+
+  const busyAccts = accts.filter((a) => claudeState(a) === "busy");
+  const modeCard = $("#claudeModeCard");
+  if (modeCard) modeCard.classList.toggle("has-busy", busyAccts.length > 0);
+  const modeHint = $("#claudeModeHint");
+  if (modeHint) {
+    modeHint.classList.toggle("is-live", busyAccts.length > 0);
+    if (busyAccts.length) {
+      const labels = busyAccts.map((a) => {
+        const stg = String(a.progress?.stage || "").replace(/\.+$/, "");
+        return busyAccts.length === 1 && stg ? `${claudeShort(a)} (${stg})` : claudeShort(a);
+      });
+      const liveSig = labels.join("|");
+      if (modeHint.dataset.liveSig !== liveSig) {
+        modeHint.dataset.liveSig = liveSig;
+        modeHint.innerHTML = `<span class="mode-live-pill"><i aria-hidden="true"></i>Bertugas</span><span class="mode-live-txt">${esc(labels.join(", "))}</span>`;
+      }
+    } else {
+      delete modeHint.dataset.liveSig;
+      const pinned = accts.find((a) => `u${Number(a.index || 0)}` === claudeMode);
+      modeHint.textContent = claudeMode === "auto"
+        ? "Otomatis pilih akun Claude siap + pindah kalau kena limit"
+        : `Semua job Claude dikunci ke ${pinned?.email || claudeShort(pinned) || "satu akun"}`;
+    }
+  }
+
+  document.querySelectorAll("#claudePresetSeg button[data-gpreset]").forEach((b) => {
+    b.classList.toggle("on", b.dataset.gpreset === claudePreset);
+  });
+
+  const modeSeg = $("#claudeModeSeg");
+  if (modeSeg) {
+    const segKey = accts.map((a) => `${a.index}:${a.email || ""}:${a.tier || ""}`).join(",");
+    if (modeSeg.dataset.key !== segKey) {
+      modeSeg.dataset.key = segKey;
+      const total = 1 + count;
+      modeSeg.innerHTML = `<span class="seg-thumb"></span><button type="button" data-gmode="auto">${icon("sparkles")}<span>Auto</span></button>` +
+        accts.map((a) => {
+          const idx = Number(a.index || 0);
+          const tier = tierOf(a);
+          const tipTxt = a.email ? `${a.email}${tier ? ` (${tier.label})` : ""}` : `Claude #${idx + 1}`;
+          return `<button type="button" data-gmode="u${idx}" data-tip="${esc(tipTxt)}"><span class="seg-dot" aria-hidden="true"></span><span>${esc(claudeShort(a))}</span></button>`;
+        }).join("");
+      modeSeg.className = `seg has-thumb${total > 3 ? " grid-multi" : ""} grid-${Math.min(6, Math.max(2, total))}`;
+    }
+    const busyModes = new Set(busyAccts.map((a) => `u${Number(a.index || 0)}`));
+    modeSeg.querySelectorAll("button[data-gmode]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.gmode === claudeMode);
+      b.classList.toggle("is-busy", busyModes.has(b.dataset.gmode));
+      b.classList.toggle("is-auto-busy", b.dataset.gmode === "auto" && busyAccts.length > 0 && claudeMode === "auto");
+    });
+    modeSeg.classList.toggle("has-busy", busyAccts.length > 0);
+  }
+  if (activeProvider === "claude") requestAnimationFrame(claudeSyncThumbs);
+
+  if (claudeMenu) return; // keep an open add/switch menu stable (same as Gemini)
+  if (Date.now() < claudeHoldUntil) return; // mid-drag: don't rebuild cards
+  const wrap = $("#claudeAccounts");
+  if (!wrap) return;
+  const aKey = JSON.stringify({
+    // live fields (seconds, stage text, cooldown) are patched in place below — rebuilding every tick made the card flicker
+    accts: accts.map((a) => [a.index, !!a.logged_in, a.name || "", a.email || "", a.photo || "", a.tier || "", (a.models || []).length, a.enabled !== false, claudeState(a), Math.ceil((a.cooldown_s || 0) / 60), a.stats || null, a.error || ""]),
+    open: openClaudeModelsAcct, probe: claudeProbing, test: claudeTesting, res: claudeTestResults,
+    mode: claudeMode, efforts, captcha: !!g.needs_captcha, menu: effortMenuAcct,
+  });
+  if (aKey === lastClaudeAcctsKey) {
+    for (const a of accts) {
+      const card = wrap.querySelector(`section[data-claude-acct="${Number(a.index || 0)}"]`);
+      const pb = card?.querySelector(".proc-box");
+      if (!pb) continue;
+      const pr = a.progress || {};
+      const sec = `${a.busy_s || 0}d`;
+      const sEl = pb.querySelector(".proc-sec");
+      if (sEl && sEl.textContent !== sec) sEl.textContent = sec;
+      const tEl = pb.querySelector(".proc-title b");
+      const stg = pr.stage || "Sedang memproses di Claude…";
+      if (tEl && tEl.textContent !== stg) tEl.textContent = stg;
+      const dEl = pb.querySelector(".proc-desc");
+      const det = pr.detail || "Menunggu respons dari halaman Claude Web…";
+      if (dEl && dEl.textContent !== det) dEl.textContent = det;
+    }
+    return;
+  }
+  lastClaudeAcctsKey = aKey;
+
+  wrap.innerHTML = accts.map((a, pos) => {
+    const idx = Number(a.index || 0);
+    const st = claudeState(a);
+    const tier = tierOf(a);
+    const locked = claudeMode === `u${idx}`;
+    const shownName = claudeShort(a);
+    const initial = esc((a.email || a.name || "G")[0].toUpperCase());
+    const extra = st === "limit" ? ` ${fmtDur(a.cooldown_s)}` : "";
+    const stats = a.stats || {};
+    const okN = Number(stats.ok || 0), failN = Number(stats.fail || 0);
+    const totReq = okN + failN;
+    const rateStr = totReq >= 2 ? ` · ${Math.round((okN / totReq) * 100)}%` : "";
+    const avgStr = stats.avg_s ? ` · ~${stats.avg_s}d` : "";
+    const efVal = efforts[String(idx)] || "";
+    const efMeta = effortMeta(efVal);
+    const mOpen = openClaudeModelsAcct === idx;
+    const tr = claudeTestResults[idx];
+    const rawModels = Array.isArray(a.models) && a.models.length
+      ? a.models.filter((m) => !String(m).includes("reserved_gate"))
+      : ["auto", "claude-web-opus", "claude-web-sonnet", "claude-web-haiku"];
+    const chipIds = ["claude-web-auto", "claude-web-opus", "claude-web-sonnet", "claude-web-haiku"];
+    const cls = `card acct-card claude-card st-${st}${tier ? ` tier-${tier.id}` : ""}${locked ? " locked" : ""}${effortMenuAcct === `claude:${idx}` ? " menu-open" : ""}`;
+
+    const procBox = st === "busy" && a.busy ? (() => {
+      const pr = a.progress || {};
+      return `<div class="proc-box">
+        <div class="proc-head">
+          <span class="proc-title">${icon("loader", "spin")}<b>${esc(pr.stage || "Sedang memproses di Claude…")}</b></span>
+          <div class="proc-right">
+            <span class="proc-sec">${esc(a.busy_s || 0)}d</span>
+            <button type="button" class="proc-stop" data-claude-stop="${idx}" data-tip="Hentikan proses">${icon("square")}<span>Stop</span></button>
+          </div>
+        </div>
+        <div class="proc-desc">${esc(pr.detail || "Menunggu respons dari halaman Claude Web…")}</div>
+        <div class="proc-bar"><span></span></div>
+      </div>`;
+    })() : "";
+
+    const testBox = tr ? `<div class="test-box ${tr.ok ? "" : "fail"}">
+      <div class="test-head">
+        <span class="test-title">${tr.ok ? icon("check") + "Tes OK" : icon("alert") + "Tes Gagal"}<em class="test-sec">${esc(tr.dt ?? "–")}d</em></span>
+        <button type="button" class="test-x" data-claude-close-test="${idx}" data-tip="Tutup">${icon("x")}</button>
+      </div>
+      <div class="test-reply">
+        <div class="test-who">${icon("sparkles")}<span>Claude</span></div>
+        <div class="test-txt">${esc(tr.ok ? (tr.reply || "OK") : (tr.error || "Gagal"))}</div>
+      </div>
+      <div class="test-bar"></div>
+    </div>` : "";
+
+    return `<section class="${cls}" data-claude-acct="${idx}">
+      <div class="acct">
+        <div class="avatar">${avatarContent(a.photo, initial)}<i></i></div>
+        <div class="acct-main">
+          <div class="name-row">
+            <div class="email"${a.email ? ` data-tip="${esc(a.email)}"` : ""}><span class="mq">${a.email || a.logged_in
+              ? `<span class="acct-name-fx ${tier ? `t-${tier.id}` : ""}" data-text="${esc(shownName)}">${esc(shownName)}</span>`
+              : "Belum login — klik Tab"}</span></div>
+            ${claudeRing(a)}
+            ${g.needs_captcha ? `<button type="button" class="swap verify" data-claude-open="${idx}" data-tip="Claude minta verifikasi, klik untuk menyelesaikan">${icon("alert")}</button>` : ""}
+            <button type="button" class="swap" data-claude-menu="${idx}" data-tip="Ganti / tukar akun Claude">${icon("swap")}</button>
+          </div>
+          <div class="meta">
+            <span class="badge b-${st}">${STATE_TXT[st]}<span>${esc(extra)}</span></span>
+            ${tier ? `<span class="tier-pill tier-${tier.id}">${tier.label}</span>` : ""}
+            ${locked ? '<span class="badge b-locked">dikunci</span>' : ""}
+            <span>${okN} ok${failN ? ` · ${failN} gagal` : ""}${rateStr}${avgStr}</span>
+            ${totReq ? `<button type="button" class="stats-rst" data-claude-rst="${idx}" data-tip="Reset statistik akun ini">${icon("refresh")}</button>` : ""}
+          </div>
+          ${stats.last_note && failN ? `<div class="acct-note" title="${esc(stats.last_note)}">${esc(stats.last_note)}</div>` : ""}
+          ${a.error && !a.logged_in ? `<div class="acct-note" title="${esc(a.error)}">${esc(a.error)}</div>` : ""}
+        </div>
+        <label class="switch sm" data-tip="Aktif/nonaktif di mode Auto"><input type="checkbox" ${a.enabled !== false ? "checked" : ""} data-claude-toggle="${idx}"/><span></span></label>
+      </div>
+      <div class="acct-effort-row">
+        <span class="effort-lbl">${icon("sparkles")}<span>Effort &amp; Model</span></span>
+        <div class="acct-effort-right">
+          <button type="button" class="models-btn${mOpen ? " on" : ""}" data-claude-models="${idx}" data-tip="Lihat model Claude yang tersedia">
+            <span>Model</span><span class="ef-chev">▾</span>
+          </button>
+          <button type="button" class="effort-btn ${efMeta.cls}${effortMenuAcct === `claude:${idx}` ? " effort-open" : ""}" data-act="effort-menu" data-prov="claude" data-i="${idx}" data-tip="Pilih tingkat penalaran default untuk akun ini">
+            <i class="ef-dot"></i><span>${esc(efMeta.label)}</span><span class="ef-chev">▾</span>
+          </button>
+        </div>
+      </div>
+      ${mOpen ? `<div class="acct-models-drawer">
+        <div class="amd-head">
+          <span>Model Claude · ${esc(shownName)} (${chipIds.length})</span>
+          <button type="button" class="amd-scan" data-claude-scan="${idx}" ${claudeProbing[idx] ? "disabled" : ""} data-tip="Cek ulang login &amp; model akun ini">${claudeProbing[idx] ? icon("loader", "spin") : icon("refresh")}<span>${claudeProbing[idx] ? "Scan…" : "Scan"}</span></button>
+        </div>
+        <div class="amd-grid">
+          ${chipIds.map((id, i) => `<button type="button" class="amd-chip ok" style="--i:${i}" data-claude-copy="${esc(id)}" data-tip="Klik salin: ${esc(id)}"><i></i><span>${esc(id)}</span></button>`).join("")}
+        </div>
+        <div class="amd-foot">
+          <code class="amd-ep">http://127.0.0.1:38480/v1</code>
+          ${idx > 0 ? `<button type="button" class="mini-pill" data-claude-del="${idx}" data-tip="Hapus akun Claude ini dari Bridge">Hapus</button>` : ""}
+        </div>
+      </div>` : ""}
+      <div class="acct-actions">
+        <button type="button" data-claude-pin="${idx}" class="${locked ? "on" : ""}">${locked ? icon("sparkles") + "Auto" : icon("pin") + "Pakai"}</button>
+        <button type="button" data-claude-open="${idx}">${icon("link")}Tab</button>
+        <button type="button" data-claude-scan="${idx}" ${claudeProbing[idx] ? "disabled" : ""} data-tip="Cek ulang sesi login Claude">${claudeProbing[idx] ? icon("loader", "spin") + "Sesi…" : icon("chat") + "Sesi"}</button>
+        <button type="button" data-claude-test="${idx}" ${claudeTesting[idx] ? "disabled" : ""}>${claudeTesting[idx] ? icon("loader", "spin") + "Tes…" : icon("flask") + "Tes"}</button>
+        ${st === "limit" ? `<button type="button" data-claude-reset-cd="${idx}">${icon("rotate")}Reset</button>` : ""}
+      </div>
+      ${procBox}
+      ${testBox}
+    </section>`;
+  }).join("");
+  syncSpinners(wrap);
+}
+
+// one delegated handler for every Claude card / mode control (same actions as Gemini cards)
+async function claudeAct(action, body = {}, okMsg = "") {
+  try {
+    const r = await api("/ext/action", { action, ...body });
+    if (r && r.ok === false && r.error) toast(r.error);
+    else if (okMsg) toast(okMsg);
+    return r;
+  } catch (e) {
+    toast("Gagal: " + (e?.message || e));
+    return null;
+  } finally {
+    if (typeof refresh === "function") await refresh();
+  }
+}
+
+$("#claudeModeSeg")?.addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button[data-gmode]");
+  if (!b) return;
+  $("#claudeModeSeg").querySelectorAll("button[data-gmode]").forEach((x) => x.classList.toggle("active", x === b));
+  syncModeThumb(false, "#claudeModeSeg");
+  await claudeAct("claude_mode", { mode: b.dataset.gmode }, b.dataset.gmode === "auto" ? "Mode Claude: Auto" : `Mode Claude: ${b.textContent.trim()}`);
+});
+
+$("#claudePresetSeg")?.addEventListener("click", (ev) => {
+  const btn = ev.target.closest("button[data-gpreset]");
+  if (!btn) return;
+  const seg = $("#claudePresetSeg");
+  seg.querySelectorAll("button[data-gpreset]").forEach((b) => b.classList.toggle("on", b === btn));
+  syncPresetThumb(seg);
+  claudePreset = btn.dataset.gpreset;
+  const lbl = { coding: "Preset Claude: Coding Otonom", balanced: "Preset Claude: Seimbang", research: "Preset Claude: Riset Mendalam" }[claudePreset] || "Preset disimpan";
+  setSettings({ claude_preset_mode: claudePreset }, lbl);
+});
+
+$("#claudeAccounts")?.addEventListener("change", async (ev) => {
+  const cb = ev.target.closest("input[data-claude-toggle]");
+  if (!cb) return;
+  const idx = Number(cb.dataset.claudeToggle);
+  await claudeAct("claude_toggle", { account: idx, enabled: cb.checked }, `Claude #${idx + 1} ${cb.checked ? "aktif" : "nonaktif"}`);
+});
+
+$("#claudePanel")?.addEventListener("click", async (ev) => {
+  const ringEl = ev.target.closest("[data-claude-ring]");
+  const b = ringEl || ev.target.closest("button");
+  if (!b || b.disabled) return;
+  const d = b.dataset;
+  const accts = state?.claude?.accounts || [];
+  if (d.claudeMenu !== undefined) return openClaudeAcctMenu(Number(d.claudeMenu), b);
+  const fromMenu = !!b.closest(".claude-acct-menu");
+  if (fromMenu) closeClaudeMenu(false);
+  if (d.claudeAdd !== undefined) {
+    const r = await claudeAct("claude_add_account", {}, "");
+    if (r?.ok) toast(`Slot Claude #${Number(r.account) + 1} dibuat — login di jendela yang terbuka`);
+    return;
+  }
+  if (d.claudeSwapWith !== undefined) {
+    const a1 = Number(d.claudeSwap), a2 = Number(d.claudeSwapWith);
+    const cur = accts.map((x) => Number(x.index));
+    const p1 = cur.indexOf(a1), p2 = cur.indexOf(a2);
+    if (p1 < 0 || p2 < 0) return;
+    [cur[p1], cur[p2]] = [cur[p2], cur[p1]];
+    return claudeAct("claude_reorder", { slots: cur }, "Posisi akun Claude ditukar");
+  }
+  if (d.claudeRing !== undefined || d.claudeScan !== undefined) {
+    const idx = Number(d.claudeRing ?? d.claudeScan);
+    if (claudeProbing[idx]) return;
+    claudeProbing[idx] = true;
+    renderClaudePanel();
+    try {
+      const r = await api("/ext/action", { action: "claude_refresh", account: idx });
+      toast(r?.ok ? `Claude #${idx + 1}: ${r.email || r.name || "Siap"}${r.tier ? ` (${String(r.tier).toUpperCase()})` : ""}` : (r?.error || "Belum login"));
+    } catch (e) { toast("Gagal cek: " + (e?.message || e)); }
+    finally { delete claudeProbing[idx]; lastClaudeAcctsKey = ""; if (typeof refresh === "function") await refresh(); }
+    return;
+  }
+  if (d.claudePin !== undefined) {
+    const idx = Number(d.claudePin);
+    const next = String(state?.claude?.mode || "auto") === `u${idx}` ? "auto" : `u${idx}`;
+    return claudeAct("claude_mode", { mode: next }, next === "auto" ? "Mode Claude kembali ke Auto" : `Semua job Claude dikunci ke #${idx + 1}`);
+  }
+  if (d.claudeOpen !== undefined) return claudeAct("claude_open", { account: Number(d.claudeOpen) }, `Tab Claude #${Number(d.claudeOpen) + 1} dibuka`);
+  if (d.claudeStop !== undefined) return claudeAct("claude_stop", { account: Number(d.claudeStop) }, "Proses Claude dihentikan");
+  if (d.claudeRst !== undefined) return claudeAct("claude_reset_stats", { account: Number(d.claudeRst) }, "Statistik akun direset");
+  if (d.claudeResetCd !== undefined) return claudeAct("claude_reset_cooldown", { account: Number(d.claudeResetCd) }, "Jeda limit direset");
+  if (d.claudeDel !== undefined) {
+    openClaudeModelsAcct = null;
+    return claudeAct("claude_remove_account", { account: Number(d.claudeDel) }, `Akun Claude #${Number(d.claudeDel) + 1} dihapus`);
+  }
+  if (d.claudeUp !== undefined) {
+    const idx = Number(d.claudeUp);
+    const cur = accts.map((x) => Number(x.index));
+    const pos = cur.indexOf(idx);
+    if (pos > 0) {
+      [cur[pos - 1], cur[pos]] = [cur[pos], cur[pos - 1]];
+      return claudeAct("claude_reorder", { slots: cur }, "Urutan akun Claude diperbarui");
+    }
+    return;
+  }
+  if (d.claudeModels !== undefined) {
+    const idx = Number(d.claudeModels);
+    openClaudeModelsAcct = openClaudeModelsAcct === idx ? null : idx;
+    return renderClaudePanel();
+  }
+  if (d.claudeCopy !== undefined) {
+    try { await navigator.clipboard.writeText(d.claudeCopy); } catch (_) {}
+    b.classList.add("copied");
+    toast(`Disalin: ${d.claudeCopy}`);
+    setTimeout(() => b.classList.remove("copied"), 1100);
+    return;
+  }
+  if (d.claudeCloseTest !== undefined) {
+    delete claudeTestResults[Number(d.claudeCloseTest)];
+    return renderClaudePanel();
+  }
+  if (d.claudeTest !== undefined) {
+    const idx = Number(d.claudeTest);
+    claudeTesting[idx] = true;
+    renderClaudePanel();
+    try {
+      const r = await api("/ext/action", { action: "claude_test", account: idx });
+      claudeTestResults[idx] = { ok: !!r?.ok, dt: r?.dt || 0, reply: r?.reply || "", error: r?.error || "" };
+      toast(r?.ok ? `Tes Claude #${idx + 1} OK (${r.dt}d)` : `Tes Claude #${idx + 1} gagal: ${r?.error || "error"}`);
+    } catch (e) {
+      claudeTestResults[idx] = { ok: false, dt: 0, error: e?.message || String(e) };
+    } finally {
+      delete claudeTesting[idx];
+      renderClaudePanel();
+      if (typeof refresh === "function") await refresh();
+    }
+  }
+});
+
+$("#claudeAutoBtn")?.addEventListener("click", async () => {
+  await api("/ext/action", { action: "claude_mode", mode: "auto" });
+  if (typeof refresh === "function") await refresh();
+  toast("Rotasi Claude diatur ke Auto");
+});
+
+// ---------- Claude account menus (same look & flow as the Gemini add / switch menus)
+let claudeMenu = null; // { kind: "add" } | { kind: "acct", idx }
+
+function closeClaudeMenu(rerender = true) {
+  document.querySelectorAll(".acct-menu.claude-acct-menu").forEach((m) => m.remove());
+  document.querySelectorAll("#claudePanel .card.menu-open").forEach((c) => c.classList.remove("menu-open"));
+  const was = claudeMenu;
+  claudeMenu = null;
+  if (was && rerender) { lastClaudeAcctsKey = ""; renderClaudePanel(); }
+}
+
+function claudeMenuAvatar(a) {
+  const tier = tierOf(a);
+  return `<span class="mi-av${tier ? ` tier-${tier.id}` : ""}">${avatarContent(a.photo, esc((a.email || a.name || "G")[0].toUpperCase()))}</span>`;
+}
+function claudeMenuName(a) {
+  const tier = tierOf(a);
+  const nm = a.email ? displayEmail(a.email) : `Slot Claude #${Number(a.index || 0) + 1}`;
+  return `<span class="mi-top"><b>${esc(nm)}</b>${tier ? `<span class="tier-pill tier-${tier.id}">${tier.label}</span>` : ""}</span>`;
+}
+
+function openClaudeAddMenu() {
+  const accts = state?.claude?.accounts || [];
+  const wasOpen = claudeMenu?.kind === "add";
+  closeClaudeMenu(false);
+  if (wasOpen) return;
+  const card = $("#claudeModeCard");
+  if (!card) return;
+  claudeMenu = { kind: "add" };
+  card.classList.add("menu-open");
+  const pending = accts.filter((a) => !a.logged_in);
+  const canAdd = accts.length < 5;
+  const m = document.createElement("div");
+  m.className = "acct-menu add-acct-menu claude-acct-menu";
+  m.innerHTML = `<div class="menu-title">Tambah akun ke slot (${accts.length}/5 aktif)</div>` +
+    pending.map((a) => `<button class="menu-item" data-claude-open="${Number(a.index || 0)}">
+        ${claudeMenuAvatar(a)}
+        <span class="mi-txt">${claudeMenuName(a)}<small>belum login — klik untuk login</small></span>
+        <span class="mi-add-slot">Login</span>
+      </button>`).join("") +
+    (pending.length ? `<div class="menu-sep"></div>` : "") +
+    (canAdd
+      ? `<button class="menu-item add" data-claude-add="1"><span class="mi-av">${icon("plus")}</span><span class="mi-txt"><b>Login akun Claude baru…</b><small>tambah akun hingga maksimal 5 akun</small></span></button>`
+      : `<div class="menu-empty">Sudah penuh 5/5 akun aktif. Hapus salah satu dulu jika ingin mengganti.</div>`);
+  card.appendChild(m);
+}
+
+function openClaudeAcctMenu(idx, anchor) {
+  const accts = state?.claude?.accounts || [];
+  const wasSame = claudeMenu?.kind === "acct" && claudeMenu.idx === idx;
+  closeClaudeMenu(false);
+  if (wasSame) { lastClaudeAcctsKey = ""; renderClaudePanel(); return; }
+  const card = anchor.closest(".card");
+  if (!card) return;
+  claudeMenu = { kind: "acct", idx };
+  card.classList.add("menu-open");
+  const m = document.createElement("div");
+  m.className = "acct-menu claude-acct-menu";
+  m.innerHTML = `<div class="menu-title">Pilih atau ganti akun…</div>` +
+    accts.map((a) => {
+      const ai = Number(a.index || 0);
+      const isCur = ai === idx;
+      const sub = isCur ? "sedang dipakai di slot ini" : `tukar posisi dengan ${claudeShort(a)}${a.logged_in ? "" : " (belum login)"}`;
+      return `<button class="menu-item ${isCur ? "cur" : ""}" ${isCur ? "disabled" : `data-claude-swap="${idx}" data-claude-swap-with="${ai}"`}>
+        ${claudeMenuAvatar(a)}
+        <span class="mi-txt">${claudeMenuName(a)}<small>${esc(sub)}</small></span>
+        ${isCur ? icon("check", "mi-check") : ""}
+      </button>`;
+    }).join("") +
+    `<div class="menu-sep"></div>` +
+    `<button class="menu-item" data-claude-open="${idx}"><span class="mi-av">${icon("link")}</span><span class="mi-txt"><b>Login / ganti akun di slot ini</b><small>buka jendela Claude untuk login akun lain</small></span></button>` +
+    (accts.length < 5 ? `<button class="menu-item add" data-claude-add="1"><span class="mi-av">${icon("plus")}</span><span class="mi-txt"><b>Tambah akun Claude</b><small>login akun baru di aplikasi</small></span></button>` : "") +
+    (idx > 0 ? `<button class="menu-item danger" data-claude-del="${idx}"><span class="mi-av">${icon("trash")}</span><span class="mi-txt"><b>Hapus akun ini</b><small>copot dari daftar Bridge</small></span></button>` : "");
+  card.appendChild(m);
+}
+
+$("#claudeAddBtn")?.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  openClaudeAddMenu();
+});
+
+document.addEventListener("click", (ev) => {
+  if (!claudeMenu) return;
+  if (ev.target.closest(".claude-acct-menu, [data-claude-menu], #claudeAddBtn")) return;
+  closeClaudeMenu();
+});
+
+// Claude cards: same click-and-hold vertical drag reorder as the Gemini cards
+initAccountDrag({
+  wrap: "#claudeAccounts",
+  card: "section.card.acct-card[data-claude-acct]",
+  idOf: (c) => Number(c.dataset.claudeAcct),
+  menuOpen: () => !!claudeMenu || String(effortMenuAcct || "").startsWith("claude:"),
+  count: () => (state?.claude?.accounts || []).length,
+  hold: (ms) => { claudeHoldUntil = Date.now() + ms; },
+  onDone: async (newSlots) => {
+    if (state?.claude?.accounts?.length) {
+      const byIdx = new Map(state.claude.accounts.map((a) => [Number(a.index), a]));
+      const re = newSlots.map((i) => byIdx.get(i)).filter(Boolean);
+      if (re.length === newSlots.length) state.claude.accounts = re;
+    }
+    lastClaudeAcctsKey = "";
+    await claudeAct("claude_reorder", { slots: newSlots }, "Urutan akun Claude diperbarui");
   },
 });
 

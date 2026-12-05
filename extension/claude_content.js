@@ -1,0 +1,453 @@
+// Gemini Web Bridge — Claude Web (claude.ai) WebView2 DOM Adapter
+// Implements the same window.__gwbWvHandle(msg) contract as chatgpt_content.js.
+(() => {
+  // only on Claude pages: on other pages this would replace their handler
+  if (!/(^|\.)claude\.ai$/i.test(location.hostname)) return;
+  if (window.__gwbClaudeInstalled) return;
+  window.__gwbClaudeInstalled = true;
+
+  const sleep = async (ms) => {
+    if (document.hidden && window.pywebview?.api?.gwb_sleep) {
+      try {
+        await window.pywebview.api.gwb_sleep(ms);
+        return;
+      } catch (_) {}
+    }
+    await new Promise((r) => setTimeout(r, ms));
+  };
+
+  function isVisible(el) {
+    if (!el || !el.isConnected) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    const st = getComputedStyle(el);
+    return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0";
+  }
+
+  function elActive(el) {
+    if (!el || !el.isConnected) return false;
+    if (!document.hidden) return isVisible(el);
+    const st = getComputedStyle(el);
+    return st.display !== "none" && st.visibility !== "hidden";
+  }
+
+  function realClick(el) {
+    if (!el) return false;
+    try { el.scrollIntoView({ block: "center", inline: "nearest" }); } catch (_) {}
+    const rect = el.getBoundingClientRect();
+    const opts = { bubbles: true, cancelable: true, view: window, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+    try {
+      el.dispatchEvent(new PointerEvent("pointerdown", opts));
+      el.dispatchEvent(new MouseEvent("mousedown", opts));
+      el.dispatchEvent(new PointerEvent("pointerup", opts));
+      el.dispatchEvent(new MouseEvent("mouseup", opts));
+      el.click();
+      return true;
+    } catch (_) {
+      try { el.click(); return true; } catch (__) { return false; }
+    }
+  }
+
+  function hasChallenge() {
+    const t = (document.body?.innerText || "").slice(0, 1200).toLowerCase();
+    if (document.querySelector("#challenge-running, #challenge-stage, .cf-turnstile, iframe[src*='challenges.cloudflare.com']")) return true;
+    return t.includes("verify you are human") || t.includes("checking your browser") || t.includes("just a moment...");
+  }
+
+  function findInput() {
+    const selectors = [
+      '[data-testid="chat-input"][contenteditable="true"]',
+      'div.ProseMirror[contenteditable="true"]',
+      'div[contenteditable="true"][aria-label*="prompt" i]',
+      'div[contenteditable="true"][aria-label*="Claude" i]',
+      'fieldset div[contenteditable="true"]',
+      'textarea[data-testid="chat-input-ssr"]',
+    ];
+    for (const sel of selectors) {
+      const el = document.querySelector(sel);
+      if (!el || !el.isConnected) continue;
+      if (!document.hidden && !isVisible(el)) continue;
+      return el;
+    }
+    return null;
+  }
+
+  function findSendButton() {
+    const selectors = [
+      'button[aria-label="Send message" i]',
+      'button[aria-label="Send Message" i]',
+      'button[aria-label*="Send" i]',
+      'button[aria-label*="Kirim" i]',
+      'fieldset button[type="submit"]',
+    ];
+    for (const sel of selectors) {
+      const el = document.querySelector(sel);
+      if (elActive(el)) return el;
+    }
+    return null;
+  }
+
+  function findStopButton() {
+    const selectors = [
+      'button[aria-label="Stop response" i]',
+      'button[aria-label*="Stop" i]',
+      'button[aria-label*="Hentikan" i]',
+    ];
+    for (const sel of selectors) {
+      const el = document.querySelector(sel);
+      if (elActive(el)) return el;
+    }
+    return null;
+  }
+
+  function isSignedOut() {
+    if (findInput()) return false;
+    const p = location.pathname.toLowerCase();
+    if (p.startsWith("/login") || p.startsWith("/logout") || p.startsWith("/magic-link")) return true;
+    if (document.querySelector('input[type="email"][id*="email" i], button[data-testid="login-with-google"], [data-testid*="login" i]')) return true;
+    const btns = Array.from(document.querySelectorAll("button, a"));
+    return btns.some((b) => isVisible(b) && /^(log in|sign in|continue with google|continue with email|masuk|lanjutkan dengan google)$/i.test((b.innerText || "").trim()));
+  }
+
+  function limitBanner() {
+    // Claude shows a usage-limit banner instead of answering
+    const t = (document.body?.innerText || "").slice(-4000);
+    const m = t.match(/(you(?:'|’)ve reached your (?:usage|message) limit[^\n]*|out of free messages[^\n]*|usage limit reached[^\n]*|message limit reached[^\n]*|batas (?:penggunaan|pesan)[^\n]*)/i);
+    return m ? m[1].trim().slice(0, 200) : "";
+  }
+
+  function findModelButton() {
+    return document.querySelector(
+      'button[data-testid="model-selector-dropdown"], button[aria-label*="model" i][aria-haspopup], button[data-testid*="model-selector" i]'
+    );
+  }
+
+  function detectTierAndModel() {
+    let currentModel = "";
+    try {
+      const sw = findModelButton();
+      if (sw) currentModel = (sw.innerText || "").replace(/\s+/g, " ").trim();
+    } catch (_) {}
+    return { tier: "", currentModel };
+  }
+
+  async function fetchJson(url) {
+    try {
+      const r = await fetch(url, { credentials: "include" });
+      if (!r.ok) return null;
+      return await r.json();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function fetchAccountMeta() {
+    const meta = { email: "", name: "", tier: "", loggedIn: false, orgId: "" };
+    const acc = (await fetchJson("/api/account")) || (await fetchJson("/api/bootstrap"))?.account || null;
+    if (acc) {
+      meta.loggedIn = !!(acc.uuid || acc.email_address);
+      meta.email = acc.email_address || acc.email || "";
+      meta.name = acc.display_name || acc.full_name || acc.name || (meta.email ? meta.email.split("@")[0] : "");
+    }
+    const orgs = await fetchJson("/api/organizations");
+    if (Array.isArray(orgs) && orgs.length) {
+      meta.loggedIn = true;
+      // prefer the org that has chat capability
+      const org = orgs.find((o) => (o.capabilities || []).includes("chat")) || orgs[0];
+      meta.orgId = org?.uuid || "";
+      const caps = orgs.flatMap((o) => o.capabilities || []).map((c) => String(c).toLowerCase());
+      if (caps.some((c) => c.includes("enterprise"))) meta.tier = "enterprise";
+      else if (caps.some((c) => c.includes("raven") || c.includes("team"))) meta.tier = "team";
+      else if (caps.some((c) => c.includes("claude_max") || c === "max")) meta.tier = "max";
+      else if (caps.some((c) => c.includes("claude_pro") || c === "pro")) meta.tier = "pro";
+      else meta.tier = "free";
+    }
+    return meta;
+  }
+
+  function pingInfo() {
+    const ch = hasChallenge();
+    const inp = findInput();
+    const out = isSignedOut();
+    const dom = detectTierAndModel();
+    return {
+      ready: !ch && (!!inp || !out),
+      challenge: ch,
+      signedOut: out && !inp,
+      hasInput: !!inp,
+      tier: dom.tier,
+      currentModel: dom.currentModel,
+      url: location.href,
+    };
+  }
+
+  function menuItems() {
+    return Array.from(document.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"]')).filter((el) => elActive(el));
+  }
+
+  function closeMenu() {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+  }
+
+  async function probeModes() {
+    const meta = await fetchAccountMeta();
+    const dom = detectTierAndModel();
+    const models = [];
+    try {
+      const sw = findModelButton();
+      if (sw) {
+        realClick(sw);
+        await sleep(400);
+        for (const it of menuItems()) {
+          const txt = (it.innerText || "").split("\n")[0].trim();
+          if (txt && txt.length <= 40 && /claude|opus|sonnet|haiku/i.test(txt) && !models.includes(txt)) models.push(txt);
+        }
+        closeMenu();
+        await sleep(150);
+      }
+    } catch (_) {}
+    return {
+      ok: true,
+      email: meta.email,
+      name: meta.name,
+      tier: meta.tier,
+      loggedIn: meta.loggedIn || !!findInput(),
+      currentModel: dom.currentModel,
+      models,
+    };
+  }
+
+  async function setInputText(el, text) {
+    el.focus();
+    if (el.tagName === "TEXTAREA") {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
+      if (setter) setter.call(el, text);
+      else el.value = text;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      return;
+    }
+    // ProseMirror: a paste event keeps newlines and is fast for long prompts
+    try {
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.execCommand("delete", false);
+      const dt = new DataTransfer();
+      dt.setData("text/plain", text);
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      await sleep(120);
+      const got = (el.innerText || "").trim().length;
+      if (got >= Math.min(20, String(text).trim().length)) return;
+      if (document.execCommand("insertText", false, text)) return;
+    } catch (_) {}
+    el.innerHTML = "";
+    for (const ln of String(text || "").split("\n")) {
+      const p = document.createElement("p");
+      if (ln) p.textContent = ln;
+      else p.appendChild(document.createElement("br"));
+      el.appendChild(p);
+    }
+    el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+  }
+
+  async function attachFiles(images) {
+    if (!Array.isArray(images) || !images.length) return;
+    const inp = document.querySelector('input[type="file"][data-testid*="file" i], input[type="file"]');
+    if (!inp) return;
+    const dt = new DataTransfer();
+    for (let i = 0; i < images.length; i++) {
+      const it = images[i] || {};
+      const b64 = String(it.data || it.base64 || "").replace(/^data:[^;]+;base64,/, "");
+      if (!b64) continue;
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+      dt.items.add(new File([bytes], it.name || `attachment_${i + 1}.png`, { type: it.mime || "image/png" }));
+    }
+    if (!dt.files.length) return;
+    inp.files = dt.files;
+    inp.dispatchEvent(new Event("change", { bubbles: true }));
+    await sleep(1500);
+  }
+
+  async function selectModel(modeObj) {
+    const want = String(modeObj?.model || "").toLowerCase().trim();
+    if (!want || want === "auto") return;
+    const sw = findModelButton();
+    if (!sw) return;
+    const cur = (sw.innerText || "").toLowerCase();
+    const needles = {
+      opus: ["opus"],
+      sonnet: ["sonnet"],
+      haiku: ["haiku"],
+    }[want] || [want.replace(/^claude-/, "")];
+    if (needles.some((n) => cur.includes(n))) return;
+    realClick(sw);
+    await sleep(400);
+    const match = menuItems().find((it) => needles.some((n) => (it.innerText || "").toLowerCase().includes(n)));
+    if (match) {
+      realClick(match);
+      await sleep(300);
+    } else {
+      closeMenu();
+    }
+  }
+
+  function getAssistantEls() {
+    let els = Array.from(document.querySelectorAll(".font-claude-response, .font-claude-message"));
+    if (els.length) return els.filter((el) => !el.parentElement?.closest(".font-claude-response, .font-claude-message"));
+    els = Array.from(document.querySelectorAll("[data-is-streaming]"));
+    return els;
+  }
+
+  function extractAssistantText(msgEl) {
+    if (!msgEl) return "";
+    const clone = msgEl.cloneNode(true);
+    // drop UI chrome: buttons (Copy/Retry), thinking summaries, artifact cards' controls
+    for (const n of clone.querySelectorAll("button, [role='button'], svg, [data-testid*='thinking' i], .sr-only")) n.remove();
+    for (const pre of clone.querySelectorAll("pre")) {
+      const code = pre.querySelector("code");
+      const cls = code?.className || "";
+      const langM = cls.match(/language-([a-z0-9_+-]+)/i);
+      const lang = langM ? langM[1] : "";
+      const body = (code ? code.innerText || code.textContent : pre.innerText || pre.textContent) || "";
+      pre.replaceWith(document.createTextNode(`\n\`\`\`${lang}\n${body.replace(/\n$/, "")}\n\`\`\`\n`));
+    }
+    return (clone.innerText || clone.textContent || "").trim();
+  }
+
+  function isStreaming(msgEl) {
+    if (findStopButton()) return true;
+    const box = msgEl?.closest("[data-is-streaming]") || document.querySelector('[data-is-streaming="true"]');
+    return !!(box && box.getAttribute("data-is-streaming") === "true");
+  }
+
+  function extractMedia(msgEl) {
+    const out = [];
+    if (!msgEl) return out;
+    for (const img of msgEl.querySelectorAll("img[src]")) {
+      const src = img.getAttribute("src") || "";
+      if (!src || src.startsWith("data:image/svg") || img.width < 48 || img.height < 48) continue;
+      if (!out.some((x) => x.url === src)) out.push({ kind: "image", url: src, mime: "image/png" });
+    }
+    return out;
+  }
+
+  async function handleRun(msg, tr) {
+    if (hasChallenge()) return { ok: false, challenge: true, error: "Claude meminta verifikasi Cloudflare — buka tab Claude di aplikasi" };
+    let inp = findInput();
+    for (let i = 0; !inp && i < 20; i++) { await sleep(250); inp = findInput(); }
+    if (!inp) {
+      if (isSignedOut()) return { ok: false, signedOut: true, error: "Belum login akun Claude — buka tab Claude untuk login" };
+      return { ok: false, error: "Kolom input Claude belum siap" };
+    }
+
+    const beforeMsgs = getAssistantEls().length;
+    if (msg.mode) { tr("memilih model"); await selectModel(msg.mode); }
+    if (Array.isArray(msg.images) && msg.images.length) {
+      tr("mengunggah lampiran");
+      await attachFiles(msg.images);
+    }
+
+    tr("mengirim prompt");
+    await setInputText(inp, String(msg.text || ""));
+    await sleep(350);
+
+    let btn = null;
+    for (let i = 0; i < 20; i++) {
+      btn = findSendButton();
+      if (btn && !btn.disabled) break;
+      await sleep(200);
+    }
+    tr(`siap kirim inpLen=${((inp.innerText || inp.value || "") + "").trim().length} btn=${btn ? (btn.getAttribute("aria-label") || "ok") : "none"} disabled=${!!btn?.disabled}`);
+    if (btn && !btn.disabled) {
+      realClick(btn);
+    } else {
+      inp.focus();
+      for (const t of ["keydown", "keypress", "keyup"]) {
+        inp.dispatchEvent(new KeyboardEvent(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      }
+    }
+    await sleep(900);
+
+    tr("menunggu respons Claude");
+    const deadline = Date.now() + 300000;
+    let lastLen = 0;
+    let stableTicks = 0;
+    let sawStreaming = false;
+    let lastTraceAt = 0;
+    while (Date.now() < deadline) {
+      if (window.__gwbStopFlag) return { ok: false, cancelled: true, error: "Dibatalkan manual oleh pengguna" };
+      const msgs = getAssistantEls();
+      const lastEl = msgs.length > beforeMsgs ? msgs[msgs.length - 1] : null;
+      const streaming = isStreaming(lastEl);
+      if (streaming) sawStreaming = true;
+      const curText = lastEl ? extractAssistantText(lastEl) : "";
+      if (!lastEl && !streaming) {
+        const lim = limitBanner();
+        if (lim && Date.now() - (deadline - 300000) > 4000) return { ok: false, limited: true, error: `Claude limit: ${lim}` };
+      }
+      if (curText.length > lastLen) {
+        lastLen = curText.length;
+        stableTicks = 0;
+        if (Date.now() - lastTraceAt > 2500) { lastTraceAt = Date.now(); tr(`mengetik (${curText.length} karakter)`); }
+      } else if (lastEl && !streaming && (curText.length > 0 || sawStreaming)) {
+        stableTicks++;
+        if (stableTicks >= 4) {
+          if (!curText) {
+            const lim = limitBanner();
+            if (lim) return { ok: false, limited: true, error: `Claude limit: ${lim}` };
+          }
+          return { ok: true, text: curText, chatUrl: location.href.split("?")[0], media: extractMedia(lastEl) };
+        }
+      } else if (Date.now() - lastTraceAt > 4000) {
+        lastTraceAt = Date.now();
+        tr(`poll msgs=${msgs.length} before=${beforeMsgs} streaming=${streaming} url=${location.pathname}`);
+      }
+      await sleep(220);
+    }
+    return { ok: false, error: "Timeout menunggu balasan Claude Web" };
+  }
+
+  async function listChats(limit = 200) {
+    const items = [];
+    for (const a of document.querySelectorAll('a[href*="/chat/"]')) {
+      const href = a.getAttribute("href") || "";
+      const m = href.match(/\/chat\/([a-z0-9-]+)/i);
+      if (!m || items.some((x) => x.cid === m[1])) continue;
+      items.push({ cid: m[1], title: (a.innerText || "").trim() || "Chat", url: new URL(href, location.origin).href });
+      if (items.length >= limit) break;
+    }
+    return { ok: true, chats: items };
+  }
+
+  window.__gwbWvHandle = (msg) => {
+    const id = msg?.id || "";
+    const tr = (step) => {
+      try { window.pywebview?.api?.gwb_trace?.(id, `claude: ${step}`); } catch (_) {}
+    };
+    const send = (res) => {
+      try { window.pywebview?.api?.gwb_finish?.(id, JSON.stringify(res)); } catch (_) {}
+    };
+    if (msg?.type === "GWB_PING") return pingInfo();
+    (async () => {
+      if (msg?.type === "GWB_MODES") return await probeModes();
+      if (msg?.type === "GWB_CHATS") return await listChats(msg.limit || 200);
+      if (msg?.type === "GWB_STOP") {
+        window.__gwbStopFlag = true;
+        const b = findStopButton();
+        if (b) realClick(b);
+        return { ok: true, stopped: !!b };
+      }
+      if (msg?.type === "GWB_RUN") {
+        window.__gwbStopFlag = false;
+        return await handleRun(msg, tr);
+      }
+      return { ok: false, error: "unknown msg type" };
+    })().then(send).catch((e) => send({ ok: false, error: String(e?.message || e) }));
+    return true;
+  };
+})();

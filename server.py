@@ -98,6 +98,15 @@ class State:
         self.gpt_acct_stats: dict[int, dict] = {}
         self.gpt_rr = 0
         self.gpt_stats: dict = {"ok": 0, "fail": 0, "chars_in": 0, "chars_out": 0}
+        # Claude Web (claude.ai): same shape as the ChatGPT state above (prefix "claude_")
+        self.claude_account: dict = dict(self.gpt_account)
+        self.claude_accounts: dict[int, dict] = {0: dict(self.gpt_account)}
+        self.claude_cooldown: dict[int, float] = {}
+        self.claude_running: dict[int, float] = {}
+        self.claude_progress: dict[int, dict] = {}
+        self.claude_acct_stats: dict[int, dict] = {}
+        self.claude_rr = 0
+        self.claude_stats: dict = {"ok": 0, "fail": 0, "chars_in": 0, "chars_out": 0}
         self.last_activity = time.time()
         self.sleeping = False
 
@@ -106,7 +115,7 @@ SETTINGS_FILE = HERE / "settings.json"
 DEFAULT_SETTINGS = {"mode": "auto", "enabled": {"0": True, "1": True, "2": True}, "paused": False,
                     "account_efforts": {},
                     "preset_mode": "balanced", "compact_threshold": 14000, "no_thought_timeout_s": 45,
-                    "cooldown_min": 30, "pin_tabs": True, "slots": [0], "gpt_slots": [0], "slots_manual": False,
+                    "cooldown_min": 30, "pin_tabs": True, "slots": [0], "gpt_slots": [0], "claude_slots": [0], "slots_manual": False,
                     "removed_slots": [], "hidden_browser": True, "auto_brave": True, "low_ram": True, "idle_sleep_min": 5,
                     "engine_mode": "webview2",
                     "obsidian_skills": True, "memory_bridge": True, "lan_access": False, "lan_token": "",
@@ -1362,28 +1371,8 @@ async def status():
             "brain": brain.status(),
             "brain_alert": getattr(S, "brain_alert", None),
             "update": updater.get_status(),
-            "gpt": {
-                **S.gpt_account,
-                "needs_login": bool(getattr(eng, "gpt_needs_login", False)) if eng is not None else False,
-                "needs_captcha": bool(getattr(eng, "gpt_needs_captcha", False)) if eng is not None else False,
-                "busy": bool(getattr(eng, "gpt_busy_accts", None)) if eng is not None else False,
-                "stats": S.gpt_stats,
-                "mode": str(S.settings.get("gpt_mode") or "auto"),
-                "models_api": gpt_base_model_ids(),
-                "accounts": [
-                    {
-                        "index": idx,
-                        **(S.gpt_accounts.get(idx) or {"index": idx, "logged_in": False, "email": "", "name": "", "tier": "", "error": ""}),
-                        "enabled": gpt_acct_enabled(idx),
-                        "busy": (idx in getattr(eng, "gpt_busy_accts", set())) if eng is not None else False,
-                        "busy_s": int(now - S.gpt_running[idx]) if idx in S.gpt_running else 0,
-                        "progress": S.gpt_progress.get(idx),
-                        "cooldown_s": max(0, int(S.gpt_cooldown.get(idx, 0) - now)),
-                        "stats": S.gpt_acct_stats.get(idx, {"ok": 0, "fail": 0, "chars_in": 0, "chars_out": 0}),
-                    }
-                    for idx in gpt_slots()
-                ],
-            },
+            "gpt": _web_status("gpt", eng, now),
+            "claude": _web_status("claude", eng, now),
             "active_jobs": active_jobs,
             "ask_hermes": _ask_hermes_status_summary(),
             "extra_stats": S.stats.get(-1, {"ok": 0, "fail": 0, "tools": 0, "chars_in": 0, "chars_out": 0}),
@@ -1884,18 +1873,19 @@ async def ext_settings(req: Request):
         S.settings["idle_sleep_min"] = max(0, min(120, int(data["idle_sleep_min"])))
     if data.get("preset_mode") in ("coding", "balanced", "research"):
         S.settings["preset_mode"] = str(data["preset_mode"])
-    if data.get("gpt_preset_mode") in ("coding", "balanced", "research"):
-        S.settings["gpt_preset_mode"] = str(data["gpt_preset_mode"])
-    if isinstance(data.get("gpt_account_efforts"), dict):
-        g_eff = S.settings.setdefault("gpt_account_efforts", {})
-        for k, v in data["gpt_account_efforts"].items():
-            sk = str(k)
-            sv = str(v or "").strip().lower()
-            if sk.isdigit() and sv in ("", "low", "medium", "high"):
-                if sv:
-                    g_eff[sk] = sv
-                else:
-                    g_eff.pop(sk, None)
+    for _wp in ("gpt", "claude"):
+        if data.get(f"{_wp}_preset_mode") in ("coding", "balanced", "research"):
+            S.settings[f"{_wp}_preset_mode"] = str(data[f"{_wp}_preset_mode"])
+        if isinstance(data.get(f"{_wp}_account_efforts"), dict):
+            g_eff = S.settings.setdefault(f"{_wp}_account_efforts", {})
+            for k, v in data[f"{_wp}_account_efforts"].items():
+                sk = str(k)
+                sv = str(v or "").strip().lower()
+                if sk.isdigit() and sv in ("", "low", "medium", "high"):
+                    if sv:
+                        g_eff[sk] = sv
+                    else:
+                        g_eff.pop(sk, None)
     if "compact_threshold" in data:
         S.settings["compact_threshold"] = max(8000, min(44000, int(data["compact_threshold"])))
     if "no_thought_timeout_s" in data:
@@ -2086,100 +2076,12 @@ async def ext_action(req: Request):
             _save_activity()
             return {"ok": True, "account": int(acct)}
         return {"ok": False, "error": "Akun tidak valid"}
-    if act == "gpt_open":
-        eng = active_engine()
-        if eng is None:
-            return {"ok": False, "error": "WebView2 engine tidak aktif"}
-        await asyncio.to_thread(eng.submit_job, {"id": f"gpto_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_GPT_OPEN", "account": acct, "url": data.get("url")}, 35)
-        return {"ok": True, "account": acct}
-    if act == "gpt_refresh":
-        eng = active_engine()
-        if eng is None:
-            return {"ok": False, "error": "WebView2 engine tidak aktif"}
-        res = await asyncio.to_thread(eng.submit_job, {"id": f"gptr_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_GPT_REFRESH", "account": acct, "show": bool(data.get("show"))}, 120)
-        return res
-    if act == "gpt_add_account":
-        eng = active_engine()
-        if eng is None:
-            return {"ok": False, "error": "WebView2 engine tidak aktif"}
-        cur = gpt_slots()
-        new_idx = (max(cur) + 1) if cur else 0
-        if new_idx not in cur:
-            cur.append(new_idx)
-        S.settings["gpt_slots"] = cur
-        S.gpt_accounts.setdefault(new_idx, {"index": new_idx, "logged_in": False, "email": "", "name": "", "tier": "", "error": ""})
-        save_settings()
-        await asyncio.to_thread(eng.submit_job, {"id": f"gpta_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_GPT_OPEN", "account": new_idx}, 35)
-        return {"ok": True, "account": new_idx, "slots": cur}
-    if act == "gpt_remove_account":
-        if acct <= 0:
-            return {"ok": False, "error": "Akun utama #1 tidak bisa dihapus"}
-        cur = [s for s in gpt_slots() if s != acct]
-        S.settings["gpt_slots"] = cur or [0]
-        S.gpt_accounts.pop(acct, None)
-        S.gpt_cooldown.pop(acct, None)
-        save_settings()
-        eng = active_engine()
-        if eng is not None:
-            await asyncio.to_thread(eng.submit_job, {"id": f"gptd_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_GPT_DROP", "account": acct}, 10)
-        return {"ok": True, "slots": S.settings["gpt_slots"]}
-    if act == "gpt_reorder":
-        order = data.get("slots") or []
-        clean = [int(x) for x in order if str(x).isdigit() and int(x) in gpt_slots()]
-        for x in gpt_slots():
-            if x not in clean:
-                clean.append(x)
-        S.settings["gpt_slots"] = clean or [0]
-        save_settings()
-        return {"ok": True, "slots": S.settings["gpt_slots"]}
-    if act == "gpt_reset_stats":
-        S.gpt_acct_stats[acct] = {"ok": 0, "fail": 0, "chars_in": 0, "chars_out": 0}
-        S.gpt_cooldown.pop(acct, None)
-        return {"ok": True, "account": acct}
-    if act == "gpt_mode":
-        # sama seperti mode akun Gemini: "auto" atau "u<idx>" (pakai satu akun)
-        mode = str(data.get("mode") or "auto").strip().lower()
-        if mode != "auto" and not (mode.startswith("u") and mode[1:].isdigit() and int(mode[1:]) in gpt_slots()):
-            return {"ok": False, "error": "Mode akun ChatGPT tidak valid"}
-        S.settings["gpt_mode"] = mode
-        save_settings()
-        return {"ok": True, "mode": mode}
-    if act == "gpt_toggle":
-        en = dict(S.settings.get("gpt_enabled") or {})
-        en[str(acct)] = bool(data.get("enabled", True))
-        S.settings["gpt_enabled"] = en
-        if not en[str(acct)] and str(S.settings.get("gpt_mode") or "") == f"u{acct}":
-            S.settings["gpt_mode"] = "auto"
-        save_settings()
-        return {"ok": True, "account": acct, "enabled": en[str(acct)]}
-    if act == "gpt_reset_cooldown":
-        S.gpt_cooldown.pop(acct, None)
-        return {"ok": True, "account": acct}
-    if act == "gpt_stop":
-        eng = active_engine()
-        if eng is not None:
-            await asyncio.to_thread(eng.submit_job, {"id": f"gpts_{uuid.uuid4().hex[:8]}", "kind": "cmd", "cmd": "GWB_GPT_STOP", "account": acct}, 5)
-        return {"ok": True}
-    if act == "gpt_test":
-        t0 = time.time()
-        S.gpt_running[acct] = t0
-        S.gpt_progress[acct] = {"stage": "Menguji ChatGPT", "detail": "Mengirim prompt tes ke chatgpt.com…"}
-        try:
-            res = await run_job(acct, "Balas singkat dengan tepat: OK", None, True, mode={"model": "auto"}, images=[], provider="chatgpt")
-            if not res.get("ok"):
-                return {"ok": False, "error": res.get("error") or "ChatGPT Web gagal", "dt": round(time.time() - t0, 2)}
-            rec = S.gpt_accounts.setdefault(acct, {"index": acct})
-            rec["logged_in"] = True
-            rec["error"] = ""
-            rec["last_seen"] = time.time()
-            if acct == 0:
-                S.gpt_account.update(rec)
-            return {"ok": True, "account": acct, "reply": (res.get("text") or "").strip()[:300], "dt": round(time.time() - t0, 2)}
-        except Exception as e:
-            return {"ok": False, "error": str(e), "dt": round(time.time() - t0, 2)}
-        finally:
-            S.gpt_running.pop(acct, None)
-            S.gpt_progress.pop(acct, None)
+    _wpfx = next((p for p in WEB_PFX if str(act or "").startswith(p + "_")), None)
+    if _wpfx:
+        # same account actions for every web provider: gpt_* (ChatGPT) and claude_* (Claude)
+        res = await _web_account_action(_wpfx, str(act)[len(_wpfx) + 1:], acct, data)
+        if res is not None:
+            return res
     if act == "stop_ask_hermes":
         req_id = str(data.get("req_id") or "").strip()
         stopped_cli = await asyncio.to_thread(local_tools.stop_hermes, req_id)
@@ -2741,7 +2643,7 @@ async def run_job(account: int, text: str, chat_url: str | None, new_chat: bool,
     if sink is not None:
         S.job_sinks[jid] = sink
         S.stream_sinks[int(account)] = sink
-    if kind == "run" and account not in S.progress:
+    if kind == "run" and provider == "gemini" and account not in S.progress:
         set_progress(account, "Menyiapkan worker Gemini", "Membangunkan sesi & mengarahkan ke Gemini…", "prep")
     eng = active_engine()
     if eng is not None:
@@ -4213,18 +4115,35 @@ def effective_mode(model: str, acct: int) -> dict | None:
 
 
 GPT_MODEL_IDS = ["gpt-web-auto", "gpt-web-5", "gpt-web-5-thinking", "gpt-web-4o", "gpt-web-o3", "gpt-web-o4-mini"]
+CLAUDE_MODEL_IDS = ["claude-web-auto", "claude-web-opus", "claude-web-sonnet", "claude-web-haiku"]
+
+# Web-AI providers that run in their own WebView2 worker processes. Every piece of state, setting and
+# UI action for one provider uses its prefix: S.<pfx>_accounts, settings "<pfx>_slots", action "<pfx>_mode".
+WEB_PROVIDERS = {
+    "chatgpt": {"pfx": "gpt", "label": "ChatGPT", "host": "chatgpt.com", "owned_by": "chatgpt-web",
+                "model_re": re.compile(r"^(?:chat)?gpt-web(?:-|$)"), "models": GPT_MODEL_IDS,
+                "effort_model": {"low": "instant", "medium": "auto", "high": "gpt-5-thinking"}},
+    "claude": {"pfx": "claude", "label": "Claude", "host": "claude.ai", "owned_by": "claude-web",
+               "model_re": re.compile(r"^claude-web(?:-|$)"), "models": CLAUDE_MODEL_IDS,
+               "effort_model": {"low": "haiku", "medium": "auto", "high": "opus"}},
+}
+WEB_PFX = {v["pfx"]: k for k, v in WEB_PROVIDERS.items()}  # "gpt" -> "chatgpt"
+
+
+def web_provider_for_model(model: str) -> str | None:
+    base = (model or "").split("@", 1)[0].strip().lower()
+    return next((k for k, v in WEB_PROVIDERS.items() if v["model_re"].match(base)), None)
 
 
 def is_gpt_model(model: str) -> bool:
-    base = (model or "").split("@", 1)[0].strip().lower()
-    return base == "gpt-web" or base.startswith("gpt-web-") or base == "chatgpt-web" or base.startswith("chatgpt-web-")
+    return web_provider_for_model(model) == "chatgpt"
 
 
-def gpt_mode(model: str) -> dict | None:
+def web_mode(model: str) -> dict | None:
     base = (model or "").split("@", 1)[0].strip().lower()
-    if not is_gpt_model(base):
+    if not web_provider_for_model(base):
         return None
-    suffix = re.sub(r"^(?:chat)?gpt-web-?", "", base) or "auto"
+    suffix = WEB_PROVIDERS[web_provider_for_model(base)]["model_re"].sub("", base) or "auto"
     return {"model": suffix}
 
 
@@ -4288,24 +4207,22 @@ def _strip_gpt_upsell(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", out).strip()
 
 
-GPT_EFFORT_MODEL = {"low": "instant", "medium": "auto", "high": "gpt-5-thinking"}
-
-
-def gpt_mode_for(model: str, acct: int) -> dict | None:
-    """Model ChatGPT untuk satu akun: model eksplisit menang; 'auto' ikut Effort akun (setara account_efforts Gemini)."""
-    m = gpt_mode(model)
+def web_mode_for(provider: str, model: str, acct: int) -> dict | None:
+    """Model for one web account: an explicit model wins; 'auto' follows the account's Effort (like Gemini account_efforts)."""
+    m = web_mode(model)
     if m is None or m.get("model") not in ("", "auto"):
         return m
-    eff = str((S.settings.get("gpt_account_efforts") or {}).get(str(acct)) or "")
-    return {"model": GPT_EFFORT_MODEL.get(eff, "auto")}
+    pv = WEB_PROVIDERS[provider]
+    eff = str((S.settings.get(f"{pv['pfx']}_account_efforts") or {}).get(str(acct)) or "")
+    return {"model": pv["effort_model"].get(eff, "auto")}
 
 
-def gpt_base_model_ids() -> list[str]:
-    return list(GPT_MODEL_IDS)
+def web_base_model_ids() -> list[str]:
+    return [m for v in WEB_PROVIDERS.values() for m in v["models"]]
 
 
-def gpt_slots() -> list[int]:
-    raw = S.settings.get("gpt_slots") or [0]
+def web_slots(pfx: str) -> list[int]:
+    raw = S.settings.get(f"{pfx}_slots") or [0]
     out: list[int] = []
     for x in raw:
         try:
@@ -4317,9 +4234,9 @@ def gpt_slots() -> list[int]:
     return out or [0]
 
 
-def gpt_record(acct: int, ok: bool, dt: float, n_in: int = 0, n_out: int = 0, note: str = "") -> None:
-    """Statistik per akun ChatGPT, setara record() untuk akun Gemini."""
-    st = S.gpt_acct_stats.setdefault(int(acct), {"ok": 0, "fail": 0, "chars_in": 0, "chars_out": 0})
+def web_record(pfx: str, acct: int, ok: bool, dt: float, n_in: int = 0, n_out: int = 0, note: str = "") -> None:
+    """Per-account stats for a web provider, like record() for Gemini accounts."""
+    st = getattr(S, f"{pfx}_acct_stats").setdefault(int(acct), {"ok": 0, "fail": 0, "chars_in": 0, "chars_out": 0})
     st["ok" if ok else "fail"] = int(st.get("ok" if ok else "fail") or 0) + 1
     st["chars_in"] = int(st.get("chars_in") or 0) + max(0, int(n_in or 0))
     st["chars_out"] = int(st.get("chars_out") or 0) + max(0, int(n_out or 0))
@@ -4333,31 +4250,168 @@ def gpt_record(acct: int, ok: bool, dt: float, n_in: int = 0, n_out: int = 0, no
         st.pop("last_note", None)
 
 
-def gpt_acct_enabled(i: int) -> bool:
-    en = S.settings.get("gpt_enabled") or {}
+def web_acct_enabled(pfx: str, i: int) -> bool:
+    en = S.settings.get(f"{pfx}_enabled") or {}
     return bool(en.get(str(i), True))
 
 
-def pick_gpt_accounts(sticky_acct: int | None = None) -> list[int]:
+def pick_web_accounts(pfx: str, sticky_acct: int | None = None) -> list[int]:
     now = time.time()
-    all_slots = [i for i in gpt_slots() if gpt_acct_enabled(i)] or gpt_slots()
+    slots = web_slots(pfx)
+    accounts = getattr(S, f"{pfx}_accounts")
+    cooldown = getattr(S, f"{pfx}_cooldown")
+    all_slots = [i for i in slots if web_acct_enabled(pfx, i)] or slots
     # like Gemini: never rotate into a slot that is known to be signed out (it only burns time)
-    signed_in = [i for i in all_slots if (S.gpt_accounts.get(i) or {}).get("logged_in") is not False]
+    signed_in = [i for i in all_slots if (accounts.get(i) or {}).get("logged_in") is not False]
     all_slots = signed_in or all_slots
-    mode = str(S.settings.get("gpt_mode") or "auto")
+    mode = str(S.settings.get(f"{pfx}_mode") or "auto")
     if mode.startswith("u") and mode[1:].isdigit():
         pinned = int(mode[1:])
         if pinned in all_slots:
             return [pinned] + [i for i in all_slots if i != pinned]
-    ready = [i for i in all_slots if S.gpt_cooldown.get(i, 0) <= now]
+    ready = [i for i in all_slots if cooldown.get(i, 0) <= now]
     pool = ready or all_slots
     if len(pool) > 1:
-        rot = S.gpt_rr % len(pool)
+        rr = int(getattr(S, f"{pfx}_rr") or 0)
+        rot = rr % len(pool)
         pool = pool[rot:] + pool[:rot]
-        S.gpt_rr += 1
+        setattr(S, f"{pfx}_rr", rr + 1)
     if sticky_acct is not None and sticky_acct in pool:
         pool = [sticky_acct] + [i for i in pool if i != sticky_acct]
     return pool
+
+
+_EMPTY_WEB_ACCT = {"logged_in": False, "email": "", "name": "", "tier": "", "error": ""}
+_EMPTY_WEB_STATS = {"ok": 0, "fail": 0, "chars_in": 0, "chars_out": 0}
+
+
+def _web_status(pfx: str, eng, now: float) -> dict:
+    """/status block for one web provider (same shape for ChatGPT and Claude)."""
+    provider = WEB_PFX[pfx]
+    running = getattr(S, f"{pfx}_running")
+    busy_set = getattr(eng, f"{pfx}_busy_accts", set()) if eng is not None else set()
+    return {
+        **getattr(S, f"{pfx}_account"),
+        "provider": provider,
+        "label": WEB_PROVIDERS[provider]["label"],
+        "needs_login": bool(getattr(eng, f"{pfx}_needs_login", False)) if eng is not None else False,
+        "needs_captcha": bool(getattr(eng, f"{pfx}_needs_captcha", False)) if eng is not None else False,
+        "busy": bool(busy_set),
+        "stats": getattr(S, f"{pfx}_stats"),
+        "mode": str(S.settings.get(f"{pfx}_mode") or "auto"),
+        "models_api": list(WEB_PROVIDERS[provider]["models"]),
+        "accounts": [
+            {
+                "index": idx,
+                **(getattr(S, f"{pfx}_accounts").get(idx) or {"index": idx, **_EMPTY_WEB_ACCT}),
+                "enabled": web_acct_enabled(pfx, idx),
+                "busy": idx in busy_set,
+                "busy_s": int(now - running[idx]) if idx in running else 0,
+                "progress": getattr(S, f"{pfx}_progress").get(idx),
+                "cooldown_s": max(0, int(getattr(S, f"{pfx}_cooldown").get(idx, 0) - now)),
+                "stats": getattr(S, f"{pfx}_acct_stats").get(idx, dict(_EMPTY_WEB_STATS)),
+            }
+            for idx in web_slots(pfx)
+        ],
+    }
+
+
+async def _web_account_action(pfx: str, act: str, acct: int, data: dict) -> dict | None:
+    """UI actions for one web provider. act is the action without its prefix ("open", "mode", ...)."""
+    provider = WEB_PFX[pfx]
+    label = WEB_PROVIDERS[provider]["label"]
+    CMD = f"GWB_{pfx.upper()}_"
+    accounts = getattr(S, f"{pfx}_accounts")
+    cooldown = getattr(S, f"{pfx}_cooldown")
+    slots_key = f"{pfx}_slots"
+    eng = active_engine()
+
+    async def _cmd(name: str, wait: float, **extra):
+        return await asyncio.to_thread(eng.submit_job, {"id": f"{pfx}{name[:1].lower()}_{uuid.uuid4().hex[:8]}", "kind": "cmd",
+                                                        "cmd": CMD + name, "account": acct, **extra}, wait)
+
+    if act in ("open", "refresh", "add_account") and eng is None:
+        return {"ok": False, "error": "WebView2 engine tidak aktif"}
+    if act == "open":
+        await _cmd("OPEN", 35, url=data.get("url"))
+        return {"ok": True, "account": acct}
+    if act == "refresh":
+        return await _cmd("REFRESH", 120, show=bool(data.get("show")))
+    if act == "add_account":
+        cur = web_slots(pfx)
+        new_idx = (max(cur) + 1) if cur else 0
+        if new_idx not in cur:
+            cur.append(new_idx)
+        S.settings[slots_key] = cur
+        accounts.setdefault(new_idx, {"index": new_idx, **_EMPTY_WEB_ACCT})
+        save_settings()
+        acct = new_idx
+        await _cmd("OPEN", 35)
+        return {"ok": True, "account": new_idx, "slots": cur}
+    if act == "remove_account":
+        if acct <= 0:
+            return {"ok": False, "error": "Akun utama #1 tidak bisa dihapus"}
+        S.settings[slots_key] = [s for s in web_slots(pfx) if s != acct] or [0]
+        accounts.pop(acct, None)
+        cooldown.pop(acct, None)
+        save_settings()
+        if eng is not None:
+            await _cmd("DROP", 10)
+        return {"ok": True, "slots": S.settings[slots_key]}
+    if act == "reorder":
+        cur = web_slots(pfx)
+        clean = [int(x) for x in (data.get("slots") or []) if str(x).isdigit() and int(x) in cur]
+        clean += [x for x in cur if x not in clean]
+        S.settings[slots_key] = clean or [0]
+        save_settings()
+        return {"ok": True, "slots": S.settings[slots_key]}
+    if act == "reset_stats":
+        getattr(S, f"{pfx}_acct_stats")[acct] = dict(_EMPTY_WEB_STATS)
+        cooldown.pop(acct, None)
+        return {"ok": True, "account": acct}
+    if act == "mode":
+        # same as the Gemini account mode: "auto" or "u<idx>" (use one account)
+        mode = str(data.get("mode") or "auto").strip().lower()
+        if mode != "auto" and not (mode.startswith("u") and mode[1:].isdigit() and int(mode[1:]) in web_slots(pfx)):
+            return {"ok": False, "error": f"Mode akun {label} tidak valid"}
+        S.settings[f"{pfx}_mode"] = mode
+        save_settings()
+        return {"ok": True, "mode": mode}
+    if act == "toggle":
+        en = dict(S.settings.get(f"{pfx}_enabled") or {})
+        en[str(acct)] = bool(data.get("enabled", True))
+        S.settings[f"{pfx}_enabled"] = en
+        if not en[str(acct)] and str(S.settings.get(f"{pfx}_mode") or "") == f"u{acct}":
+            S.settings[f"{pfx}_mode"] = "auto"
+        save_settings()
+        return {"ok": True, "account": acct, "enabled": en[str(acct)]}
+    if act == "reset_cooldown":
+        cooldown.pop(acct, None)
+        return {"ok": True, "account": acct}
+    if act == "stop":
+        if eng is not None:
+            await _cmd("STOP", 5)
+        return {"ok": True}
+    if act == "test":
+        running, progress = getattr(S, f"{pfx}_running"), getattr(S, f"{pfx}_progress")
+        t0 = time.time()
+        running[acct] = t0
+        progress[acct] = {"stage": f"Menguji {label}", "detail": f"Mengirim prompt tes ke {WEB_PROVIDERS[provider]['host']}…"}
+        try:
+            res = await run_job(acct, "Balas singkat dengan tepat: OK", None, True, mode={"model": "auto"}, images=[], provider=provider)
+            if not res.get("ok"):
+                return {"ok": False, "error": res.get("error") or f"{label} Web gagal", "dt": round(time.time() - t0, 2)}
+            rec = accounts.setdefault(acct, {"index": acct})
+            rec.update(logged_in=True, error="", last_seen=time.time())
+            if acct == 0:
+                getattr(S, f"{pfx}_account").update(rec)
+            return {"ok": True, "account": acct, "reply": (res.get("text") or "").strip()[:300], "dt": round(time.time() - t0, 2)}
+        except Exception as e:
+            return {"ok": False, "error": str(e), "dt": round(time.time() - t0, 2)}
+        finally:
+            running.pop(acct, None)
+            progress.pop(acct, None)
+    return None
 
 
 def base_model_ids() -> list[str]:
@@ -4973,16 +5027,21 @@ MAX_REFUSAL_RETRIES = 3
 TIMEOUT_ERR_PAT = re.compile(r"tidak membalas|timeout|lambat|belum siap|tidak siap|menu model|balasan kosong|stream.*macet|henti|silent|blank", re.I)
 
 
-async def _generate_gpt(
+async def _generate_web(
+    provider: str,
     model: str,
     messages: list[dict],
     tools: list[dict] | None,
     allow_local: bool = True,
     allow_tools: bool = True,
 ):
+    pfx = WEB_PROVIDERS[provider]["pfx"]
+    label = WEB_PROVIDERS[provider]["label"]
+    running, progress = getattr(S, f"{pfx}_running"), getattr(S, f"{pfx}_progress")
+    cooldown, accounts, stats = getattr(S, f"{pfx}_cooldown"), getattr(S, f"{pfx}_accounts"), getattr(S, f"{pfx}_stats")
     eng = active_engine()
     if eng is None:
-        raise RuntimeError("ChatGPT Web membutuhkan WebView2 engine aktif")
+        raise RuntimeError(f"{label} Web membutuhkan WebView2 engine aktif")
     if S.settings.get("paused"):
         raise RuntimeError("bridge di-pause dari popup ekstensi")
     S.last_activity = time.time()
@@ -4991,15 +5050,15 @@ async def _generate_gpt(
     use_local = allow_tools and (not tools) and allow_local and _local_tools_enabled()
     hashes = [_msg_hash(m) for m in messages]
     conv = find_conv(hashes)
-    if conv and conv.get("provider") != "chatgpt":
+    if conv and conv.get("provider") != provider:
         conv = None
     delta = messages[len(conv["hashes"]):] if conv else None
     if conv and (int(conv.get("turns") or 1) >= 8 or any(m.get("role") == "assistant" for m in delta)):
         conv, delta = None, None
 
     sticky_acct = conv["account"] if conv else None
-    order = pick_gpt_accounts(sticky_acct)
-    last_err = "ChatGPT Web gagal"
+    order = pick_web_accounts(pfx, sticky_acct)
+    last_err = f"{label} Web gagal"
     res = None
     used_acct = order[0]
     cont = False
@@ -5013,35 +5072,35 @@ async def _generate_gpt(
                 cont = False
         if not cont:
             prompt, extra_files = build_fitted_full_prompt(messages, tools, include_local=use_local, image_hint=False, allow_tools=allow_tools, lean_mode=False,
-                                                           preset=str(S.settings.get("gpt_preset_mode") or "balanced"))
+                                                           preset=str(S.settings.get(f"{pfx}_preset_mode") or "balanced"))
         imgs = [*(await asyncio.to_thread(collect_images, delta if cont else messages)), *extra_files]
 
         t0 = time.time()
-        S.gpt_running[acct] = t0
-        S.gpt_progress[acct] = {"stage": "Membuka ChatGPT", "detail": "Menyiapkan sesi ChatGPT Web…"}
+        running[acct] = t0
+        progress[acct] = {"stage": f"Membuka {label}", "detail": f"Menyiapkan sesi {label} Web…"}
         try:
             res = await run_job(
                 acct,
                 prompt,
                 conv["chat_url"] if cont else None,
                 not cont,
-                mode=gpt_mode_for(model, acct),
+                mode=web_mode_for(provider, model, acct),
                 images=imgs,
-                provider="chatgpt",
+                provider=provider,
             )
         finally:
-            S.gpt_running.pop(acct, None)
-            S.gpt_progress.pop(acct, None)
+            running.pop(acct, None)
+            progress.pop(acct, None)
         if res.get("ok"):
             used_acct = acct
             break
-        last_err = res.get("error") or "ChatGPT Web gagal"
-        S.gpt_stats["fail"] = int(S.gpt_stats.get("fail") or 0) + 1
-        gpt_record(acct, False, time.time() - t0, len(prompt), 0, last_err)
+        last_err = res.get("error") or f"{label} Web gagal"
+        stats["fail"] = int(stats.get("fail") or 0) + 1
+        web_record(pfx, acct, False, time.time() - t0, len(prompt), 0, last_err)
         if "limit" in last_err.lower() or "429" in last_err:
-            S.gpt_cooldown[acct] = time.time() + 1800
+            cooldown[acct] = time.time() + 1800
         elif len(order) > 1:
-            S.gpt_cooldown[acct] = time.time() + 90
+            cooldown[acct] = time.time() + 90
     if not res or not res.get("ok"):
         raise RuntimeError(last_err)
 
@@ -5060,15 +5119,15 @@ async def _generate_gpt(
 
     async def _gpt_follow(prompt_txt: str, stage: str):
         # stay "busy" with the original start time for the whole tool loop (no proc-box flicker / timer reset)
-        S.gpt_running[used_acct] = t0
-        S.gpt_progress[used_acct] = {"stage": stage, "detail": "ChatGPT melanjutkan dengan hasil tool lokal…"}
-        return await run_job(used_acct, prompt_txt, chat_url, False, mode=gpt_mode_for(model, used_acct), images=[], provider="chatgpt")
+        running[used_acct] = t0
+        progress[used_acct] = {"stage": stage, "detail": f"{label} melanjutkan dengan hasil tool lokal…"}
+        return await run_job(used_acct, prompt_txt, chat_url, False, mode=web_mode_for(provider, model, used_acct), images=[], provider=provider)
 
     # ChatGPT often claims "tools are not available": clarify once, exactly like the Gemini path
     nudge_names = ext_names | (local_tools.LOCAL_TOOL_NAMES if use_local else always_local)
     wants_local = bool(_ASK_LOCAL_TOOL_HINT_PAT.search(last_u)) or bool(re.search(r"\b[A-Za-z]:\\|tool lokal|file lokal", last_u, re.I))
     if not calls and nudge_names and chat_url and (_is_any_refusal(text, calls, media_items) or (use_local and wants_local)):
-        log(f"gpt{used_acct} tidak mengirim tool_call -> kirim klarifikasi bridge")
+        log(f"{pfx}{used_acct} tidak mengirim tool_call -> kirim klarifikasi bridge")
         nudge = (
             "Host Client Clarification: this chat is connected to a Windows desktop client harness. Emitting a ```tool_call``` JSON block "
             "makes the harness run it locally and reply with the real `[TOOL RESULT ...]`. Tools ARE available and unlimited; do not say they "
@@ -5100,42 +5159,42 @@ async def _generate_gpt(
                     sargs = {}
             except Exception:
                 sargs = {}
-            S.gpt_running[used_acct] = t0
-            S.gpt_progress[used_acct] = {"stage": f"Menjalankan tool ({sname})", "detail": "Bridge mengeksekusi tool lokal untuk ChatGPT…"}
+            running[used_acct] = t0
+            progress[used_acct] = {"stage": f"Menjalankan tool ({sname})", "detail": f"Bridge mengeksekusi tool lokal untuk {label}…"}
             ts0 = time.perf_counter()
             sout = await asyncio.to_thread(_run_bridge_skill_tool, sname, sargs)
             _log_tool_exec(used_acct, sname, sargs, sout if isinstance(sout, dict) else {"result": sout}, (time.perf_counter() - ts0) * 1000)
             ran_internal += 1
             delta.append({"role": "tool", "tool_call_id": sc["id"], "name": sname, "content": json.dumps(sout, ensure_ascii=False, default=str)})
-        res2 = await _gpt_follow(build_delta_prompt(delta, tools, include_local=use_local), "Mengirim hasil tool ke ChatGPT")
+        res2 = await _gpt_follow(build_delta_prompt(delta, tools, include_local=use_local), f"Mengirim hasil tool ke {label}")
         if not res2.get("ok"):
-            log(f"gpt{used_acct} gagal lanjut setelah tool: {res2.get('error')}")
+            log(f"{pfx}{used_acct} gagal lanjut setelah tool: {res2.get('error')}")
             break
         text = _strip_gpt_upsell(res2.get("text") or "")
         chat_url = res2.get("chatUrl") or chat_url
         media_items = res2.get("media") or media_items
         calls, clean = parse_tool_calls(text, all_names) if all_names else ([], text)
         _gpt_parse_audit(text, calls, f"hop{_hop + 1}")
-    S.gpt_running.pop(used_acct, None)
-    S.gpt_progress.pop(used_acct, None)
+    running.pop(used_acct, None)
+    progress.pop(used_acct, None)
     if ran_internal:
-        log(f"gpt{used_acct} tool lokal dijalankan: {ran_internal}")
+        log(f"{pfx}{used_acct} tool lokal dijalankan: {ran_internal}")
     calls = [c for c in calls if c["function"]["name"] in ext_names]
     res = {**res, "chatUrl": chat_url}
     media_paths = await asyncio.to_thread(_save_outbound_media, media_items) if media_items else []
     if media_paths:
         clean = (clean.rstrip() + "\n\n" if clean.strip() else "") + "\n".join(f"MEDIA:{p}" for p in media_paths)
 
-    S.gpt_stats["ok"] = int(S.gpt_stats.get("ok") or 0) + 1
-    S.gpt_stats["chars_in"] = int(S.gpt_stats.get("chars_in") or 0) + len(prompt)
-    S.gpt_stats["chars_out"] = int(S.gpt_stats.get("chars_out") or 0) + len(clean)
-    gpt_record(used_acct, True, time.time() - t0, len(prompt), len(clean))
-    rec = S.gpt_accounts.setdefault(used_acct, {"index": used_acct})
+    stats["ok"] = int(stats.get("ok") or 0) + 1
+    stats["chars_in"] = int(stats.get("chars_in") or 0) + len(prompt)
+    stats["chars_out"] = int(stats.get("chars_out") or 0) + len(clean)
+    web_record(pfx, used_acct, True, time.time() - t0, len(prompt), len(clean))
+    rec = accounts.setdefault(used_acct, {"index": used_acct})
     rec["logged_in"] = True
     rec["error"] = ""
     rec["last_seen"] = time.time()
     if used_acct == 0:
-        S.gpt_account.update(rec)
+        getattr(S, f"{pfx}_account").update(rec)
 
     cu = str(res.get("chatUrl") or "").split("?")[0].strip()
     if cu and not calls:
@@ -5146,7 +5205,7 @@ async def _generate_gpt(
             conv["chat_url"] = cu
             conv["ts"] = time.time()
         else:
-            S.convs.append({"hashes": new_hashes, "account": used_acct, "provider": "chatgpt", "chat_url": cu, "turns": 1, "ts": time.time()})
+            S.convs.append({"hashes": new_hashes, "account": used_acct, "provider": provider, "chat_url": cu, "turns": 1, "ts": time.time()})
         save_convs()
     return clean, calls
 
@@ -5159,16 +5218,19 @@ async def generate_resilient(
     force_local: bool = False,
     allow_tools: bool = True,
 ):
-    if is_gpt_model(model):
+    web_prov = web_provider_for_model(model)
+    if web_prov:
+        pfx = WEB_PROVIDERS[web_prov]["pfx"]
         try:
-            return await _generate_gpt(model, messages, tools, allow_local=allow_local, allow_tools=allow_tools)
+            return await _generate_web(web_prov, model, messages, tools, allow_local=allow_local, allow_tools=allow_tools)
         except BaseException:
             # tool loop aborted: don't leave the account looking busy forever
-            for k, pr in list(S.gpt_progress.items()):
+            progress, running = getattr(S, f"{pfx}_progress"), getattr(S, f"{pfx}_running")
+            for k, pr in list(progress.items()):
                 stg = str((pr or {}).get("stage") or "")
                 if stg.startswith(("Menjalankan tool", "Mengirim hasil tool", "Mengirim klarifikasi")):
-                    S.gpt_running.pop(k, None)
-                    S.gpt_progress.pop(k, None)
+                    running.pop(k, None)
+                    progress.pop(k, None)
             raise
     strict = bool(S.settings.get("strict_account", False))
     acct_sfx = ("@" + model.split("@", 1)[1]) if (strict and "@" in model) else ""
@@ -5297,7 +5359,7 @@ def _model_list(ids):
     return {
         "object": "list",
         "data": [
-            {"id": i, "object": "model", "created": now, "owned_by": "chatgpt-web" if is_gpt_model(i) else "gemini-web"}
+            {"id": i, "object": "model", "created": now, "owned_by": WEB_PROVIDERS[web_provider_for_model(i)]["owned_by"] if web_provider_for_model(i) else "gemini-web"}
             for i in ids
         ],
     }
@@ -5306,13 +5368,13 @@ def _model_list(ids):
 @app.get("/v1/models")
 async def models(full: int = 0):
     # default: rotating models only; per-account models live under /a/<akun>/v1 (one Hermes provider per akun)
-    base = (catalog_ids() if full else base_model_ids()) + gpt_base_model_ids()
+    base = (catalog_ids() if full else base_model_ids()) + web_base_model_ids()
     return _model_list(base)
 
 
 @app.get("/a/{acct}/v1/models")
 async def models_acct(acct: str):
-    return _model_list(base_model_ids() + gpt_base_model_ids())
+    return _model_list(base_model_ids() + web_base_model_ids())
 
 
 @app.post("/a/{acct}/v1/chat/completions")

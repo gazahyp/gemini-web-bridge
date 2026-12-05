@@ -361,6 +361,12 @@ class WebViewEngine:
         self.gpt_busy_accts: set[int] = set()
         self.gpt_needs_login = False
         self.gpt_needs_captcha = False
+        # Claude Web: every slot runs in its own worker process (own WebView2 profile)
+        self._claude_locks: dict[int, threading.Lock] = {}
+        self.claude_procs: dict[int, dict] = {}
+        self.claude_busy_accts: set[int] = set()
+        self.claude_needs_login = False
+        self.claude_needs_captcha = False
 
         self.login_win: webview.Window | None = None
         self.login_loaded = threading.Event()
@@ -429,6 +435,14 @@ class WebViewEngine:
                             self.server.S.gpt_accounts[int(k)] = dict(v)
                     except Exception:
                         pass
+            cl_accts = data.get("claude_accounts")
+            if isinstance(cl_accts, dict) and hasattr(self.server.S, "claude_accounts"):
+                for k, v in cl_accts.items():
+                    try:
+                        if isinstance(v, dict):
+                            self.server.S.claude_accounts[int(k)] = dict(v)
+                    except Exception:
+                        pass
         except Exception:
             pass
 
@@ -441,6 +455,7 @@ class WebViewEngine:
                 "accounts": {str(k): v for k, v in self.server.S.accounts.items()},
                 "gpt_account": self.server.S.gpt_account,
                 "gpt_accounts": {str(k): v for k, v in self.server.S.gpt_accounts.items()},
+                "claude_accounts": {str(k): v for k, v in getattr(self.server.S, "claude_accounts", {}).items()},
             }
             import crashguard
             crashguard.atomic_write_json(self._cache_file, payload, indent=None)
@@ -736,8 +751,13 @@ class WebViewEngine:
         self._wait_ready_gpt_tab(w, acct, timeout=60 if created else 25)
         return w
 
-    def _ensure_gpt_proc(self, acct: int, show: bool = False) -> dict:
-        info = self.gpt_procs.get(acct)
+    def _procs_for(self, provider: str) -> dict:
+        return self.claude_procs if provider == "claude" else self.gpt_procs
+
+    def _ensure_gpt_proc(self, acct: int, show: bool = False, provider: str = "chatgpt") -> dict:
+        procs = self._procs_for(provider)
+        label = "Claude" if provider == "claude" else "ChatGPT"
+        info = procs.get(acct)
         if info and info.get("proc") and info["proc"].poll() is None:
             return info
         import subprocess
@@ -752,7 +772,7 @@ class WebViewEngine:
             if cand.is_file() and cand.name.lower().startswith("python"):
                 py_exe = str(cand)
                 break
-        cmd = [py_exe, str(worker_py), "--slot", str(acct), "--token", tok]
+        cmd = [py_exe, str(worker_py), "--slot", str(acct), "--token", tok, "--provider", provider]
         if show:
             cmd.append("--show")
         creationflags = 0x08000000 if os.name == "nt" else 0
@@ -768,7 +788,7 @@ class WebViewEngine:
         deadline = time.time() + 25.0
         while time.time() < deadline:
             if proc.poll() is not None:
-                raise RuntimeError(f"worker ChatGPT #{acct + 1} gagal dijalankan")
+                raise RuntimeError(f"worker {label} #{acct + 1} gagal dijalankan")
             line = proc.stdout.readline() if proc.stdout else ""
             if line:
                 try:
@@ -780,14 +800,14 @@ class WebViewEngine:
                     pass
         if not port:
             proc.terminate()
-            raise RuntimeError(f"worker ChatGPT #{acct + 1} tidak merespons")
+            raise RuntimeError(f"worker {label} #{acct + 1} tidak merespons")
         info = {"proc": proc, "port": port, "token": tok}
-        self.gpt_procs[acct] = info
+        procs[acct] = info
         return info
 
-    def _call_gpt_proc(self, acct: int, body: dict, timeout: float = 300.0, show: bool = False) -> dict:
+    def _call_gpt_proc(self, acct: int, body: dict, timeout: float = 300.0, show: bool = False, provider: str = "chatgpt") -> dict:
         import urllib.request
-        info = self._ensure_gpt_proc(acct, show=show)
+        info = self._ensure_gpt_proc(acct, show=show, provider=provider)
         req = urllib.request.Request(
             f"http://127.0.0.1:{info['port']}/",
             data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -799,11 +819,11 @@ class WebViewEngine:
                 return json.loads(resp.read().decode("utf-8"))
         except Exception as e:
             if body.get("cmd") != "quit":
-                self.drop_gpt_slot(acct)
+                self.drop_gpt_slot(acct, provider=provider)
             return {"ok": False, "error": str(e)}
 
-    def drop_gpt_slot(self, acct: int):
-        info = self.gpt_procs.pop(acct, None)
+    def drop_gpt_slot(self, acct: int, provider: str = "chatgpt"):
+        info = self._procs_for(provider).pop(acct, None)
         if info and info.get("proc"):
             try:
                 info["proc"].terminate()
@@ -864,6 +884,90 @@ class WebViewEngine:
                     self.server.S.gpt_account["error"] = err
                     self.server.S.gpt_account["last_seen"] = time.time()
                 return {"ok": False, "error": err}
+
+    # ---------------- Claude Web (claude.ai) ----------------
+    def _claude_lock_for(self, acct: int) -> threading.Lock:
+        with self._global_lock:
+            if acct not in self._claude_locks:
+                self._claude_locks[acct] = threading.Lock()
+            return self._claude_locks[acct]
+
+    def open_claude_win(self, acct: int = 0, url: str | None = None):
+        # no lock: showing the login window must work while a job runs on that slot
+        self._call_gpt_proc(int(acct), {"cmd": "show"}, timeout=30.0, show=True, provider="claude")
+
+    def refresh_claude_account(self, acct: int = 0, show: bool = False) -> dict:
+        acct = int(acct)
+        S = self.server.S
+        with self._claude_lock_for(acct):
+            try:
+                res = self._call_gpt_proc(acct, {"cmd": "modes"}, timeout=105.0, show=show, provider="claude")
+                if isinstance(res, dict) and res.get("ok"):
+                    rec = {
+                        "index": acct,
+                        "logged_in": bool(res.get("loggedIn")),
+                        "email": res.get("email") or "",
+                        "name": res.get("name") or "",
+                        "tier": res.get("tier") or "",
+                        "current_model": res.get("currentModel") or "",
+                        "models": res.get("models") or [],
+                        "last_seen": time.time(),
+                        "error": "",
+                    }
+                    S.claude_accounts[acct] = rec
+                    self.claude_needs_login = not any(bool(a.get("logged_in")) for a in S.claude_accounts.values())
+                    self.claude_needs_captcha = False
+                    self._save_accounts_cache()
+                    return {"ok": True, **rec}
+                err = (res or {}).get("error") or "Gagal memeriksa akun Claude"
+            except Exception as e:
+                err = str(e)
+            cur = S.claude_accounts.setdefault(acct, {"index": acct, "logged_in": False})
+            cur["error"] = err
+            cur["last_seen"] = time.time()
+            if "belum login" in err.lower():
+                cur["logged_in"] = False
+                self.claude_needs_login = True
+            if "cloudflare" in err.lower():
+                self.claude_needs_captcha = True
+            return {"ok": False, "error": err}
+
+    def _submit_claude_job(self, job: dict, timeout: float = 900.0) -> dict:
+        kind = job.get("kind", "run")
+        acct = int(job.get("account", 0))
+        self.sleeping = False
+        self.server.S.sleeping = False
+        self.claude_busy_accts.add(acct)
+        try:
+            with self._claude_lock_for(acct):
+                show = not bool(self.server.S.settings.get("hidden_browser", True))
+                cmd = {"modes": "modes", "chats": "chats"}.get(kind, "run")
+                res = self._call_gpt_proc(acct, {
+                    "id": job.get("id"),
+                    "cmd": cmd,
+                    "chatUrl": job.get("chatUrl"),
+                    "newChat": bool(job.get("newChat")),
+                    "text": job.get("text") or "",
+                    "mode": job.get("mode"),
+                    "images": job.get("images") or [],
+                    "limit": job.get("limit") or 200,
+                    "timeout": timeout,
+                }, timeout=timeout + 15.0, show=show, provider="claude")
+                if not isinstance(res, dict):
+                    res = {"ok": False, "error": "respons worker Claude tidak valid"}
+                if res.get("signedOut"):
+                    self.claude_needs_login = True
+                    self.server.S.claude_accounts.setdefault(acct, {"index": acct})["logged_in"] = False
+                if res.get("challenge"):
+                    self.claude_needs_captcha = True
+                res["id"] = job.get("id")
+                return res
+        except Exception as e:
+            return {"id": job.get("id"), "ok": False, "error": str(e)}
+        finally:
+            self.claude_busy_accts.discard(acct)
+            self.last_worker_use = time.time()
+            self.server.S.last_poll = self.last_worker_use
 
     @staticmethod
     def _is_gemini_host(url: str) -> bool:
@@ -1411,6 +1515,9 @@ class WebViewEngine:
             self._destroy_win(w)
         for a in list(self.gpt_procs.keys()):
             self.drop_gpt_slot(a)
+        for a in list(self.claude_procs.keys()):
+            if a not in self.claude_busy_accts:
+                self.drop_gpt_slot(a, provider="claude")
         trim_process_ws()
         self.log(f"wvengine: worker ditidurkan ({reason}, 0 MB worker RAM)")
 
@@ -1763,6 +1870,19 @@ class WebViewEngine:
             if cmd == "GWB_GPT_DROP":
                 self.drop_gpt_slot(acct)
                 return {"id": job.get("id"), "ok": True}
+            if cmd == "GWB_CLAUDE_OPEN":
+                self.open_claude_win(acct=acct, url=job.get("url"))
+                return {"id": job.get("id"), "ok": True}
+            if cmd == "GWB_CLAUDE_REFRESH":
+                return {"id": job.get("id"), **self.refresh_claude_account(acct=acct, show=bool(job.get("show")))}
+            if cmd == "GWB_CLAUDE_STOP":
+                self.claude_busy_accts.discard(acct)
+                if acct in self.claude_procs:
+                    self._call_gpt_proc(acct, {"cmd": "stop"}, timeout=5.0, provider="claude")
+                return {"id": job.get("id"), "ok": True}
+            if cmd == "GWB_CLAUDE_DROP":
+                self.drop_gpt_slot(acct, provider="claude")
+                return {"id": job.get("id"), "ok": True}
             if cmd == "GWB_REGISTER":
                 self.refresh_accounts(fresh=bool(job.get("fresh")))
                 return {"id": job.get("id"), "ok": True}
@@ -1820,6 +1940,8 @@ class WebViewEngine:
 
         if provider == "chatgpt":
             return self._submit_gpt_job(job, timeout=timeout)
+        if provider == "claude":
+            return self._submit_claude_job(job, timeout=timeout)
 
         self.sleeping = False
         self.server.S.sleeping = False
@@ -2003,6 +2125,8 @@ class WebViewEngine:
             self._destroy_win(w)
         self.workers.clear()
         self.gpt_workers.clear()
+        for a in list(self.claude_procs.keys()):
+            self.drop_gpt_slot(a, provider="claude")
         self.view_wins.clear()
         self.view_visible.clear()
         self.login_win = None
