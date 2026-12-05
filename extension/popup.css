@@ -2631,7 +2631,10 @@ body.provider-gpt {
   background: radial-gradient(circle at 18% 0%, rgba(16,163,127,.16), transparent 55%), #0c0f12 !important;
 }
 body.provider-gpt header .logo-btn {
-  box-shadow: 0 0 0 1px rgba(16,163,127,.4), 0 4px 14px rgba(16,163,127,.2);
+  box-shadow: none;
+}
+body.provider-gpt header .logo-btn .logo {
+  filter: drop-shadow(0 4px 12px rgba(16,163,127,.45));
 }
 body.provider-gpt .ptab.on {
   background: linear-gradient(135deg, rgba(16,163,127,.28), rgba(25,195,125,.18));
@@ -2881,7 +2884,10 @@ body.provider-claude {
   background: radial-gradient(circle at 18% 0%, rgba(217,119,6,.16), transparent 55%), #0c0f12 !important;
 }
 body.provider-claude header .logo-btn {
-  box-shadow: 0 0 0 1px rgba(217,119,6,.4), 0 4px 14px rgba(217,119,6,.2);
+  box-shadow: none;
+}
+body.provider-claude header .logo-btn .logo {
+  filter: drop-shadow(0 4px 12px rgba(217,119,6,.45));
 }
 body.provider-claude .ptab.on {
   background: linear-gradient(135deg, rgba(217,119,6,.28), rgba(245,158,11,.18));
