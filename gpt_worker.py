@@ -85,7 +85,7 @@ def apply_dark_chrome(win: webview.Window, icon_ico: Path | None = None):
 
 
 def park_offscreen(win: webview.Window):
-    """No taskbar button, never activates, stays at -32000 (WebView2 keeps rendering)."""
+    """No taskbar button, never activates, invisible & stays at -32000 (WebView2 keeps rendering)."""
     try:
         native = getattr(win, "native", None)
         if native is None:
@@ -93,10 +93,17 @@ def park_offscreen(win: webview.Window):
 
         def _apply():
             try:
+                from System.Drawing import Point
                 hwnd = int(native.Handle.ToInt64())
                 u32 = ctypes.WinDLL("user32", use_last_error=True)
+                try:
+                    native.ShowInTaskbar = False
+                    native.Opacity = 0.0
+                    native.Location = Point(-32000, -32000)
+                except Exception:
+                    pass
                 ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)
-                u32.SetWindowLongW(wt.HWND(hwnd), -20, (ex & ~0x00040000) | 0x00000080 | 0x08000000)
+                u32.SetWindowLongW(wt.HWND(hwnd), -20, (ex & ~0x00040000) | 0x00000080 | 0x08000000 | 0x00000020)
                 u32.SetWindowPos(wt.HWND(hwnd), None, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010)
             except Exception:
                 pass
@@ -240,7 +247,9 @@ class GptSlotWorker:
                             hwnd = int(native.Handle.ToInt64())
                             u32 = ctypes.WinDLL("user32", use_last_error=True)
                             ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)
-                            u32.SetWindowLongW(wt.HWND(hwnd), -20, (ex & ~(0x00000080 | 0x08000000)) | 0x00040000)
+                            u32.SetWindowLongW(wt.HWND(hwnd), -20, (ex & ~(0x00000080 | 0x08000000 | 0x00000020)) | 0x00040000)
+                            native.ShowInTaskbar = True
+                            native.Opacity = 1.0
                             native.Left = 140 + (self.slot % 4) * 30
                             native.Top = 100 + (self.slot % 4) * 25
                             native.Show()
@@ -394,7 +403,11 @@ def main():
         return False
 
     win.events.loaded += _on_loaded
-    win.events.before_show += lambda: apply_dark_chrome(win, GPT_ICO)
+    def _on_before_show():
+        apply_dark_chrome(win, GPT_ICO)
+        if not worker.want_show:
+            park_offscreen(win)
+    win.events.before_show += _on_before_show
     win.events.closing += _on_closing
 
     def _on_start():

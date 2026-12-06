@@ -115,6 +115,10 @@ def apply_dark_chrome(win: webview.Window, icon_ico: Path | None = None, toolwin
             hwnd = int(native.Handle.ToInt64())
             u32 = ctypes.WinDLL("user32", use_last_error=True)
             if toolwindow:
+                try:
+                    native.ShowInTaskbar = False
+                except Exception:
+                    pass
                 ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)
                 u32.SetWindowLongW(wt.HWND(hwnd), -20, (ex & ~0x00040000) | 0x00000080)
             if icon_ico and icon_ico.exists():
@@ -162,11 +166,16 @@ def set_wv_stealth(win: webview.Window | None, active: bool):
             # Strip WS_EX_APPWINDOW (0x40000); ensure WS_EX_TOOLWINDOW (0x80)
             ex_tool = (ex & ~0x00040000) | 0x00000080
             if active:
+                try:
+                    native.ShowInTaskbar = False
+                except Exception:
+                    pass
                 u32.SetWindowLongW(wt.HWND(hwnd), -20, ex_tool | 0x08000000 | 0x00000020)  # + WS_EX_NOACTIVATE + WS_EX_TRANSPARENT
                 native.Opacity = 0.0
                 native.Location = Point(-32000, -32000)
+                # Keep parked offscreen with SWP_NOACTIVATE before showing
+                u32.SetWindowPos(wt.HWND(hwnd), None, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010)
                 native.Visible = True
-                # Keep parked offscreen with SWP_NOACTIVATE (never steal foreground or appear onscreen)
                 u32.SetWindowPos(wt.HWND(hwnd), None, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010)
             else:
                 native.Visible = False
@@ -174,7 +183,10 @@ def set_wv_stealth(win: webview.Window | None, active: bool):
                 # Park offscreen without SWP_SHOWWINDOW (0x01 | 0x04 | 0x10 | SWP_HIDEWINDOW 0x80)
                 u32.SetWindowPos(wt.HWND(hwnd), None, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0080)
                 u32.SetWindowLongW(wt.HWND(hwnd), -20, ex_tool & ~(0x08000000 | 0x00000020))
-                native.Opacity = 1.0
+                try:
+                    native.ShowInTaskbar = False
+                except Exception:
+                    pass
 
         if getattr(native, "InvokeRequired", False):
             from System import Action
