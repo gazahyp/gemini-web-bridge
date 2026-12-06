@@ -1,0 +1,50 @@
+name: Release AI Web Bridge
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag versi (mis. v3.0.4)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build release package & installer
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\publish.ps1
+
+      - name: Determine release tag
+        id: meta
+        shell: powershell
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: powershell
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $exists = $false
+          try {
+            gh release view $tag --repo "${{ github.repository }}" *> $null
+            if ($LASTEXITCODE -eq 0) { $exists = $true }
+          } catch {}
+          if ($exists) {
+            gh release upload $tag ".\dist\Gemini-Web-Bridge-Installer.exe" ".\dist\Gemini-Web-Bridge.zip" --repo "${{ github.repository }}" --clobber
+          } else {
+            gh release create $tag ".\dist\Gemini-Web-Bridge-Installer.exe" ".\dist\Gemini-Web-Bridge.zip" --repo "${{ github.repository }}" --title "AI Web Bridge $tag" --generate-notes
+          }
