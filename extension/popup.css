@@ -3613,7 +3613,11 @@ textarea:focus-visible {
   z-index: 620 !important;
   max-height: 220px;
   overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
 }
+.csel-menu::-webkit-scrollbar { width: 5px; height: 0; }
+.csel-menu::-webkit-scrollbar-thumb { background: rgba(155,114,203,.45); border-radius: 99px; }
 .acct-menu,
 .conn-menu,
 .attach-pick-menu {

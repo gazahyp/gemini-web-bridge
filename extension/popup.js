@@ -4660,7 +4660,7 @@ function initSmoothScroll() {
       const max = list.scrollHeight - list.clientHeight;
       return max > 1 && ((dy > 0 && list.scrollTop < max - 1) || (dy < 0 && list.scrollTop > 1)) ? list : "block";
     }
-    let el = t ? t.closest("#log, .acct-menu, #hermesAnsText, #hermesQ, #hermesRecLive, .clarify-list, #brainList, #memList, #memPreview") : null;
+    let el = t ? t.closest("#log, .acct-menu, .csel-menu, .effort-menu, .conn-menu, .tools-drawer, #hermesAnsText, #hermesQ, #hermesRecLive, .clarify-list, #brainList, #memList, #memPreview") : null;
     while (el) {
       const max = el.scrollHeight - el.clientHeight;
       if (max > 2 && ((dy > 0 && el.scrollTop < max - 1) || (dy < 0 && el.scrollTop > 1))) return el;
