@@ -145,7 +145,7 @@ def _http_probe(url: str, timeout: float = 3.0) -> dict[str, Any]:
             return {"ok": False, "ms": ms, "status": he.code, "error": f"HTTP {he.code}", "grade": None}
         except Exception as e:
             ms = round((time.perf_counter() - t0) * 1000)
-            return {"ok": False, "ms": ms, "status": None, "error": str(e)[:120], "grade": None}
+            return {"ok": False, "ms": ms, "status": None, "error": " ".join(str(e).split())[:120], "grade": None}
     ms = round((time.perf_counter() - t0) * 1000)
     return {"ok": False, "ms": ms, "status": None, "error": "probe failed", "grade": None}
 
@@ -162,11 +162,16 @@ def _merge_probe_meta(key: str, item: dict[str, Any], prev: dict[str, Any] | Non
     return out
 
 
+def _copy_probe_cache() -> dict[str, Any]:
+    return {k: (dict(v) if isinstance(v, dict) else v) for k, v in _LAST_PROBE.items()}
+
+
 def probe_network(force: bool = False, max_age: float = 20.0) -> dict[str, Any]:
     """Check internet & AI endpoints reachability in parallel with caching."""
+    eff_age = max(0.0, float(max_age or 0.0))
     with _CACHE_LOCK:
-        if not force and (time.time() - _LAST_PROBE["checked_at"]) < max_age:
-            return dict(_LAST_PROBE)
+        if not force and (time.time() - _LAST_PROBE["checked_at"]) < eff_age:
+            return _copy_probe_cache()
         prev_snap = {k: dict(v) for k, v in _LAST_PROBE.items() if isinstance(v, dict)}
 
     inet = _http_probe("https://clients3.google.com/generate_204", timeout=3.0)
@@ -191,12 +196,12 @@ def probe_network(force: bool = False, max_age: float = 20.0) -> dict[str, Any]:
     }
     with _CACHE_LOCK:
         _LAST_PROBE.update(res)
-        return dict(_LAST_PROBE)
+        return _copy_probe_cache()
 
 
 def cached_probe() -> dict[str, Any]:
     with _CACHE_LOCK:
-        return dict(_LAST_PROBE)
+        return _copy_probe_cache()
 
 
 def qr_svg(payload: str) -> str:

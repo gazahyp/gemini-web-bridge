@@ -47,7 +47,11 @@ def _code_changed_since(ts: float) -> bool:
     if not ts:
         return False
     for g in CODE_GLOBS:
-        for f in HERE.glob(g):
+        try:
+            files = list(HERE.glob(g))
+        except OSError:
+            continue
+        for f in files:
             try:
                 if f.stat().st_mtime > ts + 1:
                     return True
