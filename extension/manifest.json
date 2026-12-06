@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AI Web Bridge (Hermes)",
-  "version": "3.0.3",
+  "version": "3.0.4",
   "description": "Jadikan tab gemini.google.com (multi akun /u/N/) sebagai model Hermes lewat bridge lokal 127.0.0.1:38480.",
   "permissions": ["tabs", "alarms", "storage", "scripting"],
   "host_permissions": [
