@@ -27,7 +27,7 @@ Gunakan akun **Google Gemini**, **ChatGPT**, dan **Claude Web** langsung dari **
 
 <br />
 
-<img src="docs/hero-showcase.png" alt="AI Web Bridge v3.0.4 Showcase" width="100%" />
+<img src="docs/ai-web-bridge-showcase.gif" alt="AI Web Bridge v3.0.4 Animated Showcase" width="100%" />
 
 <p>
   <a href="docs/ai-web-bridge-v3.0.4-ad.mp4">🎬 Tonton / Unduh Video Promo AI Web Bridge v3.0.4 (.mp4)</a>
@@ -57,27 +57,20 @@ Gunakan akun **Google Gemini**, **ChatGPT**, dan **Claude Web** langsung dari **
 
 <table>
   <tr>
-    <td width="50%" align="center" valign="top">
-      <strong>1. Installer GUI & Pengelola Setup Windows</strong><br /><br />
-      <img src="docs/screenshot-installer.png" alt="Installer GUI Gemini Web Bridge" width="380" /><br /><br />
-      <sub>Cek status instalasi, autostart Windows, shortcut Desktop, aturan Firewall LAN, perbaikan, hingga uninstall bersih.</sub>
+    <td width="33%" align="center" valign="top">
+      <strong>1. Multi-Provider &amp; Multi-Akun</strong><br /><br />
+      <img src="docs/screenshot-accounts.png" alt="Panel Multi-Akun AI Web Bridge" width="280" /><br /><br />
+      <sub>Gemini, ChatGPT &amp; Claude dengan mode <b>Auto</b> (rotasi kuota &amp; anti-limit), <b>Pakai</b>, <b>Tab</b>, <b>Sesi</b>, dan <b>Tes</b>.</sub>
     </td>
-    <td width="50%" align="center" valign="top">
-      <strong>2. Multi-Akun, Mode Akun & Kuota Live</strong><br /><br />
-      <img src="docs/screenshot-accounts.png" alt="Panel Multi-Akun Gemini Web Bridge" width="380" /><br /><br />
-      <sub>Mode <b>Auto</b> (rotasi otomatis berdasar kuota & limit) atau kunci akun tertentu dengan tombol <b>Pakai</b>, <b>Tab</b>, <b>Sesi</b>, dan <b>Tes</b>.</sub>
+    <td width="33%" align="center" valign="top">
+      <strong>2. Tanya Hermes &amp; Konektivitas</strong><br /><br />
+      <img src="docs/screenshot-connectivity.png" alt="Panel Tanya Hermes dan Konektivitas" width="280" /><br /><br />
+      <sub>Prompt Mic/File, log aktivitas real-time, indikator ping Net/Gemini/Browser/Tools, serta Setup 1-Klik &amp; LAN QR.</sub>
     </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <strong>3. Tanya Hermes, Aktivitas & Konektivitas</strong><br /><br />
-      <img src="docs/screenshot-connectivity.png" alt="Panel Tanya Hermes dan Konektivitas" width="380" /><br /><br />
-      <sub>Prompt langsung dengan Mic/File, log aktivitas & tool call real-time, indikator ping Net/Gemini/Browser/Tools, serta endpoint Local & LAN.</sub>
-    </td>
-    <td width="50%" align="center" valign="top">
-      <strong>4. Pengaturan Lengkap, Memori & Auto-Update</strong><br /><br />
-      <img src="docs/screenshot-settings.png" alt="Panel Pengaturan Gemini Web Bridge" width="380" /><br /><br />
-      <sub>Kontrol mode hemat RAM, suara notifikasi, 41 tool lokal, Skill Obsidian, Memori jangka panjang, Otak perbaikan otomatis, Auto-Update GitHub, dan timer idle.</sub>
+    <td width="33%" align="center" valign="top">
+      <strong>3. Pengaturan, Memori &amp; Auto-Update</strong><br /><br />
+      <img src="docs/screenshot-settings.png" alt="Panel Pengaturan AI Web Bridge" width="280" /><br /><br />
+      <sub>Mode hemat RAM, 41 tool lokal, Skill Obsidian, Memori jangka panjang, Otak perbaikan otomatis, dan Auto-Update GitHub.</sub>
     </td>
   </tr>
 </table>
