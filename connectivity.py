@@ -201,7 +201,7 @@ def cached_probe() -> dict[str, Any]:
 
 def qr_svg(payload: str) -> str:
     """Render a clean SVG QR code string for *payload* using installed qrcode."""
-    if not payload:
+    if not payload or not str(payload).strip():
         return ""
     payload = str(payload)[:2048]
     import qrcode
