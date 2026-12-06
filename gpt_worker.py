@@ -84,7 +84,7 @@ def apply_dark_chrome(win: webview.Window, icon_ico: Path | None = None):
         pass
 
 
-def park_offscreen(win: webview.Window):
+def park_offscreen(win: webview.Window, soft: bool = False):
     """No taskbar button, never activates, invisible & stays at -32000 (WebView2 keeps rendering)."""
     try:
         native = getattr(win, "native", None)
@@ -95,12 +95,14 @@ def park_offscreen(win: webview.Window):
             try:
                 from System.Drawing import Point
                 u32 = ctypes.WinDLL("user32", use_last_error=True)
-                hwnd = int(native.Handle.ToInt64())
-                u32.ShowWindow(wt.HWND(hwnd), 0)  # SW_HIDE before style change so taskbar button never sticks
                 native.Opacity = 0.0
                 native.Location = Point(-32000, -32000)
+                if soft:
+                    return
+                hwnd = int(native.Handle.ToInt64())
+                u32.ShowWindow(wt.HWND(hwnd), 0)  # SW_HIDE before style change so taskbar button never sticks
                 try:
-                    native.ShowInTaskbar = False  # may recreate WinForms Handle
+                    native.ShowInTaskbar = False  # may recreate WinForms Handle; never run before CoreWebView2 init
                 except Exception:
                     pass
                 hwnd = int(native.Handle.ToInt64())
@@ -499,14 +501,14 @@ def main():
     def _on_before_show():
         apply_dark_chrome(win, GPT_ICO)
         if not worker.want_show:
-            park_offscreen(win)
+            park_offscreen(win, soft=True)
     win.events.before_show += _on_before_show
     win.events.closing += _on_closing
 
     def _on_start():
         apply_dark_chrome(win, GPT_ICO)
         if not args.show:
-            park_offscreen(win)
+            park_offscreen(win, soft=True)
         worker.started.set()
         print(json.dumps({"ready": True, "port": port, "slot": args.slot}), flush=True)
 
