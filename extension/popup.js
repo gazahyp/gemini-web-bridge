@@ -5156,31 +5156,6 @@ document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && chatSh
     askCard.addEventListener("drop", () => askCard.classList.remove("drag-over"));
   }
 
-  // 1. Theme toggle (dark -> light -> system)
-  const themeBtn = $("#themeBtn");
-  const applyTheme = (mode) => {
-    let eff = mode;
-    if (mode === "system") {
-      eff = window.matchMedia?.("(prefers-color-scheme: light)")?.matches ? "light" : "dark";
-    }
-    document.documentElement.setAttribute("data-theme", eff === "light" ? "light" : "dark");
-    if (themeBtn) {
-      themeBtn.textContent = mode === "light" ? "☀️" : mode === "system" ? "🖥️" : "🌙";
-      themeBtn.dataset.tip = `Tema: ${mode === "light" ? "Terang" : mode === "system" ? "Sistem" : "Gelap"} (klik untuk ganti)`;
-    }
-  };
-  let savedTheme = "dark";
-  try { savedTheme = localStorage.getItem("gwb_theme") || "dark"; } catch (_) {}
-  if (!["dark", "light", "system"].includes(savedTheme)) savedTheme = "dark";
-  applyTheme(savedTheme);
-  themeBtn?.addEventListener("click", () => {
-    const order = ["dark", "light", "system"];
-    savedTheme = order[(order.indexOf(savedTheme) + 1) % order.length];
-    try { localStorage.setItem("gwb_theme", savedTheme); } catch (_) {}
-    applyTheme(savedTheme);
-    toast(`Tema: ${savedTheme === "light" ? "Terang" : savedTheme === "system" ? "Ikuti Sistem" : "Gelap"}`);
-  });
-
   // 2. Collapsible settings groups
   let collapsedSet = {};
   try { collapsedSet = JSON.parse(localStorage.getItem("gwb_set_collapsed") || "{}") || {}; } catch (_) {}

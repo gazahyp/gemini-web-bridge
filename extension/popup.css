@@ -3522,29 +3522,6 @@ textarea:focus-visible {
   html { scroll-behavior: auto; }
 }
 
-/* Light Theme + Theme Button */
-:root[data-theme="light"] {
-  --bg: #f3f5fa;
-  --card: #ffffff;
-  --card2: #e9edf5;
-  --line: #d4dce9;
-  --fg: #141824;
-  --muted: #5a637a;
-}
-:root[data-theme="light"] header {
-  background: rgba(243, 245, 250, .86);
-  border-bottom-color: rgba(20, 24, 36, .08);
-}
-:root[data-theme="light"] .ask-ans-body code {
-  background: rgba(20, 24, 36, .07);
-}
-:root[data-theme="light"] .ask-ans-body pre {
-  background: #edf1f8;
-}
-.theme-btn {
-  font-size: 12px;
-  line-height: 1;
-}
 .win-actions { gap: 4px; flex: none; }
 .win-btn, .win-close { width: 24px; height: 24px; }
 .scroll-top-btn {
