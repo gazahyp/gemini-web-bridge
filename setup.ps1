@@ -453,7 +453,7 @@ $useExe = Test-Path $ExePath
 $pyw = Join-Path $VenvDir 'Scripts\pythonw.exe'
 # Supervisor: jalankan app, tunggu sampai keluar; kalau keluarnya BUKAN normal (crash / dibunuh)
 # -> nyalakan lagi otomatis (jeda bertambah, berhenti kalau crash beruntun 5x < 60 dtk).
-$appCmd = if ($useExe) { 'q & d & "\' + $AppName + '.exe" & q' } else { 'q & d & "\.venv\Scripts\pythonw.exe" & q & " " & q & d & "\tray_app.py" & q' }
+$appCmd = 'q & d & "\.venv\Scripts\pythonw.exe" & q & " " & q & d & "\tray_app.py" & q'
 $vbsTpl = @'
 ' Gemini Web Bridge - launcher + supervisor auto-restart (dibuat oleh setup.ps1)
 ' Keluar normal (menu Keluar / shutdown Windows) -> berhenti. Crash / dibunuh -> nyala lagi.

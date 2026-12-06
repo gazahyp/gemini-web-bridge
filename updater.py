@@ -423,16 +423,25 @@ Get-ChildItem -LiteralPath $SrcDir -Force | ForEach-Object {{
 }}
 "[$(Get-Date -Format 'HH:mm:ss')] files copied" | Out-File -FilePath $LogFile -Append -Encoding utf8
 
-$setupPs = Join-Path $AppDir 'setup.ps1'
-if (Test-Path $setupPs) {{
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $setupPs -Restart | Out-Null
-}} else {{
-    $vbs = Join-Path $AppDir 'Start-Gemini-Web-Bridge.vbs'
-    if (Test-Path $vbs) {{
-        Start-Process wscript.exe -ArgumentList '//B', "`"$vbs`"", '--tray' -WorkingDirectory $AppDir
+$pyw = Join-Path $AppDir '.venv\Scripts\pythonw.exe'
+$trayPy = Join-Path $AppDir 'tray_app.py'
+$restarted = $false
+if ((Test-Path $pyw) -and (Test-Path $trayPy)) {{
+    try {{
+        Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = "`"$pyw`" `"$trayPy`""; CurrentDirectory = $AppDir }} | Out-Null
+        $restarted = $true
+    }} catch {{
+        Start-Process -FilePath $pyw -ArgumentList "`"$trayPy`"" -WorkingDirectory $AppDir
+        $restarted = $true
     }}
 }}
-"[$(Get-Date -Format 'HH:mm:ss')] restart triggered" | Out-File -FilePath $LogFile -Append -Encoding utf8
+if (-not $restarted) {{
+    $vbs = Join-Path $AppDir 'Start-Gemini-Web-Bridge.vbs'
+    if (Test-Path $vbs) {{
+        Start-Process wscript.exe -ArgumentList '//B', "`"$vbs`"" -WorkingDirectory $AppDir
+    }}
+}}
+"[$(Get-Date -Format 'HH:mm:ss')] restart triggered (pyw=$restarted)" | Out-File -FilePath $LogFile -Append -Encoding utf8
 Remove-Item -LiteralPath $WorkDir -Recurse -Force
 """
         ps_script.write_text(ps_body, encoding="utf-8")
