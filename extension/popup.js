@@ -1587,6 +1587,14 @@ function render() {
     }
   }
   $("#idleSleep").value = String(s.settings.idle_sleep_min ?? 5);
+  const rp = $("#ramProfile"); if (rp) rp.value = String(s.settings.ram_profile || "eco");
+  const rl = $("#ramLimitMb"); if (rl) rl.value = String(s.settings.ram_limit_mb ?? 600);
+  const pa = $("#parkAfterS"); if (pa) pa.value = String(s.settings.park_after_s ?? 0);
+  const rsSub = $("#ramSavedSub");
+  if (rsSub && s.ram_stats) {
+    const tf = Number(s.ram_stats.total_freed_mb || 0), tc = Number(s.ram_stats.trim_count || 0), pk = Number(s.ram_stats.peak_mb || 0);
+    rsSub.textContent = tc ? `Dihemat ${tf.toFixed(0)} MB (${tc}×) · Puncak ${pk.toFixed(0)} MB` : (pk ? `Puncak sesi: ${pk.toFixed(0)} MB` : "Siap menghemat RAM");
+  }
 
   // mode segment: Auto + one button per account (responsive neat pill/grid layout for 1..5 accounts)
   const seg = $("#mode");
@@ -1957,7 +1965,17 @@ async function refresh() {
       mtJ.classList.toggle("is-busy", jobsN > 0);
     }
     if (mtR) {
-      mtR.textContent = state.browser_sleeping ? "0 MB tidur" : (state.ram_mb ? `${Math.round(state.ram_mb)} MB` : "Siap");
+      const mb = Math.round(state.ram_mb || 0);
+      mtR.textContent = state.browser_sleeping ? "0 MB tidur" : (mb ? `${mb} MB` : "Siap");
+      mtR.style.color = mb >= 750 ? "#f87171" : mb >= 420 ? "#fbbf24" : (mb > 0 ? "#4ade80" : "");
+      const bd = state.ram_breakdown || {};
+      const rs = state.ram_stats || {};
+      mtR.dataset.tip = [
+        `Python: ${bd.python_mb ?? 0} MB · WebView2: ${bd.webview2_mb ?? 0} MB`,
+        `GPT: ${bd.gpt_worker_mb ?? 0} MB · Claude: ${bd.claude_worker_mb ?? 0} MB`,
+        bd.sys_pct ? `RAM PC: ${bd.sys_pct}% (sisa ${bd.sys_avail_gb ?? 0} GB)` : "",
+        rs.total_freed_mb ? `Dihemat sesi ini: ${rs.total_freed_mb} MB (${rs.trim_count || 0}×)` : "",
+      ].filter(Boolean).join("\n");
     }
   }
   render();
@@ -4629,6 +4647,9 @@ document.addEventListener("change", (ev) => {
   if (t.id === "active") return setSettings({ paused: !t.checked }, t.checked ? "Bridge aktif" : "Bridge di-pause");
   if (t.id === "hiddenBrowser") return setSettings({ hidden_browser: t.checked }, t.checked ? "Browser mode tersembunyi" : "Browser mode terlihat");
   if (t.id === "lowRam") return setSettings({ low_ram: t.checked }, t.checked ? "Mode hemat RAM aktif" : "Mode hemat RAM nonaktif");
+  if (t.id === "ramProfile") return setSettings({ ram_profile: t.value }, `Profil RAM: ${t.options[t.selectedIndex]?.text || t.value}`);
+  if (t.id === "ramLimitMb") return setSettings({ ram_limit_mb: Number(t.value) }, Number(t.value) ? `Batas RAM otomatis: ${t.value} MB` : "Batas RAM otomatis dimatikan");
+  if (t.id === "parkAfterS") return setSettings({ park_after_s: Number(t.value) }, Number(t.value) ? `Parkir worker: ${t.value} dtk` : "Parkir worker ikut profil");
   if (t.id === "localTools") return setSettings({ local_tools: t.checked }, t.checked ? "Tool lokal langsung aktif" : "Tool lokal langsung mati");
   if (t.id === "lanAccess") {
     setSettings({ lan_access: t.checked }, t.checked ? "Akses LAN aktif (pakai API Key)" : "Akses LAN dimatikan");
@@ -5256,7 +5277,35 @@ document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && chatSh
   }
 
   // 4. Copy Diagnostics button
-  $("#copyDiagBtn")?.addEventListener("click", async () => {
+  $("#trimRamBtn")?.addEventListener("click", async () => {
+  const btn = $("#trimRamBtn");
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api("/ram/trim", { method: "POST", body: "{}" });
+    toast(`RAM dibebaskan: ${r.freed_mb ?? 0} MB (${Math.round(r.before_mb || 0)} → ${Math.round(r.after_mb || 0)} MB)`);
+    await refresh();
+  } catch (e) {
+    toast("Gagal membebaskan RAM: " + e.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+$("#pruneCacheBtn")?.addEventListener("click", async () => {
+  const btn = $("#pruneCacheBtn");
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api("/ram/trim", { method: "POST", body: JSON.stringify({ deep: true }) });
+    toast(`Cache dibersihkan: -${r.cache_freed_mb ?? 0} MB · RAM -${r.freed_mb ?? 0} MB`);
+    await refresh();
+  } catch (e) {
+    toast("Gagal membersihkan cache: " + e.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+$("#copyDiagBtn")?.addEventListener("click", async () => {
     try {
       const diag = await api("/diagnostics");
       const txt = JSON.stringify(diag, null, 2);

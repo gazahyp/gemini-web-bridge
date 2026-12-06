@@ -231,6 +231,13 @@ def launch(urls: list[str] | None = None, hidden: bool = True, low_ram: bool = T
             "--process-per-site",
             "--mute-audio",
             "--disable-features=BraveNews,BraveRewards,BraveWallet,BraveVPN,Translate",
+            "--disable-background-networking",
+            "--disable-sync",
+            "--metrics-recording-only",
+            "--no-pings",
+            "--disable-default-apps",
+            "--disk-cache-size=10485760",
+            "--js-flags=--max-old-space-size=384",
         ])
     if hidden:
         args.append("--headless=new")

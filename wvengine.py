@@ -19,33 +19,95 @@ from pathlib import Path
 import webview
 
 
-def trim_process_ws(include_wv2: bool = False):
-    """Trim unused physical RAM (working set) from pythonw and optionally our WebView2 child processes."""
+def trim_process_ws(include_wv2: bool = False) -> float:
+    """Trim unused physical RAM (working set) from pythonw and optionally WebView2/worker child processes. Returns approx MB freed."""
+    freed_bytes = 0
     try:
         gc.collect()
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
         k32.GetCurrentProcess.restype = wt.HANDLE
         k32.SetProcessWorkingSetSize.argtypes = [wt.HANDLE, ctypes.c_size_t, ctypes.c_size_t]
         k32.SetProcessWorkingSetSize.restype = wt.BOOL
+        psapi.EmptyWorkingSet.argtypes = [wt.HANDLE]
+        psapi.EmptyWorkingSet.restype = wt.BOOL
         empty = ctypes.c_size_t(-1).value
-        k32.SetProcessWorkingSetSize(k32.GetCurrentProcess(), empty, empty)
+        cur_h = k32.GetCurrentProcess()
+        psapi.EmptyWorkingSet(cur_h)
+        k32.SetProcessWorkingSetSize(cur_h, empty, empty)
         if include_wv2:
             import psutil
             k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
             k32.OpenProcess.restype = wt.HANDLE
             k32.CloseHandle.argtypes = [wt.HANDLE]
-            for p in psutil.process_iter(["pid", "name", "cmdline"]):
-                if (p.info.get("name") or "").lower() != "msedgewebview2.exe":
-                    continue
+            for p in psutil.process_iter(["pid", "name", "cmdline", "memory_info"]):
+                nm = (p.info.get("name") or "").lower()
                 cl = " ".join(p.info.get("cmdline") or []).lower()
-                if not any(k in cl for k in ("webview-data", "gpt-worker-", "claude-worker-")):
+                is_wv2 = nm == "msedgewebview2.exe" and any(k in cl for k in ("webview-data", "gpt-worker-", "claude-worker-"))
+                is_py_worker = nm in ("python.exe", "pythonw.exe") and "gpt_worker.py" in cl
+                if not (is_wv2 or is_py_worker):
                     continue
-                h = k32.OpenProcess(0x0100 | 0x0400, False, int(p.info["pid"]))
+                before_rss = getattr(p.info.get("memory_info"), "rss", 0) or 0
+                h = k32.OpenProcess(0x0100 | 0x0400 | 0x0010, False, int(p.info["pid"]))
                 if h:
                     try:
+                        psapi.EmptyWorkingSet(h)
                         k32.SetProcessWorkingSetSize(h, empty, empty)
+                        if before_rss:
+                            try:
+                                after_rss = psutil.Process(int(p.info["pid"])).memory_info().rss
+                                if before_rss > after_rss:
+                                    freed_bytes += (before_rss - after_rss)
+                            except Exception:
+                                pass
                     finally:
                         k32.CloseHandle(h)
+    except Exception:
+        pass
+    return round(freed_bytes / (1024 * 1024), 1)
+
+
+def prune_webview_caches(base_dir: Path, deep: bool = False) -> float:
+    """Safely prune disposable WebView2 cache folders (never touching Cookies/Local Storage/IndexedDB). Returns MB freed."""
+    import shutil
+    freed = 0
+    targets = ("Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "Crashpad")
+    if deep:
+        targets = targets + ("Cache", "Service Worker\\CacheStorage", "blob_storage")
+    try:
+        for d in base_dir.glob("webview-data*"):
+            if not d.is_dir():
+                continue
+            for root in (d, d / "EBWebView", d / "EBWebView" / "Default"):
+                if not root.is_dir():
+                    continue
+                for rel in targets:
+                    p = root / rel
+                    if p.exists() and p.is_dir():
+                        try:
+                            for f in p.rglob("*"):
+                                if f.is_file():
+                                    try:
+                                        freed += f.stat().st_size
+                                    except Exception:
+                                        pass
+                            shutil.rmtree(p, ignore_errors=True)
+                        except Exception:
+                            pass
+    except Exception:
+        pass
+    return round(freed / (1024 * 1024), 1)
+
+
+def js_mem_relief(win: webview.Window | None):
+    """Trigger lightweight in-page JS memory relief before suspending a WebView2 worker."""
+    if win is None:
+        return
+    try:
+        win.evaluate_js(
+            "(() => { try { if (window.__gwbBlobUrls) { window.__gwbBlobUrls.forEach(u => { try { URL.revokeObjectURL(u); } catch(_){} }); window.__gwbBlobUrls = []; } "
+            "if (console && console.clear) console.clear(); if (typeof window.gc === 'function') window.gc(); } catch(_) {} })()"
+        )
     except Exception:
         pass
 
@@ -601,12 +663,18 @@ class WebViewEngine:
                     cw.IsMuted = True
                     st = getattr(cw, "Settings", None)
                     if st is not None:
-                        for prop, val in (
+                        props = [
                             ("IsStatusBarEnabled", False),
                             ("IsSwipeNavigationEnabled", False),
                             ("IsPinchZoomEnabled", False),
                             ("AreDefaultScriptDialogsEnabled", False),
-                        ):
+                        ]
+                        if self.server.S.settings.get("low_ram", True):
+                            props.extend([
+                                ("IsGeneralAutofillEnabled", False),
+                                ("IsBuiltInErrorPageEnabled", False),
+                            ])
+                        for prop, val in props:
                             try:
                                 setattr(st, prop, val)
                             except Exception:
@@ -881,13 +949,14 @@ class WebViewEngine:
                 except Exception:
                     pass
             raise RuntimeError(f"worker {label} #{acct + 1} tidak merespons")
-        info = {"proc": proc, "port": port, "token": tok, "shown": bool(show)}
+        info = {"proc": proc, "port": port, "token": tok, "shown": bool(show), "last_used": time.time()}
         procs[acct] = info
         return info
 
     def _call_gpt_proc(self, acct: int, body: dict, timeout: float = 300.0, show: bool = False, provider: str = "chatgpt") -> dict:
         import urllib.request
         info = self._ensure_gpt_proc(acct, show=show, provider=provider)
+        info["last_used"] = time.time()
         cmd_name = body.get("cmd")
         if cmd_name == "show":
             info["shown"] = True
@@ -1049,6 +1118,7 @@ class WebViewEngine:
                     "mode": job.get("mode"),
                     "images": job.get("images") or [],
                     "limit": job.get("limit") or 200,
+                    "noThoughtMs": job.get("noThoughtMs") or 65000,
                     "timeout": timeout,
                 }, timeout=timeout + 15.0, show=show, provider="claude")
                 if not isinstance(res, dict):
@@ -1066,6 +1136,11 @@ class WebViewEngine:
             self.claude_busy_accts.discard(acct)
             self.last_worker_use = time.time()
             self.server.S.last_poll = self.last_worker_use
+            if kind == "run" and self.server.S.settings.get("low_ram", True):
+                if self._ram_profile() == "ultra":
+                    self.drop_gpt_slot(acct, provider="claude")
+                elif not self.claude_busy_accts:
+                    threading.Timer(2.0, lambda: (not self.claude_busy_accts) and trim_process_ws(include_wv2=True)).start()
 
     @staticmethod
     def _is_gemini_host(url: str) -> bool:
@@ -1319,19 +1394,61 @@ class WebViewEngine:
             out.append(url + ("&" if "?" in url else "?") + f"authuser={acct}")
         return out
 
+    def _ram_profile(self) -> str:
+        if not self.server.S.settings.get("low_ram", True):
+            return "balanced"
+        p = str(self.server.S.settings.get("ram_profile", "eco") or "eco").lower()
+        return p if p in ("balanced", "eco", "ultra") else "eco"
+
+    def _effective_park_after_s(self) -> int:
+        prof = self._ram_profile()
+        cfg = int(self.server.S.settings.get("park_after_s", 0) or 0)
+        if cfg > 0:
+            return cfg
+        return {"balanced": 600, "eco": 180, "ultra": 45}.get(prof, 180)
+
     def _trim_idle_workers(self, keep_acct: int | None = None, force: bool = False):
         if not force and not self.server.S.settings.get("low_ram", True):
             return
+        prof = self._ram_profile()
         removed = False
         for a in list(self.workers.keys()):
             if (keep_acct is None or a != keep_acct) and a not in self.busy_accts:
                 w = self.workers.pop(a, None)
                 self.worker_loaded.pop(a, None)
                 if w is not None:
+                    js_mem_relief(w)
                     self._destroy_win(w)
                     removed = True
-        if removed:
-            trim_process_ws()
+        for a, w in list(self.gpt_workers.items()):
+            if a not in self.gpt_busy_accts:
+                if prof == "ultra" or force:
+                    self.gpt_workers.pop(a, None)
+                    self.gpt_worker_loaded.pop(a, None)
+                    js_mem_relief(w)
+                    self._destroy_win(w)
+                    removed = True
+                else:
+                    try:
+                        js_mem_relief(w)
+                        w.hide()
+                        set_wv_mem_state(w, low=True, suspend=True)
+                    except Exception:
+                        pass
+        for prov, pool, busy in (("chatgpt", self.gpt_procs, self.gpt_busy_accts), ("claude", self.claude_procs, self.claude_busy_accts)):
+            for a in list(pool.keys()):
+                if a in busy:
+                    continue
+                if prof == "ultra" or force:
+                    self.drop_gpt_slot(a, provider=prov)
+                    removed = True
+                else:
+                    try:
+                        self._call_gpt_proc(a, {"cmd": "trim"}, timeout=4.0, provider=prov)
+                    except Exception:
+                        pass
+        if removed or force:
+            trim_process_ws(include_wv2=True)
 
     def drop_worker(self, acct: int):
         """Close and release a removed account's WebView2 worker/view windows."""
@@ -1636,8 +1753,9 @@ class WebViewEngine:
         for a in list(self.claude_procs.keys()):
             if a not in self.claude_busy_accts:
                 self.drop_gpt_slot(a, provider="claude")
-        trim_process_ws()
-        self.log(f"wvengine: worker ditidurkan ({reason}, 0 MB worker RAM)")
+        freed_cache = prune_webview_caches(self.content_js_path.parent.parent, deep=(self._ram_profile() == "ultra"))
+        freed_ws = trim_process_ws(include_wv2=True)
+        self.log(f"wvengine: worker ditidurkan ({reason}, cache -{freed_cache} MB, ws -{freed_ws} MB)")
 
     @staticmethod
     def _quota_reset_passed(q: dict | None, now: float | None = None) -> bool:
@@ -1745,6 +1863,8 @@ class WebViewEngine:
         w = next((self.workers.get(a) for a in need if a in self.workers and self.worker_loaded.get(a)), None)
         if w is None:
             w = next((wk for a, wk in self.workers.items() if self.worker_loaded.get(a)), None)
+        if w is None and self._ram_profile() == "ultra":
+            return
         try:
             if w is None:
                 spawned_here = True
@@ -1967,20 +2087,50 @@ class WebViewEngine:
                             self._ensure_worker(warm_acct)
                         except Exception as e:
                             self.log(f"wvengine: pre-warm u{warm_acct} dilewati: {e!r}")
-                    if self.workers and not self.busy_accts and (now - self.last_worker_use > float(self.server.S.settings.get("park_after_s", 600))):
+                    park_s = self._effective_park_after_s()
+                    for prov, pool, busy in (("chatgpt", self.gpt_procs, self.gpt_busy_accts), ("claude", self.claude_procs, self.claude_busy_accts)):
+                        if self.server.S.settings.get("low_ram", True):
+                            for a, rec in list(pool.items()):
+                                if a not in busy and (now - float(rec.get("last_used") or now) > park_s):
+                                    self.drop_gpt_slot(a, provider=prov)
+                                    self.log(f"wvengine: worker {prov} #{a + 1} dilepas otomatis (idle >{park_s}d)")
+                    if self.workers and not self.busy_accts and (now - self.last_worker_use > park_s):
                         if self.server.S.settings.get("low_ram", True):
                             self._trim_idle_workers(None)
-                            self.log(f"wvengine: worker idle diparkir (>{int(float(self.server.S.settings.get('park_after_s', 600)))}d)")
+                            self.log(f"wvengine: worker idle diparkir (>{park_s}d)")
                             suspended_once = True
                         elif not suspended_once:
                             for w in list(self.workers.values()):
                                 try:
+                                    js_mem_relief(w)
                                     w.hide()
                                     set_wv_mem_state(w, low=True, suspend=True)
                                 except Exception:
                                     pass
-                            trim_process_ws()
+                            trim_process_ws(include_wv2=True)
                             suspended_once = True
+                    # Memory watchdog: auto-trim if total bridge+WV2 RAM exceeds ram_limit_mb or system RAM < 15%
+                    if self.server.S.settings.get("low_ram", True) and not self.busy_accts and not self.gpt_busy_accts and not self.claude_busy_accts and (now - getattr(self, "_last_watchdog_ts", 0.0) > 30.0):
+                        self._last_watchdog_ts = now
+                        try:
+                            lim_mb = int(self.server.S.settings.get("ram_limit_mb", 600) or 0)
+                            if self._ram_profile() == "ultra" and lim_mb > 380:
+                                lim_mb = 380
+                            _, cur_mb = self.server._wv_runtime_metrics(self)
+                            sys_low = False
+                            try:
+                                import psutil
+                                vm = psutil.virtual_memory()
+                                sys_low = (vm.available < 1.5 * 1024**3) or (vm.percent >= 85.0)
+                            except Exception:
+                                pass
+                            if (lim_mb > 0 and cur_mb > lim_mb) or sys_low:
+                                self._trim_idle_workers(None)
+                                freed = trim_process_ws(include_wv2=True)
+                                self.server._record_ram_trim(cur_mb, max(0.0, cur_mb - freed))
+                                self.log(f"wvengine: watchdog hemat RAM aktif ({cur_mb:.0f} MB, batas {lim_mb} MB / sys_low={sys_low})")
+                        except Exception:
+                            pass
                 else:
                     time.sleep(1.0)
                     continue
@@ -2114,6 +2264,7 @@ class WebViewEngine:
                         "text": job.get("text") or "",
                         "mode": job.get("mode"),
                         "images": job.get("images") or [],
+                        "noThoughtMs": job.get("noThoughtMs") or 65000,
                     }
                 # Any attachment upload (image/PDF/TXT/ZIP/video/audio) relies on DOM upload timers and
                 # preview hydration that Edge WebView2 throttles when hidden; use zero-opacity off-screen stealth.
@@ -2202,6 +2353,8 @@ class WebViewEngine:
             self.server.S.last_poll = self.last_worker_use
             if kind == "run":
                 self._trim_idle_workers(acct)
+                if self.server.S.settings.get("low_ram", True) and not self.busy_accts:
+                    threading.Timer(2.0, lambda: (not self.busy_accts) and trim_process_ws(include_wv2=True)).start()
 
     def _submit_gpt_job(self, job: dict, timeout: float = 900.0) -> dict:
         kind = job.get("kind", "run")
@@ -2222,6 +2375,7 @@ class WebViewEngine:
                         "mode": job.get("mode"),
                         "images": job.get("images") or [],
                         "limit": job.get("limit") or 200,
+                        "noThoughtMs": job.get("noThoughtMs") or 65000,
                         "timeout": timeout,
                     }, timeout=timeout + 15.0, show=show)
                     if not isinstance(res, dict):
@@ -2245,6 +2399,7 @@ class WebViewEngine:
                         "text": job.get("text") or "",
                         "mode": job.get("mode"),
                         "images": job.get("images") or [],
+                        "noThoughtMs": job.get("noThoughtMs") or 65000,
                     }
                 res = self._call_any_js(w, msg, timeout=timeout, provider="chatgpt")
                 if not isinstance(res, dict):
@@ -2259,6 +2414,11 @@ class WebViewEngine:
             self.gpt_busy_accts.discard(acct)
             self.last_worker_use = time.time()
             self.server.S.last_poll = self.last_worker_use
+            if kind == "run" and self.server.S.settings.get("low_ram", True):
+                if self._ram_profile() == "ultra" and acct >= 1:
+                    self.drop_gpt_slot(acct, provider="chatgpt")
+                elif not self.gpt_busy_accts:
+                    threading.Timer(2.0, lambda: (not self.gpt_busy_accts) and trim_process_ws(include_wv2=True)).start()
 
     def shutdown(self):
         self.quitting = True

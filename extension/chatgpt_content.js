@@ -87,13 +87,13 @@
   function detectErrorBanner() {
     const alertEl = document.querySelector('[role="alert"], .text-token-text-error, [data-testid*="error"]');
     const alertTxt = (alertEl?.innerText || "").replace(/\s+/g, " ").trim();
-    if (alertTxt && /(limit|reached|too many|something went wrong|unable to|network\s*error|error|try again|coba lagi|terjadi kesalahan|gagal)/i.test(alertTxt)) {
-      return { text: alertTxt.slice(0, 200), limited: /(limit|reached|too many|quota)/i.test(alertTxt) };
+    if (alertTxt && /(limit|reached|too many|usage limit|batas penggunaan|terlalu banyak|overloaded|capacity|something went wrong|unable to|network\s*error|error|try again|coba lagi|terjadi kesalahan|gagal)/i.test(alertTxt)) {
+      return { text: alertTxt.slice(0, 200), limited: /(limit|reached|too many|quota|batas|terlalu banyak|capacity|overloaded)/i.test(alertTxt) };
     }
     const tail = (document.body?.innerText || "").slice(-1600);
-    const m = tail.match(/(you(?:'|’)ve reached (?:our|the|your)[^.\n]*limit[^.\n]*|too many concurrent requests[^.\n]*|something went wrong[^.\n]*|networkerror[^.\n]*|a network error occurred[^.\n]*|unable to load conversation[^.\n]*)/i);
+    const m = tail.match(/(you(?:'|’)ve reached (?:our|the|your)[^.\n]*limit[^.\n]*|too many (?:concurrent )?requests[^.\n]*|usage limit[^.\n]*|terlalu banyak permintaan[^.\n]*|something went wrong[^.\n]*|networkerror[^.\n]*|a network error occurred[^.\n]*|unable to load conversation[^.\n]*)/i);
     if (m) {
-      return { text: m[1].trim().slice(0, 200), limited: /limit|too many/i.test(m[1]) };
+      return { text: m[1].trim().slice(0, 200), limited: /limit|too many|terlalu banyak|usage limit/i.test(m[1]) };
     }
     return null;
   }
@@ -380,48 +380,113 @@
     await sleep(250);
   }
 
-  async function selectModel(modeObj) {
-    const want = String(modeObj?.model || "").toLowerCase().trim();
-    if (!want || want === "auto") return;
-    const sw = document.querySelector(
-      'button[data-testid="model-switcher-dropdown-button"], button[aria-label*="Model selector"]'
-    );
-    if (!sw) return;
-    const cur = (sw.innerText || "").toLowerCase();
-    const aliases = {
-      "gpt-5": ["gpt-5", "5"],
-      "gpt-5-thinking": ["thinking", "gpt-5 thinking", "reasoning"],
-      instant: ["instant", "fast", "cepat", "4o-mini"],
-      "gpt-4o": ["4o", "gpt-4o"],
-      "o3": ["o3"],
-      "o4-mini": ["o4-mini", "o4 mini"],
+  async function selectEffort(effort) {
+    const eff = String(effort || "").toLowerCase().trim();
+    if (!eff) return;
+    const map = {
+      low: ["light", "low", "ringan", "cepat", "standard", "standar"],
+      medium: ["medium", "balanced", "sedang", "standard", "standar"],
+      high: ["heavy", "high", "extended", "deep", "panjang", "mendalam", "pro"],
     };
-    const needles = aliases[want] || [want.replace(/^gpt-/, "")];
+    const needles = map[eff];
+    if (!needles) return;
+    const effBtn = document.querySelector(
+      'button[aria-label*="Thinking" i], button[aria-label*="Reasoning" i], button[data-testid*="thinking" i], button[data-testid*="effort" i]'
+    );
+    if (!effBtn || !isVisible(effBtn)) return;
+    const cur = (effBtn.innerText || effBtn.getAttribute("aria-label") || "").toLowerCase();
     if (needles.some((n) => cur.includes(n))) return;
-    realClick(sw);
-    await sleep(350);
-    const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [data-testid*="model-switcher"] button'));
-    const match = items.find((it) => {
-      const txt = (it.innerText || "").toLowerCase();
-      return needles.some((n) => txt.includes(n));
-    });
+    realClick(effBtn);
+    await sleep(300);
+    const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"], [role="menu"] button'));
+    const match = items.find((it) => isVisible(it) && needles.some((n) => (it.innerText || "").toLowerCase().includes(n)));
     if (match) {
       realClick(match);
-      await sleep(250);
+      await sleep(220);
     } else {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
-      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
     }
+  }
+
+  async function selectModel(modeObj) {
+    const want = String(modeObj?.model || "").toLowerCase().trim();
+    if (want && want !== "auto") {
+      const sw = document.querySelector(
+        'button[data-testid="model-switcher-dropdown-button"], button[aria-label*="Model selector"]'
+      );
+      if (sw) {
+        const cur = (sw.innerText || "").toLowerCase();
+        const aliases = {
+          "gpt-5": ["gpt-5", "5"],
+          "gpt-5.1": ["gpt-5.1", "5.1", "gpt-5"],
+          "gpt-5-mini": ["gpt-5-mini", "5 mini", "mini"],
+          "gpt-5-thinking": ["thinking", "gpt-5 thinking", "reasoning"],
+          instant: ["instant", "fast", "cepat", "4o-mini"],
+          "gpt-4o": ["4o", "gpt-4o"],
+          "gpt-4.1": ["4.1", "gpt-4.1"],
+          "o3": ["o3"],
+          "o3-pro": ["o3-pro", "o3 pro"],
+          "o4-mini": ["o4-mini", "o4 mini"],
+          "o4-mini-high": ["o4-mini-high", "o4 mini high"],
+        };
+        const needles = aliases[want] || [want.replace(/^gpt-/, "")];
+        if (!needles.some((n) => cur.includes(n))) {
+          realClick(sw);
+          await sleep(350);
+          const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [data-testid*="model-switcher"] button'));
+          const match = items.find((it) => {
+            const txt = (it.innerText || "").toLowerCase();
+            return needles.some((n) => txt.includes(n));
+          });
+          if (match) {
+            realClick(match);
+            await sleep(250);
+          } else {
+            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+            document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+          }
+        }
+      }
+    }
+    if (modeObj?.effort) await selectEffort(modeObj.effort);
   }
 
   function extractAssistantText(msgEl) {
     if (!msgEl) return "";
     const md = msgEl.querySelector(".markdown, .prose") || msgEl;
     const clone = md.cloneNode(true);
+    for (const n of clone.querySelectorAll(
+      "button, [role='button'], svg, [data-testid*='action' i], [data-testid*='copy' i], [data-testid*='thought' i], [data-testid*='reasoning' i], [data-testid*='citation' i], .sr-only, [aria-hidden='true']"
+    )) n.remove();
     for (const h of clone.querySelectorAll("h5, h6")) {
       if (/^ChatGPT\s*(berkata|said)\s*:?$/i.test((h.innerText || h.textContent || "").trim())) h.remove();
     }
-    // Format code blocks cleanly as fenced markdown
+    for (const k of clone.querySelectorAll(".katex, .katex-display")) {
+      const ann = k.querySelector('annotation[encoding="application/x-tex"]');
+      if (ann && ann.textContent) {
+        const isDisp = k.classList.contains("katex-display") || !!k.closest(".katex-display");
+        k.replaceWith(document.createTextNode(isDisp ? `\n$$\n${ann.textContent.trim()}\n$$\n` : `$${ann.textContent.trim()}$`));
+      }
+    }
+    for (const a of clone.querySelectorAll("a[href]")) {
+      const href = a.getAttribute("href") || "";
+      const label = (a.innerText || a.textContent || "").trim();
+      if (href && /^https?:\/\//i.test(href) && label && !label.includes(href)) {
+        a.replaceWith(document.createTextNode(`[${label}](${href})`));
+      }
+    }
+    for (const tbl of clone.querySelectorAll("table")) {
+      const rows = Array.from(tbl.querySelectorAll("tr")).map((tr) =>
+        Array.from(tr.querySelectorAll("th, td")).map((c) => (c.innerText || c.textContent || "").replace(/\s+/g, " ").trim().replace(/\|/g, "\\|"))
+      ).filter((r) => r.length > 0);
+      if (rows.length) {
+        const cols = Math.max(...rows.map((r) => r.length));
+        const pad = (r) => "| " + Array.from({ length: cols }, (_, i) => r[i] || "").join(" | ") + " |";
+        const sep = "| " + Array.from({ length: cols }, () => "---").join(" | ") + " |";
+        const mdTbl = [pad(rows[0]), sep, ...rows.slice(1).map(pad)].join("\n");
+        tbl.replaceWith(document.createTextNode(`\n${mdTbl}\n`));
+      }
+    }
     for (const pre of clone.querySelectorAll("pre")) {
       const code = pre.querySelector("code");
       const cls = code?.className || "";
@@ -430,6 +495,10 @@
       const body = (code ? code.innerText || code.textContent : pre.innerText || pre.textContent) || "";
       const fence = document.createTextNode(`\n\`\`\`${lang}\n${body.replace(/\n$/, "")}\n\`\`\`\n`);
       pre.replaceWith(fence);
+    }
+    for (const code of clone.querySelectorAll("code")) {
+      const body = (code.innerText || code.textContent || "").trim();
+      if (body && !body.includes("\n")) code.replaceWith(document.createTextNode("`" + body + "`"));
     }
     return (clone.innerText || clone.textContent || "")
       .replace(/^ChatGPT\s*(?:berkata|said)\s*:?\s*/i, "")
@@ -526,8 +595,13 @@
     }
 
     tr("mengirim prompt");
-    await setInputText(inp, String(msg.text || ""));
+    const wantPrompt = String(msg.text || "");
+    await setInputText(inp, wantPrompt);
     await sleep(380);
+    if (wantPrompt.trim() && !((inp.innerText || inp.value || "") + "").trim()) {
+      await setInputText(inp, wantPrompt);
+      await sleep(250);
+    }
 
     const btn = findSendButton();
     const inpLen = ((inp.innerText || inp.value || "") + "").trim().length;
@@ -553,12 +627,17 @@
 
     // Wait for assistant message to appear and finish streaming
     tr("menunggu respons ChatGPT");
-    const deadline = Date.now() + 300000;
+    const startTs = Date.now();
+    let deadline = startTs + 300000;
+    const maxDeadline = startTs + 600000;
     let lastLen = 0;
     let stableTicks = 0;
     let sawStreaming = false;
     let lastTraceAt = 0;
+    let lastOutputAt = startTs;
     let sentThought = "";
+    let thoughtExpanded = false;
+    const noOutputMs = Math.max(20000, Math.min(180000, Number(msg.noThoughtMs || 65000)));
 
     while (Date.now() < deadline) {
       if (window.__gwbStopFlag) {
@@ -571,36 +650,64 @@
       const lastEl = msgs.length > beforeMsgs ? msgs[msgs.length - 1] : null;
       if (lastEl) {
         try {
+          if (!thoughtExpanded) {
+            const expBtn = lastEl.querySelector('button[aria-expanded="false"], [data-testid*="thought"] button, [data-testid*="reasoning"] button');
+            if (expBtn && isVisible(expBtn) && /thought|thinking|reason|berpikir|menalar/i.test((expBtn.innerText || expBtn.getAttribute("aria-label") || ""))) {
+              realClick(expBtn);
+              thoughtExpanded = true;
+            }
+          }
           const thEl = lastEl.querySelector('[data-testid*="thought"], [data-testid*="reasoning"], [class*="thought"]');
           if (thEl) {
             const rawTh = ((thEl.innerText || thEl.textContent || "") + "")
               .replace(/^(?:Thought|Thinking|Berpikir|Menalar)(?:\s+for\s+\d+\s*\w+|\s+selama\s+\d+\s*\w+)?\s*/i, "")
+              .replace(/^(?:Show|Hide)\s+thinking\s*/i, "")
               .trim();
             if (rawTh && !/^(?:thinking|berpikir|reasoning)\.{0,3}$/i.test(rawTh)) {
               if (rawTh.length > sentThought.length && rawTh.startsWith(sentThought)) {
                 const delta = rawTh.slice(sentThought.length);
                 sentThought = rawTh;
+                lastOutputAt = Date.now();
+                if (deadline - Date.now() < 60000 && deadline < maxDeadline) deadline = Math.min(maxDeadline, Date.now() + 90000);
                 if (delta) tr("__GWB_THOUGHT__:" + delta);
               } else if (rawTh !== sentThought && rawTh.length >= 12) {
                 const prefix = sentThought ? "\n" : "";
                 sentThought = rawTh;
+                lastOutputAt = Date.now();
+                if (deadline - Date.now() < 60000 && deadline < maxDeadline) deadline = Math.min(maxDeadline, Date.now() + 90000);
                 tr("__GWB_THOUGHT__:" + prefix + rawTh);
               }
             }
           }
         } catch (_) {}
       }
+      if (!stopBtn) {
+        const contBtn = Array.from(document.querySelectorAll("button")).find((b) => isVisible(b) && !b.disabled && /^(continue generating|lanjutkan membuat|lanjutkan)$/i.test((b.innerText || "").trim()));
+        if (contBtn) {
+          tr("klik lanjutkan respons ChatGPT");
+          realClick(contBtn);
+          stableTicks = 0;
+          lastOutputAt = Date.now();
+          await sleep(400);
+          continue;
+        }
+      }
       const curText = lastEl ? extractAssistantText(lastEl) : (!stopBtn && sawStreaming ? extractFromBodyTail() : "");
-      if (!stopBtn && !curText && Date.now() - (deadline - 300000) > 4000) {
+      if (!stopBtn && !curText && Date.now() - startTs > 4000) {
         const errBan = detectErrorBanner();
         if (errBan) {
           return { ok: false, limited: errBan.limited, error: `ChatGPT error: ${errBan.text}` };
         }
       }
+      if (stopBtn && !curText && !sentThought && (Date.now() - lastOutputAt > noOutputMs)) {
+        return { ok: false, error: `ChatGPT stream macet tanpa output (${Math.round(noOutputMs / 1000)}s)` };
+      }
 
       if (curText.length > lastLen) {
         lastLen = curText.length;
         stableTicks = 0;
+        lastOutputAt = Date.now();
+        if (deadline - Date.now() < 45000 && deadline < maxDeadline) deadline = Math.min(maxDeadline, Date.now() + 60000);
         if (Date.now() - lastTraceAt > 2500) {
           lastTraceAt = Date.now();
           tr(`mengetik (${curText.length} karakter) src=${lastEl ? (lastEl.tagName + "." + String(lastEl.className || "").slice(0, 40)) : "tail"}`);
@@ -608,10 +715,18 @@
       } else if ((lastEl || curText.length > 0) && !stopBtn && (curText.length > 0 || sawStreaming)) {
         stableTicks++;
         if (stableTicks >= 2) {
+          let finalText = curText;
+          if (!finalText && lastEl) {
+            for (let r = 0; r < 3 && !finalText; r++) {
+              await sleep(200);
+              finalText = extractAssistantText(lastEl);
+            }
+          }
           const media = lastEl ? await extractMedia(lastEl) : [];
           return {
             ok: true,
-            text: curText,
+            text: finalText,
+            thinking: sentThought,
             chatUrl: location.href.split("?")[0],
             media,
           };

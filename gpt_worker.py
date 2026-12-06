@@ -280,6 +280,35 @@ class GptSlotWorker:
             except Exception:
                 pass
             return {"ok": True}
+        if cmd == "trim":
+            self.want_show = False
+            try:
+                park_offscreen(self.win)
+                nat = getattr(self.win, "native", None)
+                if nat is not None:
+                    def _trim_wv():
+                        try:
+                            from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel
+                            cw = getattr(getattr(nat, "webview", None), "CoreWebView2", None)
+                            if cw is not None:
+                                cw.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low
+                        except Exception:
+                            pass
+                    if getattr(nat, "InvokeRequired", False):
+                        from System import Action
+                        nat.Invoke(Action(_trim_wv))
+                    else:
+                        _trim_wv()
+                import gc as _gc
+                _gc.collect()
+                k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                psapi = ctypes.WinDLL("psapi", use_last_error=True)
+                k32.GetCurrentProcess.restype = wt.HANDLE
+                psapi.EmptyWorkingSet.argtypes = [wt.HANDLE]
+                psapi.EmptyWorkingSet(k32.GetCurrentProcess())
+            except Exception:
+                pass
+            return {"ok": True}
         if cmd == "quit":
             self.quitting = True
             try:
@@ -317,6 +346,7 @@ class GptSlotWorker:
                         "text": body.get("text") or "",
                         "mode": body.get("mode"),
                         "images": body.get("images") or [],
+                        "noThoughtMs": body.get("noThoughtMs") or 65000,
                     }, timeout=float(body.get("timeout") or 300.0))
                 except Exception as e:
                     return {"ok": False, "error": str(e)}
@@ -373,7 +403,13 @@ def main():
 
     storage = HERE / f"{PROV['storage']}{args.slot}"
     storage.mkdir(parents=True, exist_ok=True)
-    os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--disable-features=msWebOOUI,msPdfOOUI")
+    os.environ.setdefault(
+        "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+        "--disable-features=msWebOOUI,msPdfOOUI,Translate,OptimizationHints,MediaRouter "
+        "--disable-gpu-shader-disk-cache --renderer-process-limit=2 "
+        "--disable-background-networking --disable-component-update --disable-breakpad "
+        "--js-flags=--max-old-space-size=384",
+    )
 
     worker = GptSlotWorker(args.slot, args.token, show=args.show)
     port = worker.start_http()

@@ -365,6 +365,43 @@
         <label class="switch sm"><input type="checkbox" id="lowRam" /><span></span></label>
       </div>
       <div class="row set">
+        <span>Profil hemat RAM</span>
+        <select id="ramProfile" data-tip="Seimbang: 10 mnt · Hemat: 3 mnt · Ekstrem: 45 dtk + lepas worker">
+          <option value="balanced">Seimbang</option>
+          <option value="eco">Hemat</option>
+          <option value="ultra">Ekstrem</option>
+        </select>
+      </div>
+      <div class="row set">
+        <span>Batas RAM otomatis</span>
+        <select id="ramLimitMb" data-tip="Otomatis pangkas worker jika total RAM melewati batas">
+          <option value="0">Nonaktif</option>
+          <option value="400">400 MB</option>
+          <option value="600">600 MB</option>
+          <option value="900">900 MB</option>
+          <option value="1200">1.2 GB</option>
+        </select>
+      </div>
+      <div class="row set">
+        <span>Parkir worker idle</span>
+        <select id="parkAfterS" data-tip="Waktu sebelum worker menganggur diparkir/dilepas">
+          <option value="0">Ikut profil</option>
+          <option value="45">45 detik</option>
+          <option value="180">3 menit</option>
+          <option value="600">10 menit</option>
+        </select>
+      </div>
+      <div class="row set">
+        <div class="set-lbl">
+          <span>Pembersihan RAM</span>
+          <small class="set-sub" id="ramSavedSub">Belum ada pembersihan</small>
+        </div>
+        <div class="set-right">
+          <button type="button" class="mini-pill" id="trimRamBtn" data-tip="Bebaskan RAM worker & working set sekarang">Bebaskan</button>
+          <button type="button" class="mini-pill" id="pruneCacheBtn" data-tip="Hapus cache WebView2 (login tetap aman)">Cache</button>
+        </div>
+      </div>
+      <div class="row set">
         <span>Pin tab Gemini bot</span>
         <label class="switch sm"><input type="checkbox" id="pinTabs" /><span></span></label>
       </div>

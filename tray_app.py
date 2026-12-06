@@ -1301,7 +1301,9 @@ def main():
                 sep.Height = 9
                 m.Items.Add(sep)
 
-            _add_item("AI Web Bridge", f"status:{st_key}:{pill_txt}", h=34)
+            ram_mb = float((st or {}).get("ram_mb") or 0)
+            hdr_txt = f"AI Web Bridge · {ram_mb:.0f} MB" if ram_mb > 0 else "AI Web Bridge"
+            _add_item(hdr_txt, f"status:{st_key}:{pill_txt}", h=34)
             _add_item("Sembunyikan Popup" if visible_flag[0] else "Buka Popup", "popup", h=32, bold=True, on_click=lambda _s, _e: toggle_popup())
             _add_sep()
 
@@ -1309,9 +1311,19 @@ def main():
             _add_item("Bridge aktif", "bridge", checked=not paused,
                       on_click=lambda _s, _e: threading.Thread(target=_call_settings, args=({"paused": not paused},), daemon=True).start())
 
+            def _do_trim_ram():
+                try:
+                    req = urllib.request.Request(f"{BASE_URL}/ram/trim", data=b"{}", headers={"Content-Type": "application/json"}, method="POST")
+                    with urllib.request.urlopen(req, timeout=15):
+                        pass
+                except Exception:
+                    pass
+
             low_ram = (st or {}).get("settings", {}).get("low_ram", True) is not False
             _add_item("Mode hemat RAM (1 tab)", "ram", checked=low_ram,
                       on_click=lambda _s, _e: threading.Thread(target=_call_settings, args=({"low_ram": not low_ram},), daemon=True).start())
+            _add_item("Bebaskan RAM Sekarang", "ram_trim",
+                      on_click=lambda _s, _e: threading.Thread(target=_do_trim_ram, daemon=True).start())
 
             bmode = (st or {}).get("browser_mode", "stopped")
             if bmode == "visible":
@@ -1495,11 +1507,16 @@ def main():
     tray.run_detached(setup=_setup_tray)
 
     WEBVIEW_DATA.mkdir(parents=True, exist_ok=True)
+    low_ram_boot = bool(server.S.settings.get("low_ram", True))
+    extra_ram_args = (
+        " --disable-gpu-shader-disk-cache --renderer-process-limit=3 --disable-component-update --disable-breakpad --js-flags=--max-old-space-size=384"
+        if low_ram_boot else ""
+    )
     os.environ.setdefault(
         "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
         "--autoplay-policy=no-user-gesture-required --disable-background-networking --disable-sync "
         "--disable-features=BackForwardCache,Translate,OptimizationHints,MediaRouter,"
-        "CalculateNativeWinOcclusion,msEdgeSidebarV2Feature",
+        "CalculateNativeWinOcclusion,msEdgeSidebarV2Feature" + extra_ram_args,
     )
     try:
         webview.start(eng.start, gui="edgechromium", debug=False, storage_path=str(WEBVIEW_DATA), private_mode=False)

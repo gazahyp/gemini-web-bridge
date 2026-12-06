@@ -109,6 +109,17 @@ class State:
         self.claude_stats: dict = {"ok": 0, "fail": 0, "chars_in": 0, "chars_out": 0}
         self.last_activity = time.time()
         self.sleeping = False
+        self.ram_stats: dict = {"peak_mb": 0.0, "last_freed_mb": 0.0, "total_freed_mb": 0.0, "trim_count": 0, "last_trim_ts": 0.0}
+
+
+def _record_ram_trim(before_mb: float, after_mb: float) -> float:
+    freed = max(0.0, round(before_mb - after_mb, 1))
+    S.ram_stats["peak_mb"] = max(float(S.ram_stats.get("peak_mb") or 0.0), before_mb, after_mb)
+    S.ram_stats["last_freed_mb"] = freed
+    S.ram_stats["total_freed_mb"] = round(float(S.ram_stats.get("total_freed_mb") or 0.0) + freed, 1)
+    S.ram_stats["trim_count"] = int(S.ram_stats.get("trim_count") or 0) + 1
+    S.ram_stats["last_trim_ts"] = time.time()
+    return freed
 
 
 SETTINGS_FILE = HERE / "settings.json"
@@ -116,7 +127,8 @@ DEFAULT_SETTINGS = {"mode": "auto", "enabled": {"0": True, "1": True, "2": True}
                     "account_efforts": {},
                     "preset_mode": "balanced", "compact_threshold": 14000, "no_thought_timeout_s": 45,
                     "cooldown_min": 30, "pin_tabs": True, "slots": [0], "gpt_slots": [0], "claude_slots": [0], "slots_manual": False,
-                    "removed_slots": [], "hidden_browser": True, "auto_brave": True, "low_ram": True, "idle_sleep_min": 5,
+                    "removed_slots": [], "hidden_browser": True, "auto_brave": True, "low_ram": True, "ram_profile": "eco",
+                    "ram_limit_mb": 600, "park_after_s": 0, "idle_sleep_min": 5,
                     "engine_mode": "webview2",
                     "obsidian_skills": True, "memory_bridge": True, "lan_access": False, "lan_token": "",
                     "local_tools": True, "auto_recover": True, "auto_update": True, "boot_sound": True,
@@ -1376,61 +1388,72 @@ def _infer_tier(acct_info: dict | None, g_info: dict | None) -> str:
     return ""
 
 
-_WV_METRICS_CACHE: dict[str, Any] = {"ts": 0.0, "ram_mb": 0.0}
+_WV_METRICS_CACHE: dict[str, Any] = {"ts": 0.0, "ram_mb": 0.0, "breakdown": {}}
+
+
+def _wv_ram_breakdown(eng: Any = None, force: bool = False) -> dict[str, Any]:
+    now = time.time()
+    if not force and now - _WV_METRICS_CACHE["ts"] < 4.0 and _WV_METRICS_CACHE.get("breakdown"):
+        return dict(_WV_METRICS_CACHE["breakdown"])
+    bd = {"python_mb": 0.0, "webview2_mb": 0.0, "gpt_worker_mb": 0.0, "claude_worker_mb": 0.0, "brave_mb": 0.0, "total_mb": 0.0, "sys_pct": 0.0, "sys_avail_gb": 0.0}
+    try:
+        import psutil
+        vm = psutil.virtual_memory()
+        bd["sys_pct"] = round(float(vm.percent), 1)
+        bd["sys_avail_gb"] = round(float(vm.available) / (1024 ** 3), 2)
+        my_pid = os.getpid()
+        gpt_pids = {int(rec["proc"].pid) for rec in (getattr(eng, "gpt_procs", None) or {}).values() if isinstance(rec, dict) and rec.get("proc") and rec["proc"].poll() is None}
+        claude_pids = {int(rec["proc"].pid) for rec in (getattr(eng, "claude_procs", None) or {}).values() if isinstance(rec, dict) and rec.get("proc") and rec["proc"].poll() is None}
+        brave_pids = set(autobrave.bot_brave_pids() or [])
+        py_b = wv2_b = gpt_b = claude_b = brave_b = 0
+        for p in psutil.process_iter(["pid", "name", "cmdline", "memory_info"]):
+            pid = int(p.info["pid"])
+            nm = (p.info.get("name") or "").lower()
+            rss = int(getattr(p.info.get("memory_info"), "rss", 0) or 0)
+            if pid == my_pid:
+                py_b += rss
+            elif pid in gpt_pids:
+                gpt_b += rss
+            elif pid in claude_pids:
+                claude_b += rss
+            elif pid in brave_pids:
+                brave_b += rss
+            elif nm == "msedgewebview2.exe":
+                cl = " ".join(p.info.get("cmdline") or []).lower()
+                if "gpt-worker-" in cl:
+                    gpt_b += rss
+                elif "claude-worker-" in cl:
+                    claude_b += rss
+                elif "webview-data" in cl:
+                    wv2_b += rss
+        bd["python_mb"] = round(py_b / (1024 * 1024), 1)
+        bd["webview2_mb"] = round(wv2_b / (1024 * 1024), 1)
+        bd["gpt_worker_mb"] = round(gpt_b / (1024 * 1024), 1)
+        bd["claude_worker_mb"] = round(claude_b / (1024 * 1024), 1)
+        bd["brave_mb"] = round(brave_b / (1024 * 1024), 1)
+        bd["total_mb"] = round((py_b + wv2_b + gpt_b + claude_b + brave_b) / (1024 * 1024), 1)
+    except Exception:
+        pass
+    if bd["total_mb"] > float(S.ram_stats.get("peak_mb") or 0.0):
+        S.ram_stats["peak_mb"] = bd["total_mb"]
+    _WV_METRICS_CACHE["ts"] = now
+    _WV_METRICS_CACHE["ram_mb"] = bd["total_mb"]
+    _WV_METRICS_CACHE["breakdown"] = dict(bd)
+    return bd
 
 
 def _wv_runtime_metrics(eng: Any) -> tuple[int, float]:
     if eng is None:
-        return 0, 0.0
+        bd = _wv_ram_breakdown(None)
+        return 0, bd.get("total_mb", 0.0)
     wv_workers = (
         len(getattr(eng, "workers", None) or {})
         + len(getattr(eng, "gpt_workers", None) or {})
         + len(getattr(eng, "gpt_procs", None) or {})
         + len(getattr(eng, "claude_procs", None) or {})
     )
-    now = time.time()
-    if now - _WV_METRICS_CACHE["ts"] < 4.0 and _WV_METRICS_CACHE["ram_mb"] > 0:
-        return wv_workers, _WV_METRICS_CACHE["ram_mb"]
-    ram_mb = 0.0
-    try:
-        if os.name == "nt":
-            import ctypes
-            import ctypes.wintypes as wt
-
-            class _PMC(ctypes.Structure):
-                _fields_ = [
-                    ("cb", wt.DWORD), ("PageFaultCount", wt.DWORD),
-                    ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
-                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
-                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-                    ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
-                ]
-
-            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            psapi = ctypes.WinDLL("psapi", use_last_error=True)
-            pids = {os.getpid()}
-            for pool_name in ("gpt_procs", "claude_procs"):
-                for rec in (getattr(eng, pool_name, None) or {}).values():
-                    p = rec.get("proc") if isinstance(rec, dict) else None
-                    if p is not None and p.poll() is None:
-                        pids.add(int(p.pid))
-            total_bytes = 0
-            for pid in pids:
-                h = k32.OpenProcess(0x0400 | 0x0010, False, int(pid))
-                if h:
-                    try:
-                        pmc = _PMC()
-                        pmc.cb = ctypes.sizeof(_PMC)
-                        if psapi.GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
-                            total_bytes += int(pmc.WorkingSetSize)
-                    finally:
-                        k32.CloseHandle(h)
-            ram_mb = round(total_bytes / (1024 * 1024), 1)
-    except Exception:
-        pass
-    _WV_METRICS_CACHE["ts"] = now
-    _WV_METRICS_CACHE["ram_mb"] = ram_mb
-    return wv_workers, ram_mb
+    bd = _wv_ram_breakdown(eng)
+    return wv_workers, bd.get("total_mb", 0.0)
 
 
 @app.get("/status")
@@ -1501,6 +1524,8 @@ async def status():
             "webview2_available": ENGINE is not None,
             "wv_workers": wv_workers,
             "ram_mb": ram_mb,
+            "ram_breakdown": _wv_ram_breakdown(eng),
+            "ram_stats": S.ram_stats,
             "needs_login": bool(getattr(eng, "needs_login", False)) if eng is not None else False,
             "needs_captcha": bool(getattr(eng, "needs_captcha", False)) if eng is not None else False,
             "browser_mode": eng.browser_mode() if eng is not None else await asyncio.to_thread(autobrave.browser_mode),
@@ -2036,6 +2061,16 @@ async def ext_settings(req: Request):
         S.settings["cooldown_min"] = max(1, min(240, int(data["cooldown_min"])))
     if "idle_sleep_min" in data:
         S.settings["idle_sleep_min"] = max(0, min(120, int(data["idle_sleep_min"])))
+    if data.get("ram_profile") in ("balanced", "eco", "ultra"):
+        S.settings["ram_profile"] = str(data["ram_profile"])
+        if S.settings["ram_profile"] == "ultra":
+            S.settings["low_ram"] = True
+    if "ram_limit_mb" in data:
+        rl = int(data["ram_limit_mb"])
+        S.settings["ram_limit_mb"] = 0 if rl <= 0 else max(200, min(4096, rl))
+    if "park_after_s" in data:
+        pa = int(data["park_after_s"])
+        S.settings["park_after_s"] = 0 if pa <= 0 else max(30, min(1800, pa))
     if data.get("preset_mode") in ("coding", "balanced", "research"):
         S.settings["preset_mode"] = str(data["preset_mode"])
     for _wp in ("gpt", "claude"):
@@ -2078,8 +2113,14 @@ async def ext_settings(req: Request):
                 ENGINE._load_accounts_cache()
                 await asyncio.to_thread(ENGINE.wake, not bool(S.settings.get("hidden_browser", True)))
     elif ("hidden_browser" in data and bool(S.settings["hidden_browser"]) != prev_hidden) or \
-       ("low_ram" in data and bool(S.settings["low_ram"]) != prev_low_ram):
-        asyncio.create_task(ensure_bot_browser(hidden=bool(S.settings["hidden_browser"]), force_restart=True))
+       ("low_ram" in data and bool(S.settings["low_ram"]) != prev_low_ram) or \
+       ("ram_profile" in data):
+        eng_now = active_engine()
+        if eng_now is not None:
+            if bool(S.settings.get("low_ram", True)):
+                asyncio.create_task(asyncio.to_thread(eng_now._trim_idle_workers, None))
+        else:
+            asyncio.create_task(ensure_bot_browser(hidden=bool(S.settings["hidden_browser"]), force_restart=True))
     if "lan_access" in data and bool(S.settings["lan_access"]) != prev_lan and callable(_rebind_callback):
         asyncio.get_running_loop().call_later(0.15, _rebind_callback)
     if isinstance(data.get("slots"), list):
@@ -4472,7 +4513,9 @@ _GPT_UPSELL_RE = re.compile(
 
 _GPT_UPSELL_LINE = re.compile(
     r"(Tingkatkan paket|Tingkatkan ke (?:Plus|Pro|Go)|versi gratis|ChatGPT mungkin melupakan detail|Upgrade (?:to|your plan)|"
-    r"free (?:version|plan) of ChatGPT|may forget details discussed earlier)", re.I)
+    r"free (?:version|plan) of ChatGPT|may forget details discussed earlier|"
+    r"Is this conversation helpful so far\?|ChatGPT can make mistakes|Claude can make mistakes|"
+    r"ChatGPT dapat membuat kesalahan|Claude dapat membuat kesalahan)", re.I)
 _GPT_BARE_BLOCK = re.compile(r"(?m)^[ \t]*(tool_call|json)[ \t]*(?:Salin kode|Copy code|Salin)?[ \t]*\n(?=[ \t]*\{)")
 
 
@@ -5559,6 +5602,12 @@ async def _generate_web(
         raise RuntimeError(last_err)
 
     text = _strip_gpt_upsell(res.get("text") or "")
+    thinking_txt = str(res.get("thinking") or "").strip()
+    if used_acct in accounts:
+        accounts[used_acct]["last_thinking_chars"] = len(thinking_txt)
+        accounts[used_acct]["last_model_used"] = model
+    if thinking_txt:
+        log(f"{pfx}{used_acct} thinking={len(thinking_txt)} kar")
     media_items = res.get("media") or []
     ext_names = {(t.get("function") or t).get("name") for t in (tools or [])} if allow_tools else set()
     # same internal tool set as Gemini: local PC tools / Obsidian skills run inside the bridge
@@ -5807,18 +5856,68 @@ async def health():
     }
 
 
+@app.get("/ram/stats")
+async def ram_stats_get(req: Request):
+    if not _is_ui_or_ext(req):
+        return JSONResponse(status_code=403, content={"error": "forbidden"})
+    eng = active_engine()
+    bd = await asyncio.to_thread(_wv_ram_breakdown, eng, True)
+    return {
+        "ok": True,
+        "ram_profile": str(S.settings.get("ram_profile", "eco")),
+        "low_ram": bool(S.settings.get("low_ram", True)),
+        "ram_limit_mb": int(S.settings.get("ram_limit_mb", 600) or 0),
+        "park_after_s": int(S.settings.get("park_after_s", 0) or 0),
+        "breakdown": bd,
+        "stats": S.ram_stats,
+    }
+
+
+@app.post("/ram/trim")
+async def ram_trim_now(req: Request):
+    if not _is_ui_or_ext(req):
+        return JSONResponse(status_code=403, content={"error": "forbidden"})
+    try:
+        body = await req.json()
+    except Exception:
+        body = {}
+    deep = bool(body.get("deep", False))
+    eng = active_engine()
+    before = (await asyncio.to_thread(_wv_ram_breakdown, eng, True)).get("total_mb", 0.0)
+    cache_freed = 0.0
+    if eng is not None:
+        await asyncio.to_thread(eng._trim_idle_workers, None, True)
+        import wvengine as _wve
+        cache_freed = await asyncio.to_thread(_wve.prune_webview_caches, HERE, deep)
+        await asyncio.to_thread(_wve.trim_process_ws, True)
+    else:
+        import gc as _gc
+        _gc.collect()
+    after = (await asyncio.to_thread(_wv_ram_breakdown, eng, True)).get("total_mb", 0.0)
+    freed = _record_ram_trim(before, after)
+    log(f"ram: pembersihan manual (deep={deep}): {before:.1f} -> {after:.1f} MB (-{freed:.1f} MB, cache -{cache_freed:.1f} MB)")
+    return {"ok": True, "before_mb": before, "after_mb": after, "freed_mb": freed, "cache_freed_mb": cache_freed, "stats": S.ram_stats}
+
+
 @app.get("/diagnostics")
 async def diagnostics(req: Request):
     if not _is_ui_or_ext(req):
         return JSONResponse(status_code=403, content={"error": "forbidden"})
     now = time.time()
     log_path = HERE / "bridge.log"
+    eng = active_engine()
     return {
         "ok": True,
-        "engine": "webview2" if active_engine() is not None else "brave",
+        "engine": "webview2" if eng is not None else "brave",
         "extension_online": ext_online(),
         "convs_cached": len(S.convs),
         "bridge_log_bytes": log_path.stat().st_size if log_path.exists() else 0,
+        "ram": {
+            "profile": str(S.settings.get("ram_profile", "eco")),
+            "low_ram": bool(S.settings.get("low_ram", True)),
+            "breakdown": _wv_ram_breakdown(eng),
+            "stats": S.ram_stats,
+        },
         "providers": {
             "gemini": {"slots": slots(), "running": list(S.running.keys()), "cooldown": {k: round(v - now, 1) for k, v in S.cooldown.items() if v > now}},
             "chatgpt": {"slots": web_slots("gpt"), "running": list(S.gpt_running.keys()), "cooldown": {k: round(v - now, 1) for k, v in S.gpt_cooldown.items() if v > now}},
