@@ -5792,15 +5792,19 @@ function gptState(a) {
   return "offline";
 }
 
-// ChatGPT Web tidak memberi angka kuota: ring = ketersediaan akun (turun saat jeda limit)
+// ChatGPT Web tidak memberi angka kuota resmi: ring = estimasi sisa sesi dari pemakaian + jeda limit
 function gptRing(a) {
-  const pct = !a.logged_in ? 0 : a.cooldown_s > 0 ? Math.max(5, 100 - Math.round(a.cooldown_s / 18)) : 100;
+  const st = a.stats || {};
+  const okN = Number(st.ok || 0);
+  const isPaid = ["plus", "pro", "team", "enterprise"].includes(String(a.tier || "").toLowerCase());
+  const usedPct = Math.min(92, Math.round(okN * (isPaid ? 1 : 2.5)));
+  const pct = !a.logged_in ? 0 : a.cooldown_s > 0 ? Math.max(5, 100 - Math.round(a.cooldown_s / 18)) : Math.max(8, 100 - usedPct);
   const cls = !a.logged_in ? "q-none" : pct > 50 ? "q-good" : pct > 20 ? "q-mid" : "q-low";
   const tip = !a.logged_in
     ? "Belum login ChatGPT"
     : a.cooldown_s > 0
       ? `Jeda limit, siap lagi ±${fmtDur(a.cooldown_s)}`
-      : "Siap dipakai (ChatGPT Web tidak menampilkan angka kuota)";
+      : `Estimasi sisa sesi ~${pct}% (${okN} job ok · ${fmtK(Number(st.chars_out || 0))} kar)\nChatGPT Web tidak memberi angka kuota resmi`;
   const r = 9, c = 2 * Math.PI * r;
   const off = c * (1 - pct / 100);
   return `<span class="qring ${cls}" role="button" data-gpt-ring="${Number(a.index || 0)}" data-tip="${esc(tip + "\nKlik untuk cek ulang akun")}">
@@ -6350,15 +6354,19 @@ function claudeState(a) {
   return "offline";
 }
 
-// Claude Web tidak memberi angka kuota: ring = ketersediaan akun (turun saat jeda limit)
+// Claude Web tidak memberi angka kuota resmi: ring = estimasi sisa sesi dari pemakaian + jeda limit
 function claudeRing(a) {
-  const pct = !a.logged_in ? 0 : a.cooldown_s > 0 ? Math.max(5, 100 - Math.round(a.cooldown_s / 18)) : 100;
+  const st = a.stats || {};
+  const okN = Number(st.ok || 0);
+  const isPaid = ["pro", "max", "team", "enterprise"].includes(String(a.tier || "").toLowerCase());
+  const usedPct = Math.min(92, Math.round(okN * (isPaid ? 1.2 : 3)));
+  const pct = !a.logged_in ? 0 : a.cooldown_s > 0 ? Math.max(5, 100 - Math.round(a.cooldown_s / 18)) : Math.max(8, 100 - usedPct);
   const cls = !a.logged_in ? "q-none" : pct > 50 ? "q-good" : pct > 20 ? "q-mid" : "q-low";
   const tip = !a.logged_in
     ? "Belum login Claude"
     : a.cooldown_s > 0
       ? `Jeda limit, siap lagi ±${fmtDur(a.cooldown_s)}`
-      : "Siap dipakai (Claude Web tidak menampilkan angka kuota)";
+      : `Estimasi sisa sesi ~${pct}% (${okN} job ok · ${fmtK(Number(st.chars_out || 0))} kar)\nClaude Web tidak memberi angka kuota resmi`;
   const r = 9, c = 2 * Math.PI * r;
   const off = c * (1 - pct / 100);
   return `<span class="qring ${cls}" role="button" data-claude-ring="${Number(a.index || 0)}" data-tip="${esc(tip + "\nKlik untuk cek ulang akun")}">

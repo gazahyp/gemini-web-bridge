@@ -354,15 +354,22 @@
           await sleep(400);
           const match = menuItems().find((it) => needles.some((n) => (it.innerText || "").toLowerCase().includes(n)));
           if (match) {
+            const isDis = match.disabled || match.getAttribute("aria-disabled") === "true" || /upgrade|pro|max|locked|terkunci/i.test(match.innerText || "");
+            if (isDis) {
+              closeMenu();
+              return { ok: false, error: `Model ${want} tidak tersedia di akun Anda` };
+            }
             realClick(match);
             await sleep(300);
           } else {
             closeMenu();
+            return { ok: false, error: `Model ${want} tidak tersedia di akun Anda` };
           }
         }
       }
     }
     if (modeObj?.effort) await ensureExtendedThinking(modeObj.effort);
+    return { ok: true };
   }
 
   function getAssistantEls() {
@@ -492,7 +499,11 @@
     }
 
     const beforeMsgs = getAssistantEls().length;
-    if (msg.mode) { tr("memilih model"); await selectModel(msg.mode); }
+    if (msg.mode) {
+      tr("memilih model");
+      const mRes = await selectModel(msg.mode);
+      if (mRes && mRes.ok === false) return { ok: false, error: mRes.error || "Model tidak tersedia di akun Anda" };
+    }
     if (Array.isArray(msg.images) && msg.images.length) {
       tr("mengunggah lampiran");
       await attachFiles(msg.images);

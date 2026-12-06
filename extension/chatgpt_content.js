@@ -439,16 +439,23 @@
             return needles.some((n) => txt.includes(n));
           });
           if (match) {
+            const isDis = match.disabled || match.getAttribute("aria-disabled") === "true" || /upgrade|plus|pro|locked|terkunci/i.test(match.innerText || "");
+            if (isDis) {
+              document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+              return { ok: false, error: `Model ${want} tidak tersedia di akun Anda` };
+            }
             realClick(match);
             await sleep(250);
           } else {
             document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
             document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+            return { ok: false, error: `Model ${want} tidak tersedia di akun Anda` };
           }
         }
       }
     }
     if (modeObj?.effort) await selectEffort(modeObj.effort);
+    return { ok: true };
   }
 
   function extractAssistantText(msgEl) {
@@ -596,7 +603,10 @@
 
     const beforeMsgs = getAssistantEls().length;
     tr("memilih model");
-    if (msg.mode) await selectModel(msg.mode);
+    if (msg.mode) {
+      const mRes = await selectModel(msg.mode);
+      if (mRes && mRes.ok === false) return { ok: false, error: mRes.error || "Model tidak tersedia di akun Anda" };
+    }
 
     if (Array.isArray(msg.images) && msg.images.length) {
       tr("mengunggah lampiran");
