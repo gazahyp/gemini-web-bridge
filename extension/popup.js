@@ -5702,13 +5702,14 @@ function applyProviderTab(prov) {
     let visIdx = 0;
     document.querySelectorAll("#providerTabs ~ section, #providerTabs ~ footer").forEach((el) => {
       if (!el.hidden && getComputedStyle(el).display !== "none") {
+        el.classList.toggle("prov-alt", visIdx % 2 === 1);
         el.style.setProperty("--prov-i", String(Math.min(visIdx++, 8)));
       }
     });
     void document.body.offsetWidth;
     document.body.classList.add("prov-anim", dirCls);
     clearTimeout(window.__provAnimT);
-    window.__provAnimT = setTimeout(() => document.body.classList.remove("prov-anim", "prov-next", "prov-prev"), 650);
+    window.__provAnimT = setTimeout(() => document.body.classList.remove("prov-anim", "prov-next", "prov-prev"), 700);
   }
   if (changed && typeof state === "object" && state) {
     try { render(); } catch (_) {}

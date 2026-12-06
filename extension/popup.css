@@ -3435,30 +3435,34 @@ body {
 .win-close:hover {
   transform: scale(1.08);
 }
-/* Smooth directional horizontal slide when switching AI providers */
-@keyframes provSlideNext {
-  0% { opacity: 0; transform: translateX(52px); }
+/* Smooth alternating left/right horizontal slide when switching AI providers */
+@keyframes provSlideFromRight {
+  0% { opacity: 0; transform: translateX(54px); }
   100% { opacity: 1; transform: translateX(0); }
 }
-@keyframes provSlidePrev {
-  0% { opacity: 0; transform: translateX(-52px); }
+@keyframes provSlideFromLeft {
+  0% { opacity: 0; transform: translateX(-54px); }
   100% { opacity: 1; transform: translateX(0); }
 }
 body.prov-anim #providerTabs ~ section:not([hidden]),
 body.prov-anim #providerTabs ~ footer {
   will-change: transform, opacity;
-  animation-duration: .42s;
+  animation-duration: .44s;
   animation-timing-function: cubic-bezier(.22, 1, .36, 1);
   animation-fill-mode: both;
-  animation-delay: calc(var(--prov-i, 0) * 24ms);
+  animation-delay: calc(var(--prov-i, 0) * 28ms);
 }
-body.prov-anim.prov-next #providerTabs ~ section:not([hidden]),
-body.prov-anim.prov-next #providerTabs ~ footer {
-  animation-name: provSlideNext;
+body.prov-anim.prov-next #providerTabs ~ section:not([hidden]):not(.prov-alt),
+body.prov-anim.prov-next #providerTabs ~ footer:not(.prov-alt),
+body.prov-anim.prov-prev #providerTabs ~ section:not([hidden]).prov-alt,
+body.prov-anim.prov-prev #providerTabs ~ footer.prov-alt {
+  animation-name: provSlideFromRight;
 }
-body.prov-anim.prov-prev #providerTabs ~ section:not([hidden]),
-body.prov-anim.prov-prev #providerTabs ~ footer {
-  animation-name: provSlidePrev;
+body.prov-anim.prov-next #providerTabs ~ section:not([hidden]).prov-alt,
+body.prov-anim.prov-next #providerTabs ~ footer.prov-alt,
+body.prov-anim.prov-prev #providerTabs ~ section:not([hidden]):not(.prov-alt),
+body.prov-anim.prov-prev #providerTabs ~ footer:not(.prov-alt) {
+  animation-name: provSlideFromLeft;
 }
 
 /* UI/UX Polish Pack */
