@@ -29,6 +29,10 @@ Gunakan akun **Google Gemini**, **ChatGPT**, dan **Claude Web** langsung dari **
 
 <img src="docs/hero-showcase.png" alt="AI Web Bridge v3.0.4 Showcase" width="100%" />
 
+<p>
+  <a href="docs/ai-web-bridge-v3.0.4-ad.mp4">🎬 Tonton / Unduh Video Promo AI Web Bridge v3.0.4 (.mp4)</a>
+</p>
+
 </div>
 
 ---
