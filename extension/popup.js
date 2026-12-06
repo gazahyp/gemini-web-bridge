@@ -28,7 +28,7 @@ let lastBootAcctsKey = "";
 // Keep looping CSS spinners/pulses phase-locked to document timeline so DOM updates never stutter
 function syncSpinners(root = document) {
   if (!root?.querySelectorAll) return;
-  for (const el of root.querySelectorAll(".spin, .boot-step.active .boot-dot, .b-loading, .st-busy .avatar i, .skel-av, .skel-line, .proc-bar span, .acct-name-fx, .tier-pill, .avatar")) {
+  for (const el of root.querySelectorAll(".spin, .qring.q-reloading svg, .boot-step.active .boot-dot, .b-loading, .st-busy .avatar i, .skel-av, .skel-line, .proc-bar span, .acct-name-fx, .tier-pill, .avatar")) {
     let anims = [];
     try { anims = el.getAnimations?.({ subtree: true }) || []; } catch (_) { anims = el.getAnimations?.() || []; }
     for (const a of anims) {
@@ -187,7 +187,8 @@ function ring(q) {
   const v = quotaView(q);
   const r = 9, c = 2 * Math.PI * r;
   const off = c * (1 - Math.min(100, Math.max(0, v.pct)) / 100);
-  return `<span class="qring ${v.cls}" role="button" data-tip="${esc(v.tip + "\nKlik untuk muat ulang kuota")}">
+  const relCls = quotaReloading ? " q-reloading" : "";
+  return `<span class="qring ${v.cls}${relCls}" role="button" data-tip="${esc(v.tip + "\nKlik untuk muat ulang kuota")}">
     <svg viewBox="0 0 24 24"><circle class="qbg" cx="12" cy="12" r="${r}"/><circle class="qfg" cx="12" cy="12" r="${r}" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}"/></svg>
     <b>${esc(v.num)}</b></span>`;
 }
@@ -1946,20 +1947,27 @@ async function loadQrSvg() {
 let fastPollTimer = 0;
 let lastExpiredQuotaKick = 0;
 let lastManualQuotaKick = 0;
+let quotaReloading = false;
 // klik ring kuota = baca ulang kuota/token semua akun (tanpa matikan-nyalakan akun)
 async function reloadQuota(ringEl) {
   if (!state?.extension_online || state?.browser_sleeping) { toast("Browser sedang tidur — bangunkan dulu untuk cek kuota"); return; }
   if (Date.now() - lastManualQuotaKick < 4000) return;
   lastManualQuotaKick = Date.now();
   lastExpiredQuotaKick = Date.now();
+  quotaReloading = true;
   document.querySelectorAll("#accounts .qring").forEach((r) => r.classList.add("q-reloading"));
+  syncSpinners($("#accounts"));
   toast("Memperbarui kuota akun…");
-  await sendExt({ type: "GWB_REGISTER", fresh: true });
-  for (let i = 0; i < 6; i++) {
-    await new Promise((res) => setTimeout(res, 700));
-    await refresh();
+  try {
+    await sendExt({ type: "GWB_REGISTER", fresh: true });
+    for (let i = 0; i < 6; i++) {
+      await new Promise((res) => setTimeout(res, 700));
+      await refresh();
+    }
+  } finally {
+    quotaReloading = false;
+    document.querySelectorAll("#accounts .qring.q-reloading").forEach((r) => r.classList.remove("q-reloading"));
   }
-  document.querySelectorAll("#accounts .qring.q-reloading").forEach((r) => r.classList.remove("q-reloading"));
 }
 async function refresh() {
   if (updatingNow || updateDoneHold) return;
