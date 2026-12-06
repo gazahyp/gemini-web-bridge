@@ -15,20 +15,15 @@
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
 body {
-  margin: 0 auto; width: 100%; min-width: 360px; max-width: 440px; padding: 12px; background: var(--bg); color: var(--fg);
+  margin: 0 auto; width: 100%; min-width: 340px; max-width: 440px; padding: 12px; background: var(--bg); color: var(--fg);
   font: 13px/1.4 "Segoe UI", system-ui, sans-serif;
 }
-header {
-  display: flex; align-items: center; gap: 10px; margin: -12px -12px 10px; padding: 10px 12px;
-  position: sticky; top: 0; z-index: 95;
-  background: rgba(15, 17, 23, .82); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-  border-bottom: 1px solid rgba(255, 255, 255, .05);
-}
-.logo { width: 36px; height: 36px; }
-.title { flex: 1; }
-h1 { margin: 0; font-size: 15px; font-weight: 650; background: var(--grad); -webkit-background-clip: text; color: transparent; }
-.sub { color: var(--muted); font-size: 11px; }
-.pill { font-size: 11px; padding: 3px 9px; border-radius: 99px; background: var(--card2); color: var(--muted); white-space: nowrap; }
+header { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+.logo { width: 30px; height: 30px; flex: none; }
+.title { flex: 1; min-width: 0; }
+h1 { margin: 0; font-size: 14px; font-weight: 650; background: var(--grad); -webkit-background-clip: text; color: transparent; white-space: nowrap; }
+.sub { color: var(--muted); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pill { font-size: 10.5px; padding: 3px 7px; border-radius: 99px; background: var(--card2); color: var(--muted); white-space: nowrap; flex: none; }
 .pill.on { background: rgba(52,195,143,.15); color: var(--green); }
 .pill.off { background: rgba(239,91,107,.15); color: var(--red); }
 
@@ -3547,8 +3542,13 @@ textarea:focus-visible {
   background: #edf1f8;
 }
 .theme-btn {
-  font-size: 13px;
+  font-size: 12px;
   line-height: 1;
+}
+.win-actions { gap: 4px; flex: none; }
+.win-btn, .win-close { width: 24px; height: 24px; }
+.scroll-top-btn {
+  width: 28px; height: 28px; right: 16px; bottom: 12px; font-size: 13px;
 }
 
 /* Mini Telemetry Bar */
