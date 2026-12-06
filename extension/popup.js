@@ -5701,7 +5701,7 @@ function applyProviderTab(prov) {
     const dirCls = order.indexOf(next) >= order.indexOf(prev) ? "prov-next" : "prov-prev";
     document.body.classList.remove("prov-anim", "prov-next", "prov-prev");
     let visIdx = 0;
-    const animSel = "#providerTabs ~ section:not(#gptPanel):not(#claudePanel), #gptPanel:not([hidden]) > *, #claudePanel:not([hidden]) > *, #providerTabs ~ footer";
+    const animSel = "#providerTabs ~ section.card, #accounts > .card, #gptPanel:not([hidden]) > .card, #gptPanel:not([hidden]) > .gpt-note, #gptPanel:not([hidden]) #gptAccounts > .card, #claudePanel:not([hidden]) > .card, #claudePanel:not([hidden]) > .claude-note, #claudePanel:not([hidden]) #claudeAccounts > .card, #providerTabs ~ footer";
     document.querySelectorAll(animSel).forEach((el) => {
       if (!el.hidden && getComputedStyle(el).display !== "none") {
         el.classList.toggle("prov-alt", visIdx % 2 === 1);
@@ -6967,7 +6967,7 @@ document.addEventListener("pointerdown", (ev) => {
 
 // Scroll-driven smooth appear / disappear (layout-based, zero flicker)
 (() => {
-  const sel = "#providerTabs ~ section:not(#gptPanel):not(#claudePanel), #gptPanel > *, #claudePanel > *, #providerTabs ~ footer";
+  const sel = "#providerTabs ~ section.card, #accounts > .card, #gptPanel:not([hidden]) > .card, #gptPanel:not([hidden]) > .gpt-note, #gptPanel:not([hidden]) #gptAccounts > .card, #claudePanel:not([hidden]) > .card, #claudePanel:not([hidden]) > .claude-note, #claudePanel:not([hidden]) #claudeAccounts > .card, #providerTabs ~ footer";
   const layoutTop = (el) => {
     let y = 0, cur = el;
     while (cur && cur !== document.body) { y += cur.offsetTop; cur = cur.offsetParent; }
