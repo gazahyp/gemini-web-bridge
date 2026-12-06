@@ -4969,7 +4969,7 @@ window.addEventListener("focus", () => { refresh(); });
 
 
 // ---------- Gemini chat sessions (list + delete) — its own sheet, independent of render()
-const chatSheet = { acct: null, chats: [], sel: new Set(), unlocked: new Set(), q: "", busy: false, confirm: null, err: "", del: null };
+const chatSheet = { acct: null, provider: "gemini", chats: [], sel: new Set(), unlocked: new Set(), q: "", filter: "all", sort: "recent", busy: false, confirm: null, err: "", del: null };
 
 function fmtAgo(ts) {
   if (!ts) return "";
@@ -4982,16 +4982,16 @@ function fmtAgo(ts) {
 }
 
 async function openChats(i, prov = "gemini") {
-  Object.assign(chatSheet, { provider: prov, acct: i, chats: [], sel: new Set(), unlocked: new Set(), q: "", busy: true, confirm: null, err: "" });
+  Object.assign(chatSheet, { provider: prov, acct: i, chats: [], sel: new Set(), unlocked: new Set(), q: "", filter: "all", sort: "recent", busy: true, confirm: null, err: "" });
   drawChats();
   try {
     const action = prov === "chatgpt" ? "gpt_list_chats" : (prov === "claude" ? "claude_list_chats" : "list_chats");
-    const r = await api("/ext/action", { action, account: i });
+    const r = await api("/ext/action", { action, account: i, limit: 200 });
     chatSheet.chats = r.chats || [];
     chatSheet.err = r.ok === false ? (r.error || "gagal membaca daftar chat") : "";
   } catch (_) { chatSheet.err = "server bridge mati"; }
   chatSheet.busy = false;
-  drawChats();
+  if (chatSheet.acct === i) drawChats();
 }
 
 function closeChats() {
@@ -5005,7 +5005,17 @@ function closeChats() {
 
 function visibleChats() {
   const q = chatSheet.q.trim().toLowerCase();
-  return q ? chatSheet.chats.filter((c) => c.title.toLowerCase().includes(q)) : chatSheet.chats;
+  const f = chatSheet.filter || "all";
+  let arr = chatSheet.chats.filter((c) => {
+    if (q && !(c.title || "").toLowerCase().includes(q)) return false;
+    if (f === "bridge" && !c.bridge) return false;
+    if (f === "in_use" && !c.in_use) return false;
+    return true;
+  });
+  if (chatSheet.sort === "az") {
+    arr = [...arr].sort((a, b) => String(a.title || "").localeCompare(String(b.title || ""), "id"));
+  }
+  return arr;
 }
 
 function drawChats() {
@@ -5037,7 +5047,7 @@ function drawChats() {
     ? (typeof labelOf === "function" ? labelOf(i) : `akun ${i}`)
     : (provAcct?.email || provAcct?.name || `${provLabel} #${Number(i) + 1}`);
   const isLocked = (c) => !!c?.in_use && !chatSheet.unlocked?.has(c.cid);
-  const isDeletable = (c) => isGem && !isLocked(c);
+  const isDeletable = (c) => !isLocked(c);
   chatSheet.chats.forEach((c) => { if (!isDeletable(c)) chatSheet.sel.delete(c.cid); });
   const list = visibleChats();
   const delList = list.filter(isDeletable);
@@ -5055,51 +5065,59 @@ function drawChats() {
   const confirmBtn = (key, label, n, cls = "") => chatSheet.confirm === key
     ? `<button class="cs-danger sure ${cls}" data-cs="do-${key}" ${chatSheet.busy ? "disabled" : ""}>${icon("alert")}Yakin hapus ${n}?</button>`
     : `<button class="cs-danger ${cls}" data-cs="ask-${key}" ${!n || chatSheet.busy ? "disabled" : ""}>${icon("trash")}${label}${n ? ` (${n})` : ""}</button>`;
+  const chatUrlOf = (c) => c.url || (prov === "chatgpt" ? `https://chatgpt.com/c/${c.cid}` : prov === "claude" ? `https://claude.ai/chat/${c.cid}` : `https://gemini.google.com/u/${i}/app/${String(c.cid || "").replace(/^c_/, "")}`);
   el.querySelector(".cs-panel").innerHTML = `
     <div class="cs-head">
-      <div class="cs-title"><span class="cs-badge">${icon("chat")}</span><div><b>Sesi ${provLabel}</b><small>${esc(name)} · ${loading ? "memuat…" : `${chatSheet.chats.length} chat${nInUse ? ` · ${nInUse} dipakai` : ""}`}</small></div></div>
-      <button class="cs-x" data-cs="close" data-tip="Tutup">${icon("x")}</button>
+      <div class="cs-title"><span class="cs-badge">${icon("chat")}</span><div><b>Sesi ${provLabel}</b><small>${esc(name)} · ${loading ? "memuat…" : `${chatSheet.chats.length} chat${nBridge ? ` · ${nBridge} bridge` : ""}${nInUse ? ` · ${nInUse} dipakai` : ""}`}</small></div></div>
+      <div class="cs-head-acts">
+        <button class="cs-ghost sm" data-cs="new-chat" data-tip="Buka chat baru ${provLabel}" ${chatSheet.busy ? "disabled" : ""}>+ Baru</button>
+        <button class="cs-x" data-cs="close" data-tip="Tutup">${icon("x")}</button>
+      </div>
     </div>
     <div class="cs-tools">
       <input id="csSearch" placeholder="Cari judul chat…" value="${esc(chatSheet.q)}" ${loading ? "disabled" : ""}/>
+      <button class="cs-ghost" data-cs="sort" data-tip="Urutkan: ${chatSheet.sort === "az" ? "A-Z" : "Terbaru"}" ${loading ? "disabled" : ""}>${chatSheet.sort === "az" ? "A-Z" : "Baru"}</button>
       <button class="cs-ghost" data-cs="refresh" data-tip="Muat ulang" ${chatSheet.busy ? "disabled" : ""}>${icon("refresh", chatSheet.busy ? "spin" : "")}</button>
     </div>
-    ${isGem ? `<div class="cs-sel">
+    <div class="cs-filters">
+      <button type="button" class="cs-fchip ${chatSheet.filter === "all" ? "on" : ""}" data-cs="filter" data-f="all">Semua (${chatSheet.chats.length})</button>
+      <button type="button" class="cs-fchip ${chatSheet.filter === "bridge" ? "on" : ""}" data-cs="filter" data-f="bridge">Bridge (${nBridge})</button>
+      <button type="button" class="cs-fchip ${chatSheet.filter === "in_use" ? "on" : ""}" data-cs="filter" data-f="in_use">Dipakai (${nInUse})</button>
+    </div>
+    <div class="cs-sel">
       <label><input type="checkbox" data-cs="all" ${allVis ? "checked" : ""} ${!delList.length ? "disabled" : ""}/> Pilih ${chatSheet.q ? "hasil cari" : "semua"}</label>
       <div class="cs-sel-acts">
         ${nInUse ? `<button class="cs-link" data-cs="unlock-toggle">${allInUseUnlocked ? `Kunci lagi (${nInUse})` : `Buka kunci (${nInUse - nUnlocked})`}</button>` : ""}
         <button class="cs-link" data-cs="pick-bridge" ${!nBridge ? "disabled" : ""}>Buatan bridge (${nBridge})</button>
       </div>
-    </div>` : ""}
+    </div>
     <div class="cs-list">
-      ${chatSheet.err ? `<div class="cs-empty err">${icon("alert")} ${esc(chatSheet.err)}</div>` : ""}
+      ${chatSheet.err ? `<div class="cs-empty err">${icon("alert")} ${esc(chatSheet.err)} <button type="button" class="cs-link" data-cs="refresh">Coba lagi</button></div>` : ""}
       ${loading ? `<div class="cs-empty">${icon("loader", "spin")} Membaca riwayat chat…</div>` : ""}
-      ${!chatSheet.busy && !chatSheet.err && !list.length ? `<div class="cs-empty">${chatSheet.q ? "Tidak ada yang cocok" : "Belum ada chat"}</div>` : ""}
-      ${list.map((c) => !isGem ? `
-        <div class="cs-item" data-cs="open-url" data-url="${esc(c.url || "")}" style="cursor:pointer" data-tip="Klik untuk membuka sesi ini di tab ${provLabel}">
-          <span class="cs-t"><b>${esc(c.title)}</b><small>${esc(c.cid || "")}</small></span>
-          <span class="cs-unlock-pill">${icon("link")}Buka</span>
-        </div>` : (isLocked(c) ? `
+      ${!chatSheet.busy && !chatSheet.err && !list.length ? `<div class="cs-empty">${chatSheet.q || chatSheet.filter !== "all" ? "Tidak ada yang cocok" : "Belum ada chat"}</div>` : ""}
+      ${list.map((c) => isLocked(c) ? `
         <div class="cs-item locked" data-cs="unlock" data-ucid="${esc(c.cid)}" data-tip="Sesi sedang dipakai — klik untuk buka kunci agar bisa dipilih">
           <span class="cs-lock">${icon("lock")}</span>
-          <span class="cs-t"><b>${esc(c.title)}</b><small>${c.pinned ? `${icon("pin")} disematkan · ` : ""}${fmtAgo(c.ts)}${c.bridge ? ` <em>bridge</em>` : ""}<em class="live">sedang dipakai</em></small></span>
+          <span class="cs-t"><b>${esc(c.title)}</b><small>${c.pinned ? `${icon("pin")} disematkan · ` : ""}${c.ts ? fmtAgo(c.ts) : provLabel}${c.bridge ? ` <em>bridge</em>` : ""}<em class="live">sedang dipakai</em></small></span>
+          <button type="button" class="cs-open-btn" data-cs="open-url" data-url="${esc(chatUrlOf(c))}" data-tip="Buka di tab ${provLabel}">${icon("link")}</button>
           <span class="cs-unlock-pill">${icon("unlock")}Buka</span>
         </div>` : `
         <label class="cs-item ${chatSheet.sel.has(c.cid) ? "on" : ""} ${c.in_use ? "unlocked-live" : ""} ${chatSheet.del?.pending.has(c.cid) ? "deleting" : ""}">
           ${chatSheet.del?.pending.has(c.cid) ? `<span class="cs-spin">${icon("loader", "spin")}</span>` : `<input type="checkbox" data-cid="${esc(c.cid)}" ${chatSheet.sel.has(c.cid) ? "checked" : ""} ${chatSheet.busy ? "disabled" : ""}/>`}
-          <span class="cs-t"><b>${esc(c.title)}</b><small>${c.pinned ? `${icon("pin")} disematkan · ` : ""}${fmtAgo(c.ts)}${c.bridge ? ` <em>bridge</em>` : ""}${c.in_use ? `<em class="live">sedang dipakai</em>` : ""}</small></span>
+          <span class="cs-t"><b>${esc(c.title)}</b><small>${c.pinned ? `${icon("pin")} disematkan · ` : ""}${c.ts ? fmtAgo(c.ts) : provLabel}${c.bridge ? ` <em>bridge</em>` : ""}${c.in_use ? `<em class="live">sedang dipakai</em>` : ""}</small></span>
+          <button type="button" class="cs-open-btn" data-cs="open-url" data-url="${esc(chatUrlOf(c))}" data-tip="Buka di tab ${provLabel}">${icon("link")}</button>
           ${c.in_use ? `<button type="button" class="cs-relock" data-cs="relock" data-ucid="${esc(c.cid)}" data-tip="Kunci kembali sesi ini" aria-label="Kunci kembali">${icon("unlock")}</button>` : ""}
-        </label>`)).join("")}
+        </label>`).join("")}
     </div>
     <div class="cs-foot">
-      ${!isGem ? `<small style="opacity:.75">Klik salah satu sesi untuk membuka di tab ${provLabel}</small>` : (chatSheet.del ? (() => {
+      ${chatSheet.del ? (() => {
         const d = chatSheet.del, pct = d.total ? Math.round((d.done + d.fail) / d.total * 100) : 0;
         return `<div class="cs-prog">
           <div class="cs-prog-top">${icon("loader", "spin")}<span>Menghapus <b>${d.done + d.fail}</b> / ${d.total} chat${d.fail ? ` · <em>${d.fail} gagal</em>` : ""}</span><span class="cs-pct">${pct}%</span></div>
           <div class="cs-bar"><i style="width:${pct}%"></i></div>
         </div>`;
       })() : `${confirmBtn("sel", "Hapus", nSel)}
-      ${confirmBtn("bridge", "Buatan bridge", nBridge, "soft")}`)}
+      ${confirmBtn("bridge", "Buatan bridge", nBridge, "soft")}`}
     </div>`;
   el.querySelector(".cs-list").scrollTop = scrollTop;
   if (focusSearch) {
@@ -5117,12 +5135,32 @@ async function onChatsClick(ev) {
   if (a === "close") return closeChats();
   if (a === "refresh") return openChats(chatSheet.acct, chatSheet.provider || "gemini");
   if (a === "open-url") {
+    ev.preventDefault();
     const url = t.dataset.url;
     const prov = chatSheet.provider || "gemini";
-    const act = prov === "chatgpt" ? "gpt_open" : "claude_open";
+    const act = prov === "chatgpt" ? "gpt_open" : (prov === "claude" ? "claude_open" : "open");
     const acct = chatSheet.acct;
     closeChats();
-    if (url) await api("/ext/action", { action: act, account: acct, url });
+    if (url) await api("/ext/action", { action: act, account: acct, url, focus: true });
+    return;
+  }
+  if (a === "new-chat") {
+    const prov = chatSheet.provider || "gemini";
+    const act = prov === "chatgpt" ? "gpt_open" : (prov === "claude" ? "claude_open" : "open");
+    const url = prov === "chatgpt" ? "https://chatgpt.com/" : (prov === "claude" ? "https://claude.ai/new" : `https://gemini.google.com/u/${chatSheet.acct}/app`);
+    const acct = chatSheet.acct;
+    closeChats();
+    await api("/ext/action", { action: act, account: acct, url, focus: true });
+    return;
+  }
+  if (a === "filter") {
+    chatSheet.filter = t.dataset.f || "all";
+    drawChats();
+    return;
+  }
+  if (a === "sort") {
+    chatSheet.sort = chatSheet.sort === "az" ? "recent" : "az";
+    drawChats();
     return;
   }
   const isLocked = (c) => !!c?.in_use && !chatSheet.unlocked?.has(c.cid);
@@ -5183,8 +5221,10 @@ async function onChatsClick(ev) {
     for (let k = 0; k < cids.length && chatSheet.acct === acct; k += CH) {
       const part = cids.slice(k, k + CH);
       const partForce = part.filter((cid) => forceCids.includes(cid));
+      const prov = chatSheet.provider || "gemini";
+      const delAct = prov === "chatgpt" ? "gpt_delete_chats" : (prov === "claude" ? "claude_delete_chats" : "delete_chats");
       try {
-        const r = await api("/ext/action", { action: "delete_chats", account: acct, cids: part, ...(partForce.length ? { force_cids: partForce } : {}) });
+        const r = await api("/ext/action", { action: delAct, account: acct, cids: part, ...(partForce.length ? { force_cids: partForce } : {}) });
         const gone = new Set(r.deleted || []);
         const prot = new Set(r.protected || []);
         chatSheet.chats = chatSheet.chats.filter((c) => !gone.has(c.cid)).map((c) => prot.has(c.cid) ? { ...c, in_use: true } : c);

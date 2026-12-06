@@ -754,15 +754,66 @@
 
   async function listChats(limit = 200) {
     const items = [];
-    const links = document.querySelectorAll('nav a[href*="/c/"]');
-    for (const a of links) {
-      const href = a.getAttribute("href") || "";
-      const m = href.match(/\/c\/([a-z0-9-]+)/i);
-      if (!m) continue;
-      items.push({ cid: m[1], title: (a.innerText || "").trim() || "Chat", url: new URL(href, location.origin).href });
-      if (items.length >= limit) break;
+    const seen = new Set();
+    try {
+      let tok = window.__gwbAccessToken || "";
+      if (!tok) {
+        const sr = await fetch("/api/auth/session", { credentials: "include" });
+        if (sr.ok) { const sd = await sr.json(); tok = sd?.accessToken || ""; if (tok) window.__gwbAccessToken = tok; }
+      }
+      const hdrs = tok ? { Authorization: `Bearer ${tok}` } : {};
+      const r = await fetch(`/backend-api/conversations?offset=0&limit=${Math.min(100, limit)}&order=updated`, { credentials: "include", headers: hdrs });
+      if (r.ok) {
+        const d = await r.json();
+        for (const it of (Array.isArray(d?.items) ? d.items : [])) {
+          const cid = String(it?.id || "").trim();
+          if (!cid || seen.has(cid)) continue;
+          seen.add(cid);
+          const rawTs = it?.update_time || it?.create_time;
+          const ts = rawTs ? (typeof rawTs === "number" ? (rawTs > 1e12 ? rawTs / 1000 : rawTs) : Date.parse(rawTs) / 1000) : 0;
+          items.push({
+            cid,
+            title: String(it?.title || "Chat").trim(),
+            url: `${location.origin}/c/${cid}`,
+            ts: Number.isFinite(ts) ? ts : 0,
+            pinned: !!it?.is_archived ? false : !!it?.is_pinned,
+          });
+          if (items.length >= limit) break;
+        }
+      }
+    } catch (_) {}
+    if (!items.length) {
+      for (const a of document.querySelectorAll('nav a[href*="/c/"]')) {
+        const href = a.getAttribute("href") || "";
+        const m = href.match(/\/c\/([a-z0-9-]+)/i);
+        if (!m || seen.has(m[1])) continue;
+        seen.add(m[1]);
+        items.push({ cid: m[1], title: (a.innerText || "").trim() || "Chat", url: new URL(href, location.origin).href, ts: 0 });
+        if (items.length >= limit) break;
+      }
     }
     return { ok: true, chats: items };
+  }
+
+  async function deleteChats(cids = []) {
+    const deleted = [], failed = [];
+    let tok = window.__gwbAccessToken || "";
+    if (!tok) {
+      try {
+        const sr = await fetch("/api/auth/session", { credentials: "include" });
+        if (sr.ok) { const sd = await sr.json(); tok = sd?.accessToken || ""; if (tok) window.__gwbAccessToken = tok; }
+      } catch (_) {}
+    }
+    const hdrs = { "Content-Type": "application/json", ...(tok ? { Authorization: `Bearer ${tok}` } : {}) };
+    for (const cid of (Array.isArray(cids) ? cids : [])) {
+      try {
+        const r = await fetch(`/backend-api/conversation/${encodeURIComponent(cid)}`, {
+          method: "PATCH", credentials: "include", headers: hdrs, body: JSON.stringify({ is_visible: false }),
+        });
+        if (r.ok) deleted.push(cid); else failed.push(cid);
+      } catch (_) { failed.push(cid); }
+    }
+    return { ok: true, deleted, failed };
   }
 
   window.__gwbWvHandle = (msg) => {
@@ -779,6 +830,7 @@
     (async () => {
       if (msg?.type === "GWB_MODES") return await probeModes();
       if (msg?.type === "GWB_CHATS") return await listChats(msg.limit || 200);
+      if (msg?.type === "GWB_DELCHATS") return await deleteChats(msg.cids || []);
       if (msg?.type === "GWB_STOP") {
         window.__gwbStopFlag = true;
         const b = findStopButton();

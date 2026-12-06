@@ -1108,7 +1108,7 @@ class WebViewEngine:
         try:
             with self._claude_lock_for(acct):
                 show = not bool(self.server.S.settings.get("hidden_browser", True))
-                cmd = {"modes": "modes", "chats": "chats"}.get(kind, "run")
+                cmd = {"modes": "modes", "chats": "chats", "delchats": "delchats"}.get(kind, "run")
                 res = self._call_gpt_proc(acct, {
                     "id": job.get("id"),
                     "cmd": cmd,
@@ -1117,6 +1117,7 @@ class WebViewEngine:
                     "text": job.get("text") or "",
                     "mode": job.get("mode"),
                     "images": job.get("images") or [],
+                    "cids": job.get("cids") or [],
                     "limit": job.get("limit") or 200,
                     "noThoughtMs": job.get("noThoughtMs") or 65000,
                     "timeout": timeout,
@@ -2368,12 +2369,13 @@ class WebViewEngine:
                 if acct >= 1:
                     res = self._call_gpt_proc(acct, {
                         "id": job.get("id"),
-                        "cmd": {"modes": "modes", "chats": "chats"}.get(kind, "run"),
+                        "cmd": {"modes": "modes", "chats": "chats", "delchats": "delchats"}.get(kind, "run"),
                         "chatUrl": job.get("chatUrl"),
                         "newChat": bool(job.get("newChat")),
                         "text": job.get("text") or "",
                         "mode": job.get("mode"),
                         "images": job.get("images") or [],
+                        "cids": job.get("cids") or [],
                         "limit": job.get("limit") or 200,
                         "noThoughtMs": job.get("noThoughtMs") or 65000,
                         "timeout": timeout,
@@ -2384,14 +2386,16 @@ class WebViewEngine:
                     return res
                 w = self._ensure_gpt_worker(
                     acct,
-                    target_url=None if kind in ("chats", "modes") else job.get("chatUrl"),
-                    new_chat=False if kind in ("chats", "modes") else bool(job.get("newChat")),
+                    target_url=None if kind in ("chats", "modes", "delchats") else job.get("chatUrl"),
+                    new_chat=False if kind in ("chats", "modes", "delchats") else bool(job.get("newChat")),
                     show=show,
                 )
                 if kind == "modes":
                     msg = {"id": job.get("id"), "type": "GWB_MODES"}
                 elif kind == "chats":
                     msg = {"id": job.get("id"), "type": "GWB_CHATS", "limit": job.get("limit") or 200}
+                elif kind == "delchats":
+                    msg = {"id": job.get("id"), "type": "GWB_DELCHATS", "cids": job.get("cids") or []}
                 else:
                     msg = {
                         "id": job.get("id"),

@@ -360,6 +360,12 @@ class GptSlotWorker:
                     return self.call_js({"type": "GWB_CHATS", "limit": body.get("limit") or 200}, timeout=20.0)
                 except Exception as e:
                     return {"ok": False, "error": str(e)}
+            if cmd == "delchats":
+                try:
+                    self._wait_ready(timeout=30.0)
+                    return self.call_js({"type": "GWB_DELCHATS", "cids": body.get("cids") or []}, timeout=float(body.get("timeout") or 60.0))
+                except Exception as e:
+                    return {"ok": False, "error": str(e)}
         return {"ok": False, "error": f"unknown cmd: {cmd}"}
 
     def start_http(self) -> int:

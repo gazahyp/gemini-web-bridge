@@ -639,14 +639,66 @@
 
   async function listChats(limit = 200) {
     const items = [];
-    for (const a of document.querySelectorAll('a[href*="/chat/"]')) {
-      const href = a.getAttribute("href") || "";
-      const m = href.match(/\/chat\/([a-z0-9-]+)/i);
-      if (!m || items.some((x) => x.cid === m[1])) continue;
-      items.push({ cid: m[1], title: (a.innerText || "").trim() || "Chat", url: new URL(href, location.origin).href });
-      if (items.length >= limit) break;
+    const seen = new Set();
+    try {
+      const orgs = await fetchJson("/api/organizations");
+      const orgId = Array.isArray(orgs) && orgs[0]?.uuid ? orgs[0].uuid : "";
+      if (orgId) {
+        window.__gwbClaudeOrgId = orgId;
+        const convs = await fetchJson(`/api/organizations/${encodeURIComponent(orgId)}/chat_conversations`);
+        if (Array.isArray(convs)) {
+          for (const it of convs) {
+            const cid = String(it?.uuid || "").trim();
+            if (!cid || seen.has(cid)) continue;
+            seen.add(cid);
+            const rawTs = it?.updated_at || it?.created_at;
+            const ts = rawTs ? Date.parse(rawTs) / 1000 : 0;
+            items.push({
+              cid,
+              title: String(it?.name || "Chat").trim() || "Chat",
+              url: `${location.origin}/chat/${cid}`,
+              ts: Number.isFinite(ts) ? ts : 0,
+              pinned: !!it?.is_starred,
+            });
+            if (items.length >= limit) break;
+          }
+          items.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+        }
+      }
+    } catch (_) {}
+    if (!items.length) {
+      for (const a of document.querySelectorAll('a[href*="/chat/"]')) {
+        const href = a.getAttribute("href") || "";
+        const m = href.match(/\/chat\/([a-z0-9-]+)/i);
+        if (!m || seen.has(m[1])) continue;
+        seen.add(m[1]);
+        items.push({ cid: m[1], title: (a.innerText || "").trim() || "Chat", url: new URL(href, location.origin).href, ts: 0 });
+        if (items.length >= limit) break;
+      }
     }
     return { ok: true, chats: items };
+  }
+
+  async function deleteChats(cids = []) {
+    const deleted = [], failed = [];
+    let orgId = window.__gwbClaudeOrgId || "";
+    if (!orgId) {
+      try {
+        const orgs = await fetchJson("/api/organizations");
+        orgId = Array.isArray(orgs) && orgs[0]?.uuid ? orgs[0].uuid : "";
+        if (orgId) window.__gwbClaudeOrgId = orgId;
+      } catch (_) {}
+    }
+    if (!orgId) return { ok: false, deleted, failed: Array.isArray(cids) ? cids : [], error: "orgId Claude tidak ditemukan" };
+    for (const cid of (Array.isArray(cids) ? cids : [])) {
+      try {
+        const r = await fetch(`/api/organizations/${encodeURIComponent(orgId)}/chat_conversations/${encodeURIComponent(cid)}`, {
+          method: "DELETE", credentials: "include",
+        });
+        if (r.ok) deleted.push(cid); else failed.push(cid);
+      } catch (_) { failed.push(cid); }
+    }
+    return { ok: true, deleted, failed };
   }
 
   window.__gwbWvHandle = (msg) => {
@@ -661,6 +713,7 @@
     (async () => {
       if (msg?.type === "GWB_MODES") return await probeModes();
       if (msg?.type === "GWB_CHATS") return await listChats(msg.limit || 200);
+      if (msg?.type === "GWB_DELCHATS") return await deleteChats(msg.cids || []);
       if (msg?.type === "GWB_STOP") {
         window.__gwbStopFlag = true;
         const b = findStopButton();

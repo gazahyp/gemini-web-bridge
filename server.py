@@ -4756,20 +4756,48 @@ async def _web_account_action(pfx: str, act: str, acct: int, data: dict) -> dict
         return await asyncio.to_thread(eng.submit_job, {"id": f"{pfx}{name[:1].lower()}_{uuid.uuid4().hex[:8]}", "kind": "cmd",
                                                         "cmd": CMD + name, "account": acct, **extra}, wait)
 
-    if act in ("open", "refresh", "add_account", "list_chats") and eng is None:
+    if act in ("open", "refresh", "add_account", "list_chats", "delete_chats") and eng is None:
         return {"ok": False, "error": "WebView2 engine tidak aktif"}
     if act == "open":
         await _cmd("OPEN", 35, url=data.get("url"))
         return {"ok": True, "account": acct}
     if act == "refresh":
         return await _cmd("REFRESH", 120, show=bool(data.get("show")))
-    if act == "list_chats":
-        res = await run_job(acct, "", None, False, kind="chats", extra={"limit": int(data.get("limit") or 200)}, timeout=60, provider=provider)
+    if act in ("list_chats", "delete_chats"):
+        url_pat = r"/chat/([a-z0-9-]+)" if provider == "claude" else r"/c/([a-z0-9-]+)"
+        mine: set[str] = set()
+        active_cids: set[str] = set()
+        now_ts = time.time()
+        for cv in S.convs:
+            if cv.get("provider") == provider and int(cv.get("account", -1)) == acct:
+                m_c = re.search(url_pat, cv.get("chat_url") or "", re.I)
+                if m_c:
+                    cid_m = m_c.group(1)
+                    mine.add(cid_m)
+                    if (now_ts - float(cv.get("ts") or 0)) <= 1800:
+                        active_cids.add(cid_m)
+        if act == "list_chats":
+            res = await run_job(acct, "", None, False, kind="chats", extra={"limit": int(data.get("limit") or 200)}, timeout=60, provider=provider)
+            if not isinstance(res, dict):
+                return {"ok": False, "error": f"Gagal membaca daftar sesi {label}"}
+            for c in res.get("chats") or []:
+                cid_c = str(c.get("cid") or "")
+                c["bridge"] = cid_c in mine
+                c["in_use"] = cid_c in active_cids
+            return res
+        cids = [str(c) for c in (data.get("cids") or []) if c]
+        if data.get("scope") == "bridge":
+            cids = sorted(mine)
+        force_cids = {str(x) for x in (data.get("force_cids") or []) if x}
+        protected = [cid for cid in cids if cid in active_cids and cid not in force_cids]
+        cids = [cid for cid in cids if cid not in active_cids or cid in force_cids]
+        if not cids:
+            return {"ok": True, "deleted": [], "failed": [], "protected": protected}
+        res = await run_job(acct, "", None, False, kind="delchats", extra={"cids": cids[:200]}, timeout=60 + 2 * len(cids[:200]), provider=provider)
         if not isinstance(res, dict):
-            return {"ok": False, "error": f"Gagal membaca daftar sesi {label}"}
-        for c in res.get("chats") or []:
-            c.setdefault("bridge", False)
-            c.setdefault("in_use", False)
+            return {"ok": False, "error": f"Gagal menghapus sesi {label}"}
+        if protected:
+            res["protected"] = protected
         return res
     if act == "add_account":
         cur = web_slots(pfx)
