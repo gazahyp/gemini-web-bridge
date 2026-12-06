@@ -1788,6 +1788,7 @@ function render() {
         <button data-act="use" data-i="${a.index}" class="${locked ? "on" : ""}">${locked ? icon("sparkles") + "Auto" : icon("pin") + "Pakai"}</button>
         <button data-act="open" data-i="${a.index}">${icon("link")}Tab</button>
         <button data-act="chats" data-i="${a.index}" ${!s.extension_online ? "disabled" : ""}>${icon("chat")}Sesi</button>
+        <button data-act="probe-modes" data-i="${a.index}" ${probingModes[a.index] || !s.extension_online ? "disabled" : ""} data-tip="Cek ulang status &amp; model Gemini">${probingModes[a.index] ? icon("loader", "spin") + "Cek…" : icon("refresh") + "Cek"}</button>
         <button data-act="test" data-i="${a.index}" ${testing[a.index] || !s.extension_online ? "disabled" : ""}>${testing[a.index] ? icon("loader", "spin") + "Tes…" : icon("flask") + "Tes"}</button>
         ${a.state === "limit" ? `<button data-act="reset" data-i="${a.index}">${icon("rotate")}Reset</button>` : ""}
       </div>
