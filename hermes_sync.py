@@ -35,6 +35,16 @@ _status: dict = {
 }
 
 
+def hermes_health() -> dict:
+    homes = _candidate_homes()
+    return {
+        "detected": bool(_status.get("detected")),
+        "homes": len(homes),
+        "configs": len(_status.get("configs") or []),
+        "last_sync": float(_status.get("last_sync") or 0.0),
+    }
+
+
 def _slug(prefix: str) -> str:
     return re.sub(r"[^a-z0-9-]+", "-", prefix.lower()).strip("-") or "akun"
 

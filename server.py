@@ -951,6 +951,7 @@ def record_mcp_activity(tool: str, args: dict | None, out: dict | None, ms: floa
         "note": note[:160],
     })
     S.activity = S.activity[-60:]
+    S.tool_logs = S.tool_logs[-120:]
     S.last_activity = time.time()
     _save_activity()
 
@@ -5940,6 +5941,10 @@ async def generate_resilient(
     strict = bool(S.settings.get("strict_account", False))
     pinned_acct = "@" in (model or "")
     web_prov = web_provider_for_model(model)
+    if pinned_acct and not web_prov:
+        forced_idx = acct_from_model(model)
+        if forced_idx is not None and forced_idx not in slots():
+            raise RuntimeError(f"Akun u{forced_idx} tidak terdaftar di Bridge")
     if web_prov:
         pfx = WEB_PROVIDERS[web_prov]["pfx"]
         try:
@@ -6080,6 +6085,7 @@ async def health():
         "engine_health": eng.health_snapshot() if eng is not None and hasattr(eng, "health_snapshot") else {},
         "fallback_count": int(getattr(S, "fallback_count", 0)),
         "total_requests": int(getattr(S, "total_requests", 0)),
+        "ready_providers": [p for p in ("gemini", "chatgpt", "claude") if _provider_ready_for_fallback(p)],
         "crash_summary": crashguard.get_crash_summary(),
         "skills": skills_bridge.get_status(),
         "providers": {

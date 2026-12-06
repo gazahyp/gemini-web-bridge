@@ -428,6 +428,7 @@ class WebViewEngine:
         self.server = server_mod
 
         self.started = threading.Event()
+        self._started_at = time.time()
         self.quitting = False
         self.sleeping = False
 
@@ -1401,6 +1402,7 @@ class WebViewEngine:
             "busy_gpt": len(self.gpt_busy_accts),
             "busy_claude": len(self.claude_busy_accts),
             "respawns": int(getattr(self, "worker_respawns", 0)),
+            "uptime_s": round(time.time() - getattr(self, "_started_at", time.time()), 1),
             "memory_mb": self.memory_mb(),
         }
 

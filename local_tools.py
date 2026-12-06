@@ -502,7 +502,7 @@ def _run_cmd(command: str, cwd: str = "", timeout_s: int = 30, shell: str = "pow
     if not base_cwd.exists() or not base_cwd.is_dir():
         base_cwd = _get_term_cwd()
     workdir = str(base_cwd)
-    t = max(2, min(120, int(timeout_s or 30)))
+    t = max(2, min(180, int(timeout_s or 30)))
     sh = (shell or "powershell").strip().lower()
     marker = "__GWB_CWD__:"
     if os.name == "nt":
@@ -1198,9 +1198,10 @@ def _run_python_code(code: str, timeout_s: int = 20) -> dict[str, Any]:
     src = (code or "").strip()
     if not src:
         return {"ok": False, "error": "code kosong"}
-    tmo = max(2, min(60, int(timeout_s or 20)))
+    tmo = max(2, min(120, int(timeout_s or 20)))
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
     try:
         proc = subprocess.run(
             [sys.executable, "-c", src],
