@@ -210,10 +210,17 @@ class GptSlotWorker:
         try:
             self._inject()
             payload = json.dumps(msg, ensure_ascii=False)
-            ok = self.win.evaluate_js(f"window.__gwbWvHandle && window.__gwbWvHandle({payload})")
+            try:
+                ok = self.win.evaluate_js(f"window.__gwbWvHandle && window.__gwbWvHandle({payload})")
+            except Exception as e:
+                return {"ok": False, "error": f"gagal panggil script {PROV['label']}: {e}"}
             if not ok:
                 return {"ok": False, "error": f"script {PROV['label']} tidak aktif"}
             if not ev.wait(timeout=timeout):
+                try:
+                    self.win.evaluate_js("window.__gwbWvHandle && window.__gwbWvHandle({type:'GWB_STOP'})")
+                except Exception:
+                    pass
                 return {"ok": False, "error": f"timeout menunggu {PROV['label']}"}
             return box.get("data") or {"ok": False, "error": "hasil kosong"}
         finally:

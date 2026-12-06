@@ -116,6 +116,36 @@
     return m ? m[1].trim().slice(0, 200) : "";
   }
 
+  function detectErrorBanner() {
+    const alertEl = document.querySelector('[role="alert"], [data-testid*="error" i]');
+    const alertTxt = (alertEl?.innerText || "").replace(/\s+/g, " ").trim();
+    if (alertTxt && /(hit a snag|overloaded|unable to|something went wrong|rate limit|too long|error|gagal|terjadi kesalahan)/i.test(alertTxt)) {
+      return alertTxt.slice(0, 200);
+    }
+    const tail = (document.body?.innerText || "").slice(-1600);
+    const m = tail.match(/(claude hit a snag[^\n]*|overloaded[^\n]*please try again[^\n]*|unable to connect[^\n]*|your message is too long[^\n]*|something went wrong[^\n]*)/i);
+    return m ? m[1].trim().slice(0, 200) : "";
+  }
+
+  function dismissBlockingDialogs(tr = () => {}) {
+    const dlgs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]');
+    for (const d of dlgs) {
+      if (!isVisible(d)) continue;
+      const btn = Array.from(d.querySelectorAll("button")).find((b) => {
+        if (b.disabled || !isVisible(b)) return false;
+        const lbl = ((b.getAttribute("aria-label") || "") + " " + (b.innerText || "")).trim();
+        return /^(close|tutup|dismiss|got it|accept|accept all|i understand|understand|agree|ok|oke|skip|lewati|×|✕)$/i.test(lbl)
+          || /\b(close|tutup|dismiss|got it|accept all)\b/i.test(lbl);
+      });
+      if (btn) {
+        tr(`tutup dialog Claude: "${(btn.innerText || btn.getAttribute("aria-label") || "").trim().slice(0, 40)}"`);
+        realClick(btn);
+        return true;
+      }
+    }
+    return false;
+  }
+
   function findModelButton() {
     return document.querySelector(
       'button[data-testid="model-selector-dropdown"], button[aria-label*="model" i][aria-haspopup], button[data-testid*="model-selector" i]'
@@ -177,6 +207,7 @@
       hasInput: !!inp,
       tier: dom.tier,
       currentModel: dom.currentModel,
+      streaming: !!findStopButton(),
       url: location.href,
     };
   }
@@ -262,15 +293,26 @@
       const it = images[i] || {};
       const b64 = String(it.data || it.base64 || "").replace(/^data:[^;]+;base64,/, "");
       if (!b64) continue;
-      const bin = atob(b64);
-      const bytes = new Uint8Array(bin.length);
-      for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
-      dt.items.add(new File([bytes], it.name || `attachment_${i + 1}.png`, { type: it.mime || "image/png" }));
+      try {
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+        dt.items.add(new File([bytes], it.name || `attachment_${i + 1}.png`, { type: it.mime || "image/png" }));
+      } catch (_) {}
     }
     if (!dt.files.length) return;
     inp.files = dt.files;
+    inp.dispatchEvent(new Event("input", { bubbles: true }));
     inp.dispatchEvent(new Event("change", { bubbles: true }));
-    await sleep(1500);
+    const upT0 = Date.now();
+    await sleep(500);
+    while (Date.now() - upT0 < 20000) {
+      const busy = document.querySelector('[role="progressbar"], [aria-busy="true"], .animate-spin');
+      const sb = findSendButton();
+      if (!busy && sb && !sb.disabled) break;
+      await sleep(300);
+    }
+    await sleep(300);
   }
 
   async function selectModel(modeObj) {
@@ -311,6 +353,13 @@
     for (const n of clone.querySelectorAll(
       "button, [role='button'], svg, time, [aria-hidden='true'], [role='tooltip'], [data-testid*='thinking' i], [data-testid*='action' i], [data-testid*='footer' i], .sr-only, [class*='visually-hidden']"
     )) n.remove();
+    for (const a of clone.querySelectorAll("a[href]")) {
+      const href = a.getAttribute("href") || "";
+      const label = (a.innerText || a.textContent || "").trim();
+      if (href && /^https?:\/\//i.test(href) && label && !label.includes(href)) {
+        a.replaceWith(document.createTextNode(`[${label}](${href})`));
+      }
+    }
     for (const pre of clone.querySelectorAll("pre")) {
       const code = pre.querySelector("code");
       const cls = code?.className || "";
@@ -341,8 +390,19 @@
 
   async function handleRun(msg, tr) {
     if (hasChallenge()) return { ok: false, challenge: true, error: "Claude meminta verifikasi Cloudflare — buka tab Claude di aplikasi" };
+    const prevStop = findStopButton();
+    if (prevStop) {
+      tr("hentikan respons Claude sebelumnya yang masih berjalan");
+      realClick(prevStop);
+      for (let i = 0; i < 16 && findStopButton(); i++) await sleep(250);
+      await sleep(250);
+    }
     let inp = findInput();
-    for (let i = 0; !inp && i < 20; i++) { await sleep(250); inp = findInput(); }
+    for (let i = 0; !inp && i < 24; i++) {
+      if (i % 6 === 2) dismissBlockingDialogs(tr);
+      await sleep(250);
+      inp = findInput();
+    }
     if (!inp) {
       if (isSignedOut()) return { ok: false, signedOut: true, error: "Belum login akun Claude — buka tab Claude untuk login" };
       return { ok: false, error: "Kolom input Claude belum siap" };
@@ -375,6 +435,12 @@
       }
     }
     await sleep(900);
+    const postBtn = findSendButton();
+    if (postBtn && !postBtn.disabled && ((inp.innerText || inp.value || "") + "").trim().length > 0) {
+      tr("kirim ulang ke Claude karena teks masih di composer");
+      realClick(postBtn);
+      await sleep(500);
+    }
 
     tr("menunggu respons Claude");
     const deadline = Date.now() + 300000;
@@ -382,16 +448,42 @@
     let stableTicks = 0;
     let sawStreaming = false;
     let lastTraceAt = 0;
+    let sentThought = "";
     while (Date.now() < deadline) {
       if (window.__gwbStopFlag) return { ok: false, cancelled: true, error: "Dibatalkan manual oleh pengguna" };
       const msgs = getAssistantEls();
       const lastEl = msgs.length > beforeMsgs ? msgs[msgs.length - 1] : null;
       const streaming = isStreaming(lastEl);
       if (streaming) sawStreaming = true;
+      if (lastEl) {
+        try {
+          const thEl = lastEl.querySelector('[data-testid*="thought"], [class*="thinking"], [class*="thought"]');
+          if (thEl) {
+            const rawTh = ((thEl.innerText || thEl.textContent || "") + "")
+              .replace(/^(?:Thought|Thinking|Berpikir|Thought process)\s*/i, "")
+              .trim();
+            if (rawTh && !/^(?:thinking|berpikir|reasoning)\.{0,3}$/i.test(rawTh)) {
+              if (rawTh.length > sentThought.length && rawTh.startsWith(sentThought)) {
+                const delta = rawTh.slice(sentThought.length);
+                sentThought = rawTh;
+                if (delta) tr("__GWB_THOUGHT__:" + delta);
+              } else if (rawTh !== sentThought && rawTh.length >= 12) {
+                const prefix = sentThought ? "\n" : "";
+                sentThought = rawTh;
+                tr("__GWB_THOUGHT__:" + prefix + rawTh);
+              }
+            }
+          }
+        } catch (_) {}
+      }
       const curText = lastEl ? extractAssistantText(lastEl) : "";
       if (!lastEl && !streaming) {
         const lim = limitBanner();
         if (lim && Date.now() - (deadline - 300000) > 4000) return { ok: false, limited: true, error: `Claude limit: ${lim}` };
+        if (Date.now() - (deadline - 300000) > 4000) {
+          const errBan = detectErrorBanner();
+          if (errBan) return { ok: false, error: `Claude error: ${errBan}` };
+        }
       }
       if (curText.length > lastLen) {
         lastLen = curText.length;
@@ -399,7 +491,7 @@
         if (Date.now() - lastTraceAt > 2500) { lastTraceAt = Date.now(); tr(`mengetik (${curText.length} karakter)`); }
       } else if (lastEl && !streaming && (curText.length > 0 || sawStreaming)) {
         stableTicks++;
-        if (stableTicks >= 4) {
+        if (stableTicks >= 2) {
           if (!curText) {
             const lim = limitBanner();
             if (lim) return { ok: false, limited: true, error: `Claude limit: ${lim}` };
@@ -410,7 +502,7 @@
         lastTraceAt = Date.now();
         tr(`poll msgs=${msgs.length} before=${beforeMsgs} streaming=${streaming} url=${location.pathname}`);
       }
-      await sleep(220);
+      await sleep(160);
     }
     return { ok: false, error: "Timeout menunggu balasan Claude Web" };
   }

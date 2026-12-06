@@ -19,9 +19,9 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml
 
 $AppDir    = Split-Path -Parent $MyInvocation.MyCommand.Path
-$AppName   = 'Gemini Web Bridge'
+$AppName   = 'AI Web Bridge'
 $SetupPs1  = Join-Path $AppDir 'setup.ps1'
-$ExePath   = Join-Path $AppDir "$AppName.exe"
+$ExePath   = Join-Path $AppDir 'Gemini Web Bridge.exe'
 $IconPng   = Join-Path $AppDir 'extension\icons\icon-128.png'
 $UninstKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GeminiWebBridge'
 $StartVbs  = Join-Path ([Environment]::GetFolderPath('Startup')) "$AppName.vbs"
@@ -33,7 +33,7 @@ try { $Version = (Get-Content (Join-Path $AppDir 'extension\manifest.json') -Raw
 [xml]$xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Gemini Web Bridge Setup" Width="540" Height="616"
+        Title="AI Web Bridge Setup" Width="540" Height="616"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         ResizeMode="NoResize" WindowStartupLocation="CenterScreen"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" Foreground="#E8EAF6"

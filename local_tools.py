@@ -86,7 +86,7 @@ def _all_vaults() -> list[Path]:
 
 MCP_BRIDGE_FILE = HERE / "mcp_servers.json"
 
-SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "brave-profile", "webview-data"}
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "brave-profile", "webview-data", ".next", ".cache", ".turbo", "dist", "build", "target", "coverage"}
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 _TERM_LOCK = threading.Lock()
 _TERM_CWD: Path = Path.home()
@@ -433,7 +433,7 @@ def _run_manage_file(action: str, path: str, dest: str = "") -> dict[str, Any]:
             if p.is_dir():
                 shutil.rmtree(p)
             else:
-                p.unlink()
+                p.unlink(missing_ok=True)
             return {"ok": True, "action": "delete", "path": str(p)}
         return {"ok": False, "error": f"action tidak dikenal: {act} (pilih mkdir/move/copy/delete/info)"}
     except Exception as e:
@@ -509,6 +509,7 @@ def _run_cmd(command: str, cwd: str = "", timeout_s: int = 30, shell: str = "pow
             import base64
             sh = "powershell"
             wrapped = (
+                "$ProgressPreference = 'SilentlyContinue'; "
                 "$OutputEncoding = [System.Text.Encoding]::UTF8; "
                 "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
                 f"{cmd_text}\n"
@@ -550,7 +551,7 @@ def _run_cmd(command: str, cwd: str = "", timeout_s: int = 30, shell: str = "pow
         with _TERM_LOCK:
             _TERM_CWD = Path(new_cwd)
         out = "\n".join(clean_lines)[-8000:]
-        err = (res.stderr or "")[-4000:]
+        err = re.sub(r"#<\s*CLIXML\s*<Objs[\s\S]*?</Objs>\s*", "", res.stderr or "").strip()[-4000:]
         return {
             "ok": res.returncode == 0,
             "shell": sh,

@@ -51,6 +51,53 @@
     return t.includes("verify you are human") || t.includes("checking your browser") || t.includes("just a moment...");
   }
 
+  function dismissBlockingDialogs(tr = () => {}) {
+    const dlgs = document.querySelectorAll('[role="dialog"], [role="alertdialog"], .modal');
+    for (const d of dlgs) {
+      if (!isVisible(d)) continue;
+      const btn = Array.from(d.querySelectorAll("button, a")).find((b) => {
+        if (b.disabled || !isVisible(b)) return false;
+        const lbl = ((b.getAttribute("aria-label") || "") + " " + (b.innerText || "")).trim();
+        return /^(close|tutup|dismiss|stay logged out|got it|ok|oke|skip|lewati|nanti|maybe later|no thanks|×|✕)$/i.test(lbl)
+          || /\b(stay logged out|close|tutup|dismiss|maybe later)\b/i.test(lbl);
+      });
+      if (btn) {
+        tr(`tutup dialog ChatGPT: "${(btn.innerText || btn.getAttribute("aria-label") || "").trim().slice(0, 40)}"`);
+        realClick(btn);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function waitForInput(tr = () => {}, ms = 12000) {
+    const t0 = Date.now();
+    let loops = 0;
+    while (Date.now() - t0 < ms) {
+      const el = findInput();
+      if (el) return el;
+      if (loops % 6 === 2) dismissBlockingDialogs(tr);
+      if (Date.now() - t0 > 1800 && isSignedOut()) return null;
+      loops++;
+      await sleep(150);
+    }
+    return null;
+  }
+
+  function detectErrorBanner() {
+    const alertEl = document.querySelector('[role="alert"], .text-token-text-error, [data-testid*="error"]');
+    const alertTxt = (alertEl?.innerText || "").replace(/\s+/g, " ").trim();
+    if (alertTxt && /(limit|reached|too many|something went wrong|unable to|network\s*error|error|try again|coba lagi|terjadi kesalahan|gagal)/i.test(alertTxt)) {
+      return { text: alertTxt.slice(0, 200), limited: /(limit|reached|too many|quota)/i.test(alertTxt) };
+    }
+    const tail = (document.body?.innerText || "").slice(-1600);
+    const m = tail.match(/(you(?:'|’)ve reached (?:our|the|your)[^.\n]*limit[^.\n]*|too many concurrent requests[^.\n]*|something went wrong[^.\n]*|networkerror[^.\n]*|a network error occurred[^.\n]*|unable to load conversation[^.\n]*)/i);
+    if (m) {
+      return { text: m[1].trim().slice(0, 200), limited: /limit|too many/i.test(m[1]) };
+    }
+    return null;
+  }
+
   function findInput() {
     const selectors = [
       '#prompt-textarea[contenteditable="true"]',
@@ -223,6 +270,7 @@
       hasInput: !!inp,
       tier: dom.tier,
       currentModel: dom.currentModel,
+      streaming: !!findStopButton(),
       url: location.href,
     };
   }
@@ -308,17 +356,28 @@
       const it = images[i] || {};
       const b64 = String(it.data || it.base64 || "").replace(/^data:[^;]+;base64,/, "");
       if (!b64) continue;
-      const bin = atob(b64);
-      const bytes = new Uint8Array(bin.length);
-      for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
-      const mime = it.mime || "image/png";
-      const name = it.name || `attachment_${i + 1}.png`;
-      dt.items.add(new File([bytes], name, { type: mime }));
+      try {
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+        const mime = it.mime || "image/png";
+        const name = it.name || `attachment_${i + 1}.png`;
+        dt.items.add(new File([bytes], name, { type: mime }));
+      } catch (_) {}
     }
     if (!dt.files.length) return;
     inp.files = dt.files;
+    inp.dispatchEvent(new Event("input", { bubbles: true }));
     inp.dispatchEvent(new Event("change", { bubbles: true }));
-    await sleep(900);
+    const upT0 = Date.now();
+    await sleep(400);
+    while (Date.now() - upT0 < 20000) {
+      const busy = document.querySelector('[data-testid*="upload-progress"], [role="progressbar"], .animate-spin');
+      const sb = findSendButton();
+      if (!busy && sb && !sb.disabled) break;
+      await sleep(300);
+    }
+    await sleep(250);
   }
 
   async function selectModel(modeObj) {
@@ -331,8 +390,8 @@
     const cur = (sw.innerText || "").toLowerCase();
     const aliases = {
       "gpt-5": ["gpt-5", "5"],
-      "gpt-5-thinking": ["thinking", "gpt-5 thinking"],
-      instant: ["instant", "fast", "cepat"],
+      "gpt-5-thinking": ["thinking", "gpt-5 thinking", "reasoning"],
+      instant: ["instant", "fast", "cepat", "4o-mini"],
       "gpt-4o": ["4o", "gpt-4o"],
       "o3": ["o3"],
       "o4-mini": ["o4-mini", "o4 mini"],
@@ -350,7 +409,8 @@
       realClick(match);
       await sleep(250);
     } else {
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
     }
   }
 
@@ -376,16 +436,33 @@
       .trim();
   }
 
-  function extractMedia(msgEl) {
+  async function extractMedia(msgEl) {
     const out = [];
     if (!msgEl) return out;
     const imgs = msgEl.querySelectorAll("img[src]");
     for (const img of imgs) {
-      const src = img.getAttribute("src") || "";
+      const src = img.currentSrc || img.getAttribute("src") || "";
       if (!src || src.startsWith("data:image/svg") || img.width < 48 || img.height < 48) continue;
-      if (!out.some((x) => x.url === src)) {
-        out.push({ kind: "image", url: src, mime: "image/png" });
+      if (out.some((x) => x.url === src)) continue;
+      let item = { kind: "image", url: src, mime: "image/png" };
+      if (src.startsWith("blob:") || /oaiusercontent|openai\.com/i.test(src)) {
+        try {
+          const r = await fetch(src, { credentials: "include" });
+          if (r.ok) {
+            const blob = await r.blob();
+            if (blob.size > 500 && blob.size <= 25 * 1024 * 1024 && !/text\/html/i.test(blob.type)) {
+              const b64 = await new Promise((res) => {
+                const fr = new FileReader();
+                fr.onload = () => res(String(fr.result || "").split(",")[1] || "");
+                fr.onerror = () => res("");
+                fr.readAsDataURL(blob);
+              });
+              if (b64) item = { kind: "image", name: "chatgpt_image.png", mime: blob.type || "image/png", data: b64, url: src };
+            }
+          }
+        } catch (_) {}
       }
+      out.push(item);
     }
     return out;
   }
@@ -426,7 +503,14 @@
     if (hasChallenge()) {
       return { ok: false, challenge: true, error: "ChatGPT meminta verifikasi Cloudflare — buka tab ChatGPT di aplikasi" };
     }
-    const inp = findInput();
+    const prevStop = findStopButton();
+    if (prevStop) {
+      tr("hentikan respons ChatGPT sebelumnya yang masih berjalan");
+      realClick(prevStop);
+      for (let i = 0; i < 16 && findStopButton(); i++) await sleep(250);
+      await sleep(250);
+    }
+    const inp = await waitForInput(tr, 12000);
     if (!inp) {
       if (isSignedOut()) return { ok: false, signedOut: true, error: "Belum login akun ChatGPT — buka tab ChatGPT untuk login" };
       return { ok: false, error: "Kolom input ChatGPT belum siap" };
@@ -474,6 +558,7 @@
     let stableTicks = 0;
     let sawStreaming = false;
     let lastTraceAt = 0;
+    let sentThought = "";
 
     while (Date.now() < deadline) {
       if (window.__gwbStopFlag) {
@@ -484,7 +569,34 @@
 
       const msgs = getAssistantEls();
       const lastEl = msgs.length > beforeMsgs ? msgs[msgs.length - 1] : null;
+      if (lastEl) {
+        try {
+          const thEl = lastEl.querySelector('[data-testid*="thought"], [data-testid*="reasoning"], [class*="thought"]');
+          if (thEl) {
+            const rawTh = ((thEl.innerText || thEl.textContent || "") + "")
+              .replace(/^(?:Thought|Thinking|Berpikir|Menalar)(?:\s+for\s+\d+\s*\w+|\s+selama\s+\d+\s*\w+)?\s*/i, "")
+              .trim();
+            if (rawTh && !/^(?:thinking|berpikir|reasoning)\.{0,3}$/i.test(rawTh)) {
+              if (rawTh.length > sentThought.length && rawTh.startsWith(sentThought)) {
+                const delta = rawTh.slice(sentThought.length);
+                sentThought = rawTh;
+                if (delta) tr("__GWB_THOUGHT__:" + delta);
+              } else if (rawTh !== sentThought && rawTh.length >= 12) {
+                const prefix = sentThought ? "\n" : "";
+                sentThought = rawTh;
+                tr("__GWB_THOUGHT__:" + prefix + rawTh);
+              }
+            }
+          }
+        } catch (_) {}
+      }
       const curText = lastEl ? extractAssistantText(lastEl) : (!stopBtn && sawStreaming ? extractFromBodyTail() : "");
+      if (!stopBtn && !curText && Date.now() - (deadline - 300000) > 4000) {
+        const errBan = detectErrorBanner();
+        if (errBan) {
+          return { ok: false, limited: errBan.limited, error: `ChatGPT error: ${errBan.text}` };
+        }
+      }
 
       if (curText.length > lastLen) {
         lastLen = curText.length;
@@ -495,8 +607,8 @@
         }
       } else if ((lastEl || curText.length > 0) && !stopBtn && (curText.length > 0 || sawStreaming)) {
         stableTicks++;
-        if (stableTicks >= 4) {
-          const media = lastEl ? extractMedia(lastEl) : [];
+        if (stableTicks >= 2) {
+          const media = lastEl ? await extractMedia(lastEl) : [];
           return {
             ok: true,
             text: curText,
@@ -510,7 +622,7 @@
         const btxt = (document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(-240);
         tr(`poll msgs=${msgs.length} stop=${!!stopBtn} tids=[${tids}] tail="${btxt}"`);
       }
-      await sleep(220);
+      await sleep(160);
     }
     return { ok: false, error: "Timeout menunggu balasan ChatGPT Web" };
   }

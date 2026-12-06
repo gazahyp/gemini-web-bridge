@@ -25,10 +25,12 @@ def _bridge_device_and_status(include_status: bool = False) -> dict[str, Any]:
     bridge: dict[str, Any] = {"running": False, "url": f"http://127.0.0.1:{PORT}"}
     try:
         endpoint = "/status" if include_status else "/health"
-        with urllib.request.urlopen(f"http://127.0.0.1:{PORT}{endpoint}", timeout=0.6) as resp:
+        with urllib.request.urlopen(f"http://127.0.0.1:{PORT}{endpoint}", timeout=1.2) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
         bridge["running"] = bool(data.get("ok"))
         bridge["extension_online"] = bool(data.get("extension_online"))
+        if data.get("providers"):
+            bridge["providers"] = data["providers"]
         if include_status:
             bridge["engine"] = data.get("engine")
             bridge["browser_sleeping"] = bool(data.get("browser_sleeping"))
@@ -36,6 +38,10 @@ def _bridge_device_and_status(include_status: bool = False) -> dict[str, Any]:
                 {"slot": a.get("slot"), "email": a.get("email"), "state": a.get("state")}
                 for a in (data.get("accounts") or [])
             ]
+            if data.get("chatgpt"):
+                bridge["chatgpt"] = {"logged_in": bool(data["chatgpt"].get("logged_in")), "accounts": len(data["chatgpt"].get("accounts") or [])}
+            if data.get("claude"):
+                bridge["claude"] = {"logged_in": bool(data["claude"].get("logged_in")), "accounts": len(data["claude"].get("accounts") or [])}
     except Exception:
         pass
     if include_status:
@@ -107,11 +113,14 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     elif name in _EXCLUDED_TOOLS:
         res = {"ok": False, "error": f"Tool '{name}' dinonaktifkan di MCP bridge untuk mencegah loop"}
     else:
-        res = local_tools.execute(
-            name,
-            args or {},
-            device_reader=lambda: _bridge_device_and_status(include_status=False),
-        )
+        try:
+            res = local_tools.execute(
+                name,
+                args or {},
+                device_reader=lambda: _bridge_device_and_status(include_status=False),
+            )
+        except Exception as e:
+            res = {"ok": False, "error": f"{type(e).__name__}: {e}"}
     ms = (time.perf_counter() - t0) * 1000.0
     text = json.dumps(res, ensure_ascii=False, indent=2, default=str)
     _report_activity(name, args or {}, res if isinstance(res, dict) else {"ok": True}, ms, len(text))

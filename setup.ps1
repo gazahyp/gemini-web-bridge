@@ -36,8 +36,9 @@ $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 $AppDir   = Split-Path -Parent $MyInvocation.MyCommand.Path
-$AppName  = 'Gemini Web Bridge'
-$ExePath  = Join-Path $AppDir "$AppName.exe"
+$AppName  = 'AI Web Bridge'
+$ExeName  = 'Gemini Web Bridge'
+$ExePath  = Join-Path $AppDir "$ExeName.exe"
 $VbsPath  = Join-Path $AppDir 'Start-Gemini-Web-Bridge.vbs'
 $VenvDir  = Join-Path $AppDir '.venv'
 $VenvPy   = Join-Path $VenvDir 'Scripts\python.exe'
@@ -55,10 +56,10 @@ if (-not $Desktop -and $env:USERPROFILE) { $Desktop = Join-Path $env:USERPROFILE
 foreach ($sf in @($Startup, $Programs, $Desktop)) { if ($sf) { try { New-Item -ItemType Directory -Path $sf -Force | Out-Null } catch {} } }
 $Csc      = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $WV2Guid  = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-$FwRule   = 'Gemini Web Bridge (LAN)'
+$FwRule   = 'AI Web Bridge (LAN)'
 $MinPy    = [version]'3.11'
 $UninstKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GeminiWebBridge'
-$SetupExe = Join-Path $AppDir "$AppName Setup.exe"
+$SetupExe = Join-Path $AppDir "$ExeName Setup.exe"
 
 $script:Problems = New-Object System.Collections.Generic.List[string]
 
@@ -573,7 +574,10 @@ if ($Check) {
     } catch {}
     if (Test-Path $SetupExe) {
         New-Shortcut (Join-Path $Programs "$AppName Setup.lnk") $SetupExe '' $SetupExe
-        Ok 'shortcut Start Menu: Gemini Web Bridge Setup'
+        Ok "shortcut Start Menu: $AppName Setup"
+    }
+    foreach ($oldLnk in @((Join-Path $Desktop 'Gemini Web Bridge.lnk'), (Join-Path $Programs 'Gemini Web Bridge.lnk'), (Join-Path $Programs 'Gemini Web Bridge Setup.lnk'), (Join-Path $Startup 'Gemini Web Bridge.vbs'))) {
+        if (Test-Path $oldLnk) { try { Remove-Item $oldLnk -Force } catch {} }
     }
 }
 

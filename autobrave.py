@@ -79,10 +79,13 @@ def _scan_bot_processes() -> list[tuple[int, str]]:
         "Where-Object { $_.CommandLine -like '*brave-profile*' } | "
         "ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }"
     )
-    out = subprocess.run(
-        ["powershell", "-NoProfile", "-Command", ps],
-        capture_output=True, text=True, creationflags=NO_WINDOW,
-    ).stdout
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps],
+            capture_output=True, text=True, creationflags=NO_WINDOW, timeout=8,
+        ).stdout
+    except Exception:
+        out = ""
     rows = []
     for line in out.splitlines():
         if "|" not in line:

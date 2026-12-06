@@ -19,7 +19,7 @@ _LOCK = threading.Lock()
 _OBS_CACHE: dict[str, Any] = {"ts": 0.0, "vault": "", "notes": [], "backlinks": {}}
 
 _SECRET_PAT = re.compile(
-    r"(?:gwb-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|password\s*[:=]\s*\S+|token\s*[:=]\s*\S{12,})",
+    r"(?:gwb-[A-Za-z0-9_-]{16,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|xox[bap]-[A-Za-z0-9-]{16,}|Bearer\s+[A-Za-z0-9._-]{16,}|(?:password|api[_-]?key)\s*[:=]\s*\S+|token\s*[:=]\s*\S{12,})",
     re.I,
 )
 _AUTO_REM_PAT = re.compile(
@@ -357,7 +357,7 @@ def remove_entry(entry_id: str = "", match: str = "", source: str = "all") -> di
                 p = (vp / rel).resolve()
                 # Safety: allow removing quick Inbox notes via UI while guarding core PARA/Dashboard files unless exact explicit rel in Inbox
                 if vp.resolve() in p.parents and rel.startswith("00 Inbox/") and p.is_file():
-                    p.unlink()
+                    p.unlink(missing_ok=True)
                     _invalidate_obs_cache()
                     removed += 1
         if src in ("all", "bridge"):

@@ -193,7 +193,7 @@ async function runJob(job) {
       ? { type: "GWB_MODES" }
       : job.kind === "chats" ? { type: "GWB_CHATS", limit: job.limit || 200 }
       : job.kind === "delchats" ? { type: "GWB_DELCHATS", cids: job.cids || [] }
-      : { type: "GWB_RUN", id: job.id, text: job.text, mode: job.mode || null, images: job.images || [] };
+      : { type: "GWB_RUN", id: job.id, text: job.text, mode: job.mode || null, images: job.images || [], noThoughtMs: job.noThoughtMs || 0 };
     let out;
     for (let k = 0; ; k++) {
       try {
@@ -220,7 +220,12 @@ async function runJob(job) {
   } finally {
     busyAccounts.delete(job.account);
   }
-  await postJSON("/ext/result", res).catch(() => {});
+  try {
+    await postJSON("/ext/result", res);
+  } catch (_) {
+    await sleep(400);
+    await postJSON("/ext/result", res).catch(() => {});
+  }
   if (job.kind === "run" && job.lowRam && tab) {
     // keep only 1 idle Gemini tab open to save RAM
     const all = await geminiTabs();
@@ -251,8 +256,11 @@ async function ensureContent(tabId) {
 async function googleAccounts() {
   try {
     const r = await fetch("https://accounts.google.com/ListAccounts?gpsia=1&source=ChromiumBrowser&json=standard", { credentials: "include" });
+    if (!r.ok) return [];
     const txt = await r.text();
-    const data = JSON.parse(txt.slice(txt.indexOf("[")));
+    const arrStart = txt.indexOf("[");
+    if (arrStart < 0) return [];
+    const data = JSON.parse(txt.slice(arrStart));
     const list = Array.isArray(data?.[1]) ? data[1] : [];
     const out = list
       .filter((e) => Array.isArray(e) && typeof e[3] === "string" && e[3].includes("@"))

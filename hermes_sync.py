@@ -40,7 +40,13 @@ def _slug(prefix: str) -> str:
 
 
 def _norm_models(models: list[str] | None) -> list[str]:
-    out = [m.strip() for m in (models or DEFAULT_MODELS) if m and m.strip()]
+    out: list[str] = []
+    seen: set[str] = set()
+    for m in (models or DEFAULT_MODELS):
+        s = (m or "").strip()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
     return out or list(DEFAULT_MODELS)
 
 

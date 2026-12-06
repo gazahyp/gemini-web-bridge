@@ -1,4 +1,4 @@
-"""Gemini Web Bridge v2 — OpenAI-compatible API that drives your real gemini.google.com tabs in Brave.
+"""AI Web Bridge v2 — OpenAI-compatible API that drives your real gemini.google.com tabs in Brave.
 
 Hermes -> POST http://127.0.0.1:38480/v1/chat/completions
        -> job queue -> Brave extension (long-poll) -> Gemini tab for account /u/N/ -> types prompt, reads answer
@@ -52,7 +52,7 @@ JOB_TIMEOUT = float(os.getenv("GEMINI_BRIDGE_JOB_TIMEOUT", "900"))
 ACCOUNTS_MAX = 10  # Google authuser indices u0..u9
 DEFAULT_ALIAS = "gemini-web"
 
-app = FastAPI(title="Gemini Web Bridge v2")
+app = FastAPI(title="AI Web Bridge v2")
 
 
 def log(*a):
@@ -429,7 +429,7 @@ async def ui_index():
 
 @app.get("/bot-hello")
 async def bot_hello():
-    return HTMLResponse("<!doctype html><title>Gemini Web Bridge Bot</title><body>Bot profile active.</body>")
+    return HTMLResponse("<!doctype html><title>AI Web Bridge Bot</title><body>Bot profile active.</body>")
 
 
 @app.get("/popup.css")
@@ -459,6 +459,104 @@ async def ui_icon_asset(name: str):
 
 MEDIA_DIR = HERE / "media"
 MEDIA_DIR.mkdir(exist_ok=True)
+OPENBOT_MEDIA_DIR = Path.home() / "OpenBot" / "Shared" / "BridgeMedia"
+
+
+def _is_openbot_client(messages: list[dict], tools: list[dict] | None = None) -> bool:
+    for t in (tools or []):
+        nm = str((t.get("function") or t).get("name") or "")
+        if "attach_files_to_response" in nm or nm.startswith(("mcp_openbot_", "openbot_")):
+            return True
+    for m in (messages or [])[:4]:
+        if isinstance(m, dict) and m.get("role") in ("system", "developer"):
+            txt = _content_to_text(m.get("content"))[:4000]
+            if "<openbot-developer-instructions>" in txt or "openbot.attach_files_to_response" in txt or "Agen OpenBot" in txt:
+                return True
+    return False
+
+
+def _mirror_media_for_openbot(src_path: str) -> str | None:
+    try:
+        sp = Path(src_path)
+        if not sp.is_file():
+            return None
+        shared_root = (Path.home() / "OpenBot" / "Shared").resolve()
+        try:
+            if sp.resolve().is_relative_to(shared_root) and " " not in sp.as_posix():
+                return sp.resolve().as_posix()
+        except Exception:
+            pass
+        OPENBOT_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", sp.name).strip("_") or f"media_{int(time.time())}{sp.suffix or '.bin'}"
+        dest = OPENBOT_MEDIA_DIR / safe_name
+        if not dest.exists() or dest.stat().st_size != sp.stat().st_size:
+            shutil.copy2(sp, dest)
+        try:
+            files = sorted(OPENBOT_MEDIA_DIR.iterdir(), key=lambda x: x.stat().st_mtime)
+            for old in files[:-200]:
+                old.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return dest.as_posix()
+    except Exception as e:
+        log("gagal salin media OpenBot:", src_path, repr(e))
+        return None
+
+
+def _format_outbound_media(saved_media: list[str], clean: str, is_openbot: bool = False) -> str:
+    extra_paths: list[str] = []
+    if is_openbot and clean:
+        for mm in _MEDIA_LINE_RE.finditer(clean):
+            raw = mm.group(1).strip()
+            if raw and Path(raw).is_file():
+                extra_paths.append(raw)
+        clean = re.sub(r"(?m)^[ \t]*MEDIA:[^\n]*\n?", "", clean)
+        clean = re.sub(r"!\[[^\]]*\]\(https?://(?:127\.0\.0\.1|localhost)(?::\d+)?/media/[^)]+\)\s*", "", clean)
+    all_paths: list[str] = []
+    seen: set[str] = set()
+    for p_str in [*(saved_media or []), *extra_paths]:
+        norm = str(p_str or "").strip()
+        if norm and norm not in seen:
+            seen.add(norm)
+            all_paths.append(norm)
+    if not all_paths:
+        return clean
+    tags: list[str] = []
+    if is_openbot:
+        for p_str in all_paths:
+            mp = _mirror_media_for_openbot(p_str) or Path(p_str).as_posix()
+            fn = Path(mp).name
+            link = f"[{fn}](file:///{mp.lstrip('/')}) (`{mp}`)"
+            if mp not in clean:
+                tags.append(link)
+    else:
+        base_u = _REQ_BASE_URL.get() or f"http://127.0.0.1:{PORT}"
+        for p_str in all_paths:
+            fn = Path(p_str).name
+            url = f"{base_u}/media/{fn}"
+            ext = Path(p_str).suffix.lower()
+            md = f"![{fn}]({url})" if ext in (".png", ".jpg", ".jpeg", ".webp", ".gif") else f"[{fn}]({url})"
+            if md not in clean:
+                tags.append(md)
+            if f"MEDIA:{p_str}" not in clean:
+                tags.append(f"MEDIA:{p_str}")
+    if tags:
+        clean = (clean.rstrip() + "\n\n" if clean.strip() else "") + "\n".join(tags)
+    return clean
+
+
+def _polish_final_text(clean: str, is_openbot: bool = False) -> str:
+    if not clean:
+        return clean
+    clean = re.sub(r"<thought>[\s\S]*?</thought>", "", clean, flags=re.I)
+    clean = clean.replace("\u200b", "").replace("\ufeff", "")
+    if is_openbot:
+        clean = re.sub(r"(?m)^[ \t]*MEDIA:[^\n]*$", "", clean)
+    clean = re.sub(r"[ \t]+\n", "\n", clean)
+    clean = re.sub(r"\n{3,}", "\n\n", clean).strip()
+    if clean.count("```") % 2 == 1:
+        clean += "\n```"
+    return clean
 
 
 @app.get("/media/{name}")
@@ -690,6 +788,9 @@ def forget_bridge_chats(acct: int, cids: list[str]):
 
 def save_convs():
     try:
+        cutoff = time.time() - 7 * 86400
+        if len(S.convs) > 50:
+            S.convs = [c for c in S.convs if float(c.get("ts") or 0) >= cutoff][-50:]
         crashguard.atomic_write_json(CONVS_FILE, S.convs[-50:], indent=None)
     except Exception:
         pass
@@ -946,12 +1047,6 @@ def _push_stream_reasoning(sink, text: str, stage_key: str = ""):
 def set_progress(acct: int, stage: str, detail: str = "", phase: str = "run"):
     """Record live human-readable processing stage for account *acct*."""
     S.progress[int(acct)] = {"stage": stage, "detail": detail, "phase": phase, "ts": time.time()}
-    sink = _REQ_STREAM_SINK.get() or S.stream_sinks.get(int(acct))
-    if sink and stage:
-        # Emit concise Indonesian status updates (skip noisy per-1.2s character count ticks once streaming)
-        key = "stream" if phase == "stream" else f"{phase}:{stage}"
-        line = f"• {stage}" + (f" — {detail}" if detail and phase != "stream" else "") + "\n"
-        _push_stream_reasoning(sink, line, stage_key=key)
 
 
 def clear_progress(acct: int):
@@ -1724,21 +1819,32 @@ def _setup_client_config(client: str) -> dict[str, Any]:
         except Exception:
             doc = {"version": 1, "providers": []}
         provs = doc.setdefault("providers", [])
-        model_ids = [
-            "gemini-web-auto",
-            "gemini-web-hydrogen", "gemini-web-hydrogen-low", "gemini-web-hydrogen-medium", "gemini-web-hydrogen-high",
-            "gemini-web-neon", "gemini-web-neon-low", "gemini-web-neon-medium", "gemini-web-neon-high",
-        ]
-        models_arr = [{"id": mid, "name": mid, "reasoningEfforts": "minimal low medium high"} for mid in model_ids]
+        model_ids = base_model_ids() + web_base_model_ids()
+        models_arr = []
+        for mid in model_ids:
+            ctx_w, max_o = _model_caps(mid)
+            models_arr.append({
+                "id": mid,
+                "name": mid,
+                "contextWindow": ctx_w,
+                "maxOutput": max_o,
+                "reasoningEfforts": ["minimal", "low", "medium", "high"],
+            })
         existing = next((p for p in provs if str(p.get("baseUrl") or "").startswith(f"http://127.0.0.1:{PORT}") or p.get("id") in ("gemini-web-bridge", "gemini")), None)
         if existing is not None:
+            existing["name"] = "AI Web Bridge"
             existing["baseUrl"] = base_url
             existing["models"] = models_arr
             if not existing.get("harness"):
                 existing["harness"] = "pi"
         else:
-            provs.append({"id": "gemini-web-bridge", "name": "Gemini Web Bridge", "baseUrl": base_url, "models": models_arr, "harness": "pi"})
-        cfg_file.write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+            provs.append({"id": "gemini-web-bridge", "name": "AI Web Bridge", "baseUrl": base_url, "models": models_arr, "harness": "pi"})
+        new_txt = json.dumps(doc, indent=2, ensure_ascii=False)
+        old_txt = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else ""
+        if new_txt != old_txt:
+            tmp_cfg = cfg_file.with_suffix(".json.tmp")
+            tmp_cfg.write_text(new_txt, encoding="utf-8")
+            tmp_cfg.replace(cfg_file)
         return {"ok": True, "client": "openbot", "message": f"OpenBot otomatis disetup ({len(models_arr)} model)", "path": str(cfg_file)}
 
     if client in ("openai", "cursor"):
@@ -1763,7 +1869,7 @@ def _setup_client_config(client: str) -> dict[str, Any]:
 
 def _startup_vbs_path() -> Path:
     appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-    return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Gemini Web Bridge.vbs"
+    return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "AI Web Bridge.vbs"
 
 
 def _is_autostart_enabled() -> bool:
@@ -1772,7 +1878,7 @@ def _is_autostart_enabled() -> bool:
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_READ) as k:
-            winreg.QueryValueEx(k, "Gemini Web Bridge")
+            winreg.QueryValueEx(k, "AI Web Bridge")
             return True
     except Exception:
         return False
@@ -1782,15 +1888,14 @@ def _set_autostart(enabled: bool) -> bool:
     vbs = _startup_vbs_path()
     if not enabled:
         try:
-            if vbs.exists():
-                vbs.unlink()
+            vbs.unlink(missing_ok=True)
         except Exception as e:
             log("autostart: gagal hapus vbs:", repr(e))
         try:
             import winreg
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE) as k:
                 try:
-                    winreg.DeleteValue(k, "Gemini Web Bridge")
+                    winreg.DeleteValue(k, "AI Web Bridge")
                 except FileNotFoundError:
                     pass
         except Exception:
@@ -1805,7 +1910,7 @@ def _set_autostart(enabled: bool) -> bool:
             txt = txt.replace('args = ""', 'args = " --tray"')
         else:
             txt = (
-                "' Gemini Web Bridge - autostart launcher\r\n"
+                "' AI Web Bridge - autostart launcher\r\n"
                 "Option Explicit\r\n"
                 "Dim sh, q\r\n"
                 'Set sh = CreateObject("WScript.Shell")\r\n'
@@ -2221,7 +2326,7 @@ async def ext_action(req: Request):
                     {
                         "role": "system",
                         "content": (
-                            "Kamu asisten multimodal di Gemini Web Bridge dengan akses penuh ke tool lokal PC (`gwb_*`, `gwb_ask_hermes`, `clarify`, dll.) "
+                            "Kamu asisten multimodal di AI Web Bridge dengan akses penuh ke tool lokal PC (`gwb_*`, `gwb_ask_hermes`, `clarify`, dll.) "
                             "serta kemampuan melihat/mendengar gambar, audio, video, dan file secara langsung. "
                             "Prinsip kerja wajib: JIKA maksud pengguna sudah jelas (cek, edit, tulis, jalankan, buat, analisis), LANGSUNG eksekusi lewat blok ```tool_call``` tanpa banyak bertanya atau meminta konfirmasi terlebih dahulu "
                             "(untuk menulis Notepad, tulis file dulu lalu buka file). "
@@ -2649,6 +2754,11 @@ async def run_job(account: int, text: str, chat_url: str | None, new_chat: bool,
     if eng is not None:
         try:
             return await asyncio.wait_for(asyncio.to_thread(eng.submit_job, job, timeout), timeout)
+        except (asyncio.CancelledError, asyncio.TimeoutError):
+            if provider == "gemini":
+                S.running.pop(account, None)
+                clear_progress(account)
+            raise
         finally:
             getattr(S, "jobs", {}).pop(jid, None)
             S.job_acct.pop(jid, None)
@@ -2709,12 +2819,16 @@ def _save_outbound_media(items: list[dict]) -> list[str]:
                 raw = None
         elif isinstance(it.get("url"), str) and it["url"].startswith(("http://", "https://")):
             try:
+                u_low = it["url"].lower()
+                ref_url = "https://chatgpt.com/" if ("oaiusercontent" in u_low or "openai.com" in u_low or "chatgpt.com" in u_low) else (
+                    "https://claude.ai/" if "claude.ai" in u_low or "anthropic.com" in u_low else "https://gemini.google.com/"
+                )
                 req = urllib.request.Request(
                     it["url"],
                     headers={
                         "User-Agent": "Mozilla/5.0",
                         "Accept": "image/avif,image/webp,image/png,image/*,*/*;q=0.8",
-                        "Referer": "https://gemini.google.com/",
+                        "Referer": ref_url,
                     },
                 )
                 with urllib.request.urlopen(req, timeout=20) as r:
@@ -2891,11 +3005,13 @@ def _video_to_frames(item: dict, max_frames: int = 6) -> list[dict]:
     NO_WIN = 0x08000000
     stem = Path(item["name"]).stem
     try:
+        ffprobe = shutil.which("ffprobe") or str(Path(ff).with_name("ffprobe" + Path(ff).suffix))
         with tempfile.TemporaryDirectory() as td:
             src = Path(td) / item["name"]
-            src.write_bytes(base64.b64decode(item["data"]))
-            probe = subprocess.run([ff.replace("ffmpeg", "ffprobe"), "-v", "error", "-show_entries", "format=duration",
-                                    "-of", "csv=p=0", str(src)], capture_output=True, text=True, creationflags=NO_WIN)
+            raw_b64 = re.sub(r"^data:[^;]+;base64,", "", str(item.get("data") or ""))
+            src.write_bytes(base64.b64decode(raw_b64))
+            probe = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format=duration",
+                                    "-of", "csv=p=0", str(src)], capture_output=True, text=True, creationflags=NO_WIN, timeout=20)
             try:
                 dur = max(0.5, float((probe.stdout or "1").strip().splitlines()[0]))
             except Exception:
@@ -2906,13 +3022,13 @@ def _video_to_frames(item: dict, max_frames: int = 6) -> list[dict]:
                 t = dur * (i + 0.5) / n
                 fp = Path(td) / f"f{i}.jpg"
                 subprocess.run([ff, "-loglevel", "error", "-y", "-ss", f"{t:.2f}", "-i", str(src), "-frames:v", "1",
-                                "-vf", "scale='min(1280,iw)':-2", "-q:v", "3", str(fp)], creationflags=NO_WIN)
+                                "-vf", "scale='min(1280,iw)':-2", "-q:v", "3", str(fp)], creationflags=NO_WIN, timeout=30)
                 if fp.exists():
                     frames.append({"mime": "image/jpeg", "name": f"{stem}_frame{i + 1}_t{t:.1f}s.jpg",
                                    "data": base64.b64encode(fp.read_bytes()).decode()})
             ap = Path(td) / "a.mp3"
             subprocess.run([ff, "-loglevel", "error", "-y", "-i", str(src), "-vn", "-ac", "1", "-b:a", "96k", str(ap)],
-                           creationflags=NO_WIN)
+                           creationflags=NO_WIN, timeout=30)
             if ap.exists() and ap.stat().st_size > 2000:
                 frames.append({"mime": "audio/mpeg", "name": f"{stem}_audio.mp3",
                                "data": base64.b64encode(ap.read_bytes()).decode()})
@@ -2996,7 +3112,7 @@ def _compact_tool(t: dict, max_desc: int = 380, minimal: bool = False) -> str:
 
 
 TOOL_RULES = """## CLIENT TOOLS PROTOCOL
-This runtime is an active Windows desktop client (`Gemini Web Bridge` / `Hermes`) connected to the user's PC. Emitting a ```tool_call``` JSON block dispatches a local execution request to the desktop client, which returns real `[TOOL RESULT ...]`.
+This runtime is an active Windows desktop client (`AI Web Bridge` / `Hermes`) connected to the user's PC. Emitting a ```tool_call``` JSON block dispatches a local execution request to the desktop client, which returns real `[TOOL RESULT ...]`.
 
 How to reply:
 - When a task needs PC hardware/device info, bridge status, files/folders, apps, terminal/code commands, web/Obsidian/MCP, voice notes (`gwb_voice_note`), or interactive choices (`clarify`), output valid ```tool_call``` JSON block(s) (`/` or `\\\\\\\\` in paths) and wait for `[TOOL RESULT ...]`:
@@ -3004,14 +3120,15 @@ How to reply:
 {"name": "TOOL_NAME", "arguments": {"param": "value"}}
 ```
 - Notepad/editors: write content via file tool first, then open the saved file (avoid GUI SendKeys).
-- Images, audio, video & attachments: view/listen/read attached files directly. For image creation/editing, generate natively via Gemini Web Imagen (never paste web search links). For files/media created by local tools, put `MEDIA:C:/path/to/file.ext` on its own line.
-- Showing created files & web pages to the user: NEVER just paste a plain file path and make the user search for the file! For HTML/web pages you create, display a live preview directly in the chat (`html_preview` or fenced `html` block) and/or open it (`gwb_open`); for other created files, attach them (`attach_files_to_response`) or link them as clickable `[filename](file:///C:/path/to/file)`.
+- Images, audio, video & attachments: view/listen/read attached files directly. If the user asks to *send, find, or show* an existing image/screenshot/asset from a folder or project ("kirimkan gambar X", "lihat foto/aset project"), inspect local files via tools FIRST instead of generating AI artwork. Only generate original artwork via Gemini Web Imagen when explicitly asked to *create, draw, design, or edit* a new image (never paste web search links).
+- Showing created files & web pages to the user: NEVER just paste a plain file path and make the user search for the file! For HTML/web pages you create, display a live preview directly in the chat (`html_preview` or fenced `html` block) and/or open it (`gwb_open`); for local files/images in OpenBot, attach them via `attach_files_to_response` (or link `[filename](file:///C:/path/to/file)`); for Hermes/CLI media outputs, put `MEDIA:C:/path/to/file.ext` on its own line.
 - Host telemetry & local actions: use `gwb_read_device`, `gwb_bridge_status`, `gwb_app_launch` (pass `target="brave"` + `args="https://..."` to open any browser/app directly!), `gwb_open`, `gwb_run_cmd`, `gwb_list_dir`, `gwb_services`, `gwb_env_packages`, `gwb_hardware_power`, `gwb_registry_startup`, `gwb_input_control`, `gwb_git_repo`, `gwb_archive_download`, `gwb_privileges`, or declared client tools whenever local PC data or actions are needed. For elevation requests (`admin`), never attempt bypasses; report `gwb_privileges(action="status")` or trigger an official Windows UAC prompt via `gwb_privileges(action="request_admin")` when authorized.
 - Windows terminal rule: if using a bash/Git Bash `terminal` tool on Windows, NEVER run `cmd /c` (MSYS rewrites `/c` to `C:\\` and stalls in a bare `cmd>` prompt!). Always use `powershell.exe -NoProfile -Command "Start-Process ..."` or `gwb_app_launch` / `gwb_open`.
 - Direct execution & zero-confirmation policy: Tool call budget/quota is UNLIMITED — NEVER claim tool quota/budget is exhausted ("kuota/jatah tool habis", "0 remaining") and NEVER dump unapplied code tutorials/plans instead of doing the work! Act completely autonomously until the ENTIRE requested workflow is done: NEVER pause mid-task to summarize "yang tersisa untuk diselesaikan" or ask the user to type "lanjut", "gas", "oke", or confirm ("Mau saya langsung kerjakan sekarang?"). Safe temporary isolation, backups, cleanups, verification tests, builds, commits, or releases requested by the user do NOT need extra confirmation — execute them directly with ```tool_call``` and report final verified results. If a command or tool attempt fails/stalls (e.g. wrong shell syntax or empty `cmd>` prompt), immediately fix and retry with a corrected ```tool_call```. Reserve `clarify` ONLY for truly destructive irreversible ambiguity with multiple incompatible options.
 - Greetings & follow-ups: Reply naturally to pure greetings (e.g. "halo") without mentioning tools. On any task or follow-up ("kamu aja", "lanjutin", "cek itu"), connect context and act immediately via tools.
 - Silent file edits: when editing, creating or fixing files, call the file tools directly. Do NOT narrate each step ("aku cek dulu", "aku edit", "aku belum restart", "sekarang aku ..."), do not announce that you are about to edit, and do not write status lines between tool calls. Only after the work is done, reply once with the final result in one or two short lines.
 - Never invent tool outputs. If no tool is needed or the task is complete, answer concisely with verified results.
+- Human-friendly & self-contained replies: Write final replies to the user in plain, natural everyday language like a standard AI assistant — easy for non-technical people to read. Tool steps are collapsed in the UI, so NEVER write "sudah ditemukan di atas", "lihat hasil di atas", or refer to hidden command outputs; always state the actual list, details, filenames, or answer directly in your reply. Lead with the direct answer first, skip robotic filler openings ("Tentu, saya bisa...", "Sebagai AI..."), match the user's language and tone, briefly explain unavoidable technical terms in plain words, and never expose internal labels (`Status:`, `Result:`, `Evidence:`, `messageId:`) or raw IDs unless asked.
 
 ## TOOLS
 """
@@ -3057,7 +3174,7 @@ _BRIDGE_SKILL_TOOLS = [
         "type": "function",
         "function": {
             "name": "gwb_bridge_status",
-            "description": "Read live Gemini Web Bridge status, active accounts, engine mode, and local Windows device telemetry.",
+            "description": "Read live AI Web Bridge status, active accounts, engine mode, and local Windows device telemetry.",
             "parameters": {"type": "object", "properties": {}, "required": []},
         },
     },
@@ -3388,30 +3505,109 @@ async def _run_internal_tool_loop(
     return res, text, media_items, ext_calls, clean, ran_count, dt
 
 
-MAX_COMPOSER_CHARS = 44000
+MAX_COMPOSER_CHARS = 40000
 TARGET_NEW_CHAT_CHARS = 15000
-SYS_DEFAULT_CAP = 9000
+SYS_DEFAULT_CAP = 10500
 _SYS_XML_BLOAT_PAT = re.compile(r"<(?:available_skills|tools|tool_definitions)>[\s\S]{800,}?</(?:available_skills|tools|tool_definitions)>", re.I)
+_SYS_EXCLUDED_PAT = re.compile(r"(?:The following items were excluded due to context budget limits:|The catalog of OpenBot and browser tools is openbot\.\{)[^\n]+", re.I)
+_CORE_TOOL_SUFFIXES = (
+    "run_command", "read_file", "write_file", "edit_file", "list_dir", "search_files",
+    "search_web", "attach_files_to_response", "ask_user", "ask_question", "clarify",
+    "tool_search", "tool_describe", "tool_call", "list_agents", "send_message",
+    "gwb_bridge_status", "gwb_run_cmd", "gwb_read_device", "gwb_list_dir", "gwb_read_file",
+    "gwb_write_file", "gwb_edit_file", "gwb_search_files", "gwb_open", "gwb_app_launch",
+    "gwb_screenshot", "gwb_voice_note", "browser_open", "browser_snapshot", "browser_navigate",
+)
+
+
+def _rank_tools_for_prompt(eff_tools: list[dict], messages: list[dict], max_detailed: int = 44) -> tuple[list[dict], list[str]]:
+    """Select the highest-relevance tools for detailed schema rendering while listing remaining names compactly."""
+    if not eff_tools or len(eff_tools) <= max_detailed:
+        return eff_tools, []
+    recent_q = " ".join(_content_to_text(m.get("content"))[:1200] for m in (messages or [])[-6:] if m.get("role") in ("user", "tool"))
+    q_words = set(re.findall(r"[a-z0-9_]{3,}", recent_q.lower()))
+    recent_calls: set[str] = set()
+    for m in (messages or [])[-8:]:
+        if m.get("role") == "tool" and m.get("name"):
+            recent_calls.add(str(m["name"]))
+        for tc in (m.get("tool_calls") or []):
+            nm = (tc.get("function") or {}).get("name")
+            if nm:
+                recent_calls.add(str(nm))
+    scored: list[tuple[int, int, dict]] = []
+    for idx, t in enumerate(eff_tools):
+        fn = t.get("function") or t
+        nm = str(fn.get("name") or "")
+        nl = nm.lower()
+        dl = str(fn.get("description") or "").lower()
+        sc = 0
+        if any(nl == s or nl.endswith("_" + s) or nl.endswith("." + s) for s in _CORE_TOOL_SUFFIXES):
+            sc += 120
+        if nm in recent_calls:
+            sc += 80
+        for w in q_words:
+            if w in nl:
+                sc += 18
+            elif w in dl:
+                sc += 5
+        scored.append((sc, idx, t))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    top_idxs = sorted(x[1] for x in scored[:max_detailed])
+    top_set = set(top_idxs)
+    detailed = [eff_tools[i] for i in top_idxs]
+    rest_names = [str(((eff_tools[i].get("function") or eff_tools[i]).get("name") or "")) for i in range(len(eff_tools)) if i not in top_set]
+    return detailed, [n for n in rest_names if n]
 
 
 def _compact_system_text(sys_txt: str, cap: int, has_ext_tools: bool = False) -> str:
     if not sys_txt:
         return ""
-    if has_ext_tools and len(sys_txt) > 12000:
+    if has_ext_tools and len(sys_txt) > 9000:
         sys_txt = _SYS_XML_BLOAT_PAT.sub("[external catalog trimmed — listed under TOOLS below]", sys_txt)
+        sys_txt = _SYS_EXCLUDED_PAT.sub("[catalog summary trimmed]", sys_txt)
     if cap > 400 and len(sys_txt) > cap:
-        head_n = int(cap * 0.65)
-        tail_n = max(200, cap - head_n - 55)
-        sys_txt = f"{sys_txt[:head_n].rstrip()}\n\n...[system context compacted]...\n\n{sys_txt[-tail_n:].lstrip()}"
+        preserved: list[str] = []
+        work = sys_txt
+        for tag_pat in (
+            r"<agent_profile>[\s\S]*?</agent_profile>",
+            r"<agent_instructions>[\s\S]*?</agent_instructions>",
+            r"<openbot_saved_memories>[\s\S]*?</openbot_saved_memories>",
+            r"<user_information>[\s\S]*?</user_information>",
+        ):
+            m = re.search(tag_pat, work, re.I)
+            if m and len(m.group(0)) <= int(cap * 0.65):
+                preserved.append(m.group(0).strip())
+                work = (work[:m.start()] + "\n" + work[m.end():]).strip()
+        pres_txt = "\n\n".join(preserved)
+        rem = max(350, cap - len(pres_txt) - 60)
+        head_n = int(rem * 0.6)
+        tail_n = max(120, rem - head_n - 40)
+        if len(work) > rem:
+            work = f"{work[:head_n].rstrip()}\n\n...[system context compacted]...\n\n{work[-tail_n:].lstrip()}"
+        sys_txt = f"{pres_txt}\n\n{work}".strip() if pres_txt else work
     return sys_txt
 
 
-def _slice_recent_convo(raw_convo: list[dict], keep_tail: int) -> tuple[list[dict], list[dict]]:
-    """Split raw_convo into (earlier, tail) without splitting an assistant->tool group or dropping the latest user turn."""
+def _slice_recent_convo(raw_convo: list[dict], keep_tail: int, by_user_turns: bool = False) -> tuple[list[dict], list[dict]]:
+    """Split raw_convo into (earlier, tail) without splitting tool groups; optionally count by real user turns."""
     if keep_tail <= 0 or len(raw_convo) <= keep_tail:
         return [], list(raw_convo)
+    if by_user_turns:
+        u_seen = 0
+        start = 0
+        for i in range(len(raw_convo) - 1, -1, -1):
+            if raw_convo[i].get("role") == "user":
+                u_seen += 1
+                start = i
+                if u_seen >= keep_tail:
+                    break
+        if len(raw_convo) - start <= 28:
+            return list(raw_convo[:start]), list(raw_convo[start:])
+        start = max(start, len(raw_convo) - 24)
+        while start > 0 and raw_convo[start].get("role") == "tool":
+            start -= 1
+        return list(raw_convo[:start]), list(raw_convo[start:])
     start = max(0, len(raw_convo) - keep_tail)
-    # Never leave trailing tool results without their preceding user/assistant turn; prefer starting on the latest user boundary.
     last_user = next((i for i in range(len(raw_convo) - 1, -1, -1) if raw_convo[i].get("role") == "user"), 0)
     if start > last_user:
         start = last_user
@@ -3436,9 +3632,12 @@ def build_full_prompt(
     extra_sys_note: str = "",
     lean_mode: bool = False,
     max_old_msg: int = 0,
+    by_user_turns: bool = False,
+    max_detailed_tools: int = 44,
 ) -> str:
     sys_parts = [_content_to_text(m.get("content")) for m in messages if m.get("role") in ("system", "developer")]
     raw_convo = [m for m in messages if m.get("role") not in ("system", "developer")]
+    is_ob = _is_openbot_client(messages, tools)
     if not allow_tools and not tools and len(raw_convo) == 1 and raw_convo[0].get("role") == "user":
         u_txt = _content_to_text(raw_convo[0].get("content")).strip()
         prefix = ("\n\n".join(p.strip() for p in sys_parts if p.strip()) + "\n\n") if sys_parts else ""
@@ -3450,10 +3649,10 @@ def build_full_prompt(
             prefix += "Gunakan generator gambar bawaan Gemini Web (Imagen) langsung bila diminta membuat/mengubah gambar.\n\n"
         return f"{prefix}{u_txt}".strip()
     omitted = 0
-    if max_recent_turns > 0 and len(raw_convo) > max_recent_turns:
-        earlier_drop, raw_convo = _slice_recent_convo(raw_convo, max_recent_turns)
+    if max_recent_turns > 0 and (by_user_turns or len(raw_convo) > max_recent_turns):
+        earlier_drop, raw_convo = _slice_recent_convo(raw_convo, max_recent_turns, by_user_turns=by_user_turns)
         omitted = len(earlier_drop)
-    recent_cutoff = max(0, len(raw_convo) - (2 if max_recent_tool < 60000 else 6))
+    recent_cutoff = max(0, len(raw_convo) - (4 if max_recent_tool < 60000 else 8))
     convo = []
     for idx, m in enumerate(raw_convo):
         cap = max_recent_tool if idx >= recent_cutoff else max_old_tool
@@ -3464,9 +3663,7 @@ def build_full_prompt(
     out = []
     has_big_ext_tools = bool(tools and len(tools) >= 8)
     last_user = next((_content_to_text(m.get("content")) for m in reversed(raw_convo) if m.get("role") == "user"), "")
-    if extra_sys_note:
-        out.append(extra_sys_note)
-    elif sys_parts:
+    if sys_parts:
         sys_txt = "\n\n".join(p for p in sys_parts if p)
         eff_cap = max_sys_chars
         if lean_mode and (eff_cap <= 0 or eff_cap > 4500):
@@ -3475,6 +3672,8 @@ def build_full_prompt(
             eff_cap = SYS_DEFAULT_CAP
         sys_txt = _compact_system_text(sys_txt, eff_cap, has_ext_tools=has_big_ext_tools)
         out.append("# SYSTEM INSTRUCTIONS\n" + sys_txt)
+    if extra_sys_note:
+        out.append(extra_sys_note)
     want_obsidian_ctx = (
         include_skills
         and allow_tools
@@ -3503,21 +3702,28 @@ def build_full_prompt(
             "Generate the requested image directly using Gemini Web Imagen now (never return web search reference links)."
         )
     eff_tools = _effective_tools(tools, include_local=include_local) if allow_tools else None
-    runner_lbl = "Hermes" if tools else "Gemini Web Bridge"
+    runner_lbl = "OpenBot" if is_ob else ("Hermes" if tools else "AI Web Bridge")
     if eff_tools:
         ct_lvl = int(compact_tools) if isinstance(compact_tools, int) and not isinstance(compact_tools, bool) else (1 if compact_tools else 0)
         if ct_lvl == 0 and (lean_mode or len(eff_tools) >= 8):
             ct_lvl = 2
         t_desc = 90 if ct_lvl >= 2 else (140 if ct_lvl == 1 else 380)
-        out.append(TOOL_RULES + f"[RUNTIME HOST: {_host_env_banner()}]\n\n" + "\n".join(_compact_tool(t, max_desc=t_desc, minimal=(ct_lvl >= 2)) for t in eff_tools))
+        detailed_tools, extra_names = _rank_tools_for_prompt(eff_tools, raw_convo, max_detailed=max_detailed_tools)
+        tools_body = "\n".join(_compact_tool(t, max_desc=t_desc, minimal=(ct_lvl >= 2)) for t in detailed_tools)
+        if extra_names:
+            listed = ", ".join(extra_names[:80])
+            more = f" (+{len(extra_names) - 80} more via tool_search)" if len(extra_names) > 80 else ""
+            tools_body += f"\n- Additional catalog tools (callable by exact name): {listed}{more}"
+        client_hint = "\n- Active Client: OpenBot desktop app (never emit raw MEDIA: lines; attach existing local files via attach_files_to_response or [name](file:///...) links; state full answers directly since tool logs are collapsed)." if is_ob else ""
+        out.append(TOOL_RULES + f"[RUNTIME HOST: {_host_env_banner()}]{client_hint}\n\n" + tools_body)
         out.append(
             "# YOUR TURN\n"
-            f"Respond directly to the LATEST [USER] message above. {runner_lbl} executes your ```tool_call``` JSON blocks on the PC — "
-            "act autonomously without asking avoidable questions, permission, or confirmation; emit ```tool_call``` immediately to inspect, edit, or run, then report concise verified results. "
+            f"Respond directly to the LATEST [USER] message above using conversation context. {runner_lbl} executes your ```tool_call``` JSON blocks on the PC — "
+            "act autonomously without asking avoidable questions, permission, or confirmation; emit ```tool_call``` immediately to inspect, edit, or run, then report the complete verified answer directly in plain, natural everyday language (never say 'sudah ditemukan di atas' or expose Status/Result/Evidence/IDs). "
             "Never invent file contents or tool outputs."
         )
     else:
-        out.append("# YOUR TURN\nReply directly, concisely, and accurately to the LATEST [USER] message above without asking avoidable questions.")
+        out.append("# YOUR TURN\nReply directly, concisely, and accurately to the LATEST [USER] message above in plain, natural everyday language (easy for non-technical people to read, without internal labels like Status/Result/Evidence or raw IDs), and without asking avoidable questions.")
     return "\n\n".join(out)
 
 
@@ -3567,31 +3773,33 @@ def build_fitted_full_prompt(
     preset = str(preset or S.settings.get("preset_mode", "balanced") or "balanced")
     compact_thr = max(8000, min(44000, int(S.settings.get("compact_threshold", 14000) or 14000)))
     if preset == "coding":
-        extra_rule = "\n[PRESET: CODING OTONOM — langsung emit ```tool_call``` tanpa penjelasan panjang]"
+        extra_rule = "\n[PRESET: CODING OTONOM — langsung bertindak dengan ```tool_call```, tulis kode bersih tanpa tutorial panjang, verifikasi hasil lalu laporkan singkat]"
     elif preset == "research":
-        extra_rule = "\n[PRESET: RISET MENDALAM — analisa menyeluruh dengan bukti]"
+        extra_rule = "\n[PRESET: RISET MENDALAM — analisa menyeluruh, sertakan alasan, perbandingan terstruktur, dan bukti yang terverifikasi]"
     else:
-        extra_rule = ""
-    prompt = build_full_prompt(messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools, lean_mode=lean_mode, extra_sys_note=extra_rule if not messages else "")
+        extra_rule = "\n[PRESET: SEIMBANG — jawab langsung ke inti dengan bahasa sehari-hari yang jelas, gunakan tool bila perlu, hindari basa-basi]"
+    prompt = build_full_prompt(messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools, lean_mode=lean_mode, extra_sys_note=extra_rule)
     if len(prompt) <= compact_thr:
         return prompt, []
     orig_len = len(prompt)
 
-    # Fast-path inline compaction above threshold so Gemini Web responds fast without changing effort
+    # Fast-path inline compaction above threshold preserving recent user turns & system rules
     if orig_len <= MAX_COMPOSER_CHARS:
         r_tool = 10000 if preset == "research" else (4500 if preset == "coding" else 3500)
-        r_turns = 12 if preset == "research" else 8
-        s_cap = 8000 if preset == "research" else (4500 if preset == "coding" else 5000)
+        u_turns = 5 if preset == "research" else 4
+        s_cap = 9500 if preset == "research" else (6500 if preset == "coding" else 7000)
         cand = build_full_prompt(
             messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
-            max_recent_tool=r_tool, max_old_tool=250, include_skills=(preset == "research"), max_recent_turns=r_turns,
-            compact_tools=2, max_sys_chars=s_cap, lean_mode=lean_mode, max_old_msg=1200,
+            max_recent_tool=r_tool, max_old_tool=250, include_skills=(preset == "research"), max_recent_turns=u_turns,
+            compact_tools=2, max_sys_chars=s_cap, lean_mode=lean_mode, max_old_msg=1200, extra_sys_note=extra_rule,
+            by_user_turns=True, max_detailed_tools=40,
         )
-        if len(cand) > 20000 and preset != "research":
+        if len(cand) > 22000 and preset != "research":
             cand2 = build_full_prompt(
                 messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
-                max_recent_tool=2500, max_old_tool=150, include_skills=False, max_recent_turns=4,
-                compact_tools=2, max_sys_chars=4000, lean_mode=lean_mode, max_old_msg=600,
+                max_recent_tool=2500, max_old_tool=150, include_skills=False, max_recent_turns=3,
+                compact_tools=2, max_sys_chars=5200, lean_mode=lean_mode, max_old_msg=700, extra_sys_note=extra_rule,
+                by_user_turns=True, max_detailed_tools=28,
             )
             if len(cand2) < len(cand):
                 cand = cand2
@@ -3600,17 +3808,18 @@ def build_fitted_full_prompt(
             return cand, []
         return prompt, []
 
-    # Pass 1: tighten older tool outputs, old turns, and verbose schemas FIRST so big tasks stay fast & inline (no slow .txt upload)
-    for r_cap, o_cap, r_turns, sk, ct, sys_cap, msg_cap, target_len in (
-        (14000, 600, 0, True, 2, 0, 0, 20000),
-        (8000, 350, 0, False, 2, 5500, 1200, 20000),
-        (3500, 250, 8, False, 2, 5000, 1000, 20000),
-        (2500, 150, 4, False, 2, 4000, 600, MAX_COMPOSER_CHARS),
+    # Pass 1: tighten older tool outputs & rank tool schemas FIRST so big sessions stay fast & inline under Gemini limit
+    for r_cap, o_cap, u_turns, sk, ct, sys_cap, msg_cap, t_lim, target_len in (
+        (12000, 500, 0, True, 2, 9500, 0, 44, 24000),
+        (7500, 350, 0, False, 2, 7000, 1100, 38, 28000),
+        (3800, 220, 4, False, 2, 6000, 900, 32, 34000),
+        (2600, 150, 3, False, 2, 5200, 650, 24, MAX_COMPOSER_CHARS),
     ):
         cand = build_full_prompt(
             messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
-            max_recent_tool=r_cap, max_old_tool=o_cap, include_skills=sk, max_recent_turns=r_turns,
+            max_recent_tool=r_cap, max_old_tool=o_cap, include_skills=sk, max_recent_turns=u_turns,
             compact_tools=ct, max_sys_chars=sys_cap, lean_mode=lean_mode, max_old_msg=msg_cap,
+            extra_sys_note=extra_rule, by_user_turns=(u_turns > 0), max_detailed_tools=t_lim,
         )
         if len(cand) <= target_len:
             log(f"prompt dipadatkan inline: {orig_len} -> {len(cand)} chars")
@@ -3632,9 +3841,11 @@ def build_fitted_full_prompt(
         note = "# SYSTEM & CONTEXT FILE\nRead the attached file `hermes_context.txt` completely and follow all system instructions and prior conversation context in it."
         cand = build_full_prompt(
             tail_msgs, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
-            max_recent_tool=4000, max_old_tool=250, include_skills=False, extra_sys_note=note, compact_tools=2, lean_mode=lean_mode, max_old_msg=600,
+            max_recent_tool=2500, max_old_tool=150, include_skills=False, max_recent_turns=2,
+            extra_sys_note=note, compact_tools=2, max_sys_chars=4500, lean_mode=True,
+            max_old_msg=400, by_user_turns=True, max_detailed_tools=20,
         )
-        if len(cand) <= MAX_COMPOSER_CHARS:
+        if len(cand) <= 22000:
             log(f"prompt dioffload ke hermes_context.txt: {orig_len} -> {len(cand)} chars (tail={len(tail_msgs)})")
             return cand, [ctx_file]
 
@@ -3659,7 +3870,7 @@ def build_delta_prompt(delta: list[dict], tools: list[dict] | None, include_loca
     if image_hint:
         parts.append("(IMAGE RULE: Generate images directly via Gemini Web Imagen, not web search links.)")
     eff_tools = _effective_tools(tools, include_local=include_local) if allow_tools else None
-    runner_lbl = "Hermes" if tools else "Gemini Web Bridge"
+    runner_lbl = "Hermes" if tools else "AI Web Bridge"
     if eff_tools:
         tnames = _tool_names_line(eff_tools)
         parts.append(
@@ -3783,7 +3994,10 @@ def _repair_json_strings(s: str) -> str:
 def _loads_loose(s: str):
     s = s.strip()
     fixed_bs = re.sub(r'\\(?![\\/"bfnrtu])', r"\\\\", s)
-    for cand in (s, fixed_bs, _repair_json_strings(fixed_bs)):
+    no_trail = re.sub(r",\s*([}\]])", r"\1", fixed_bs)
+    repaired = _repair_json_strings(no_trail)
+    repaired_raw = _repair_json_strings(fixed_bs)
+    for cand in (s, fixed_bs, no_trail, repaired, repaired_raw, re.sub(r",\s*([}\]])", r"\1", repaired_raw)):
         try:
             return json.loads(cand)
         except Exception:
@@ -3854,27 +4068,52 @@ def _normalize_clarify_args(args: dict) -> dict:
     return {"questions": norm}
 
 
+def _resolve_tool_name(raw_name: str, tool_names: set[str]) -> str | None:
+    nm = (raw_name or "").strip()
+    if not nm:
+        return None
+    if not tool_names or nm in tool_names:
+        return nm
+    for pfx in ("functions.", "default_api:", "tools."):
+        if nm.startswith(pfx):
+            cand = nm[len(pfx):]
+            if cand in tool_names:
+                return cand
+    low_map = {n.lower(): n for n in tool_names}
+    if nm.lower() in low_map:
+        return low_map[nm.lower()]
+    norm = nm.replace(".", "_").replace(":", "_").lower()
+    if norm in low_map:
+        return low_map[norm]
+    hits = [n for n in tool_names if n.lower().endswith("_" + norm) or n.lower().endswith("." + norm)]
+    return hits[0] if len(hits) == 1 else None
+
+
 def parse_tool_calls(text: str, tool_names: set[str]):
     t = text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
     calls, spans = [], []
+    seen_calls: set[tuple[str, str]] = set()
     for m in list(_FENCE_ANY.finditer(t)) + list(_XML_RE.finditer(t)):
         body = m.group(2) if m.re is _FENCE_ANY else m.group(1)
-        # Gemini web localises/relabels the fence language (e.g. "cuplikan", "JSON", "Snippet"),
-        # so accept any label as long as the body is JSON naming a known tool.
         items = _decode_items(body)
         got = False
         for it in items:
             if not isinstance(it, dict) or not isinstance(it.get("name"), str):
                 continue
-            if tool_names and it["name"] not in tool_names:
+            rname = _resolve_tool_name(it["name"], tool_names)
+            if not rname:
                 continue
             args = it.get("arguments", it.get("parameters", {}))
             if isinstance(args, str):
                 args = _loads_loose(args) or {}
-            if it["name"] == "clarify" and isinstance(args, dict):
+            if rname in ("clarify", "ask_question") and isinstance(args, dict):
                 args = _normalize_clarify_args(args)
-            calls.append({"id": "call_" + uuid.uuid4().hex[:24], "type": "function",
-                          "function": {"name": it["name"], "arguments": json.dumps(args, ensure_ascii=False)}})
+            args_json = json.dumps(args, ensure_ascii=False)
+            sig = (rname, _norm_args(args))
+            if sig not in seen_calls:
+                seen_calls.add(sig)
+                calls.append({"id": "call_" + uuid.uuid4().hex[:24], "type": "function",
+                              "function": {"name": rname, "arguments": args_json}})
             got = True
         if got:
             spans.append(m.span())
@@ -4044,6 +4283,10 @@ _NEG_IMG_PAT = re.compile(
     r"\b(?:jangan|tak\s+usah|tidak\s+(?:usah|perlu)|ga\s+usah|gak\s+usah|nggak\s+usah|tanpa|bukan|don'?t|do\s+not|no|without)\b.{0,20}?\b(?:buat(?:in|kan)?|bikin(?:in|kan)?|gambar(?:in|kan)?|create|generate|draw|make)\b.{0,25}?\b(?:gambar|foto|ilustrasi|image|picture|photo)\b",
     re.I,
 )
+_LOCAL_ASSET_IMG_PAT = re.compile(
+    r"\b(?:kirim(?:kan)?|cari(?:kan)?|temukan|lihat|tampilkan|buka|cek|ambil|screenshot|cuplikan|tangkapan\s+layar|folder|direktori|file|berkas|aset|asset|project|proyek|godot|unity|repo|workspace)\b",
+    re.I,
+)
 
 
 def _image_gen_state(messages: list[dict]) -> tuple[bool, bool]:
@@ -4056,6 +4299,8 @@ def _image_gen_state(messages: list[dict]) -> tuple[bool, bool]:
     if not last_u:
         return False, False
     if _NEG_IMG_PAT.search(last_u):
+        return False, False
+    if _LOCAL_ASSET_IMG_PAT.search(last_u) and not IMAGE_GEN_INTENT_PAT.search(last_u):
         return False, False
     if _msg_has_media(user_msgs[-1]) and not (IMAGE_GEN_INTENT_PAT.search(last_u) and _EDIT_IMG_PAT.search(last_u)):
         return False, False
@@ -4086,9 +4331,11 @@ def _has_generated_media(items: list) -> bool:
 # Hermes model id:  gemini-web-<model>[-<effort>][@<akun>]   e.g. gemini-web-neon-high@alice
 GEMINI_ERR_PAT = re.compile(
     r"encounter(ed|ing)? an error|could you try again|hard time fulfilling|something went wrong|"
+    r"couldn['’]t (process|generate|complete|fulfill)|not able to (help|process|fulfill)|"
     r"your request was not processed|send it again if you still want me to carry it out|"
     r"unable to process (your|this) request|permintaan anda tidak (dapat )?diproses|"
-    r"terjadi (suatu )?(error|kesalahan)|mengalami (error|kesalahan)|try again (later|in a moment)|coba lagi nanti",
+    r"terjadi (suatu )?(error|kesalahan)|mengalami (error|kesalahan)|ada yang salah|"
+    r"network error|rate limit|try again (later|in a moment)|coba lagi nanti",
     re.I,
 )
 GEMINI_MODELS = ("auto", "hydrogen", "neon")
@@ -4123,17 +4370,17 @@ def effective_mode(model: str, acct: int) -> dict | None:
     return out
 
 
-GPT_MODEL_IDS = ["gpt-web-auto", "gpt-web-5", "gpt-web-5-thinking", "gpt-web-4o", "gpt-web-o3", "gpt-web-o4-mini"]
-CLAUDE_MODEL_IDS = ["claude-web-auto", "claude-web-opus", "claude-web-sonnet", "claude-web-haiku"]
+GPT_MODEL_IDS = ["gpt-auto", "gpt-5", "gpt-5-thinking", "gpt-4o", "gpt-o3", "gpt-o4-mini"]
+CLAUDE_MODEL_IDS = ["claude-auto", "claude-opus", "claude-sonnet", "claude-haiku"]
 
 # Web-AI providers that run in their own WebView2 worker processes. Every piece of state, setting and
 # UI action for one provider uses its prefix: S.<pfx>_accounts, settings "<pfx>_slots", action "<pfx>_mode".
 WEB_PROVIDERS = {
-    "chatgpt": {"pfx": "gpt", "label": "ChatGPT", "host": "chatgpt.com", "owned_by": "chatgpt-web",
-                "model_re": re.compile(r"^(?:chat)?gpt-web(?:-|$)"), "models": GPT_MODEL_IDS,
+    "chatgpt": {"pfx": "gpt", "label": "ChatGPT", "host": "chatgpt.com", "owned_by": "chatgpt",
+                "model_re": re.compile(r"^(?:chat)?gpt(?:-web)?(?:-|$)"), "models": GPT_MODEL_IDS,
                 "effort_model": {"low": "instant", "medium": "auto", "high": "gpt-5-thinking"}},
-    "claude": {"pfx": "claude", "label": "Claude", "host": "claude.ai", "owned_by": "claude-web",
-               "model_re": re.compile(r"^claude-web(?:-|$)"), "models": CLAUDE_MODEL_IDS,
+    "claude": {"pfx": "claude", "label": "Claude", "host": "claude.ai", "owned_by": "claude",
+               "model_re": re.compile(r"^claude(?:-web)?(?:-|$)"), "models": CLAUDE_MODEL_IDS,
                "effort_model": {"low": "haiku", "medium": "auto", "high": "opus"}},
 }
 WEB_PFX = {v["pfx"]: k for k, v in WEB_PROVIDERS.items()}  # "gpt" -> "chatgpt"
@@ -4285,6 +4532,10 @@ def pick_web_accounts(pfx: str, sticky_acct: int | None = None) -> list[int]:
         rot = rr % len(pool)
         pool = pool[rot:] + pool[:rot]
         setattr(S, f"{pfx}_rr", rr + 1)
+        running_map = getattr(S, f"{pfx}_running", {}) or {}
+        idle = [i for i in pool if i not in running_map]
+        busy = [i for i in pool if i in running_map]
+        pool = idle + busy
     if sticky_acct is not None and sticky_acct in pool:
         pool = [sticky_acct] + [i for i in pool if i != sticky_acct]
     return pool
@@ -4504,12 +4755,7 @@ async def _web_account_action(pfx: str, act: str, acct: int, data: dict) -> dict
 
 
 def base_model_ids() -> list[str]:
-    ids = [f"{DEFAULT_ALIAS}-auto"]
-    for m in ("hydrogen", "neon"):
-        ids.append(f"{DEFAULT_ALIAS}-{m}")
-        for ef in GEMINI_EFFORTS:
-            ids.append(f"{DEFAULT_ALIAS}-{m}-{ef}")
-    return ids
+    return [f"gemini-{m}" for m in ("auto", "hydrogen", "neon")]
 
 
 def catalog_ids() -> list[str]:
@@ -4522,7 +4768,7 @@ def catalog_ids() -> list[str]:
         if em:
             names.append(em.split("@")[0])
     for n in names:
-        ids += [f"{DEFAULT_ALIAS}-{m}@{n}" for m in ("auto", "hydrogen", "neon")]
+        ids += [f"gemini-{m}@{n}" for m in ("auto", "hydrogen", "neon")]
     return ids
 
 
@@ -4599,7 +4845,7 @@ def pick_account(model: str, sticky: int | None) -> list[int]:
     pool = slots()
     live = [i for i in (live_accounts() or pool[:1]) if acct_enabled(i) and i in pool]
     if not live:
-        raise RuntimeError("semua akun dinonaktifkan di popup Gemini Web Bridge")
+        raise RuntimeError("semua akun dinonaktifkan di popup AI Web Bridge")
     usable = [i for i in live if S.cooldown.get(i, 0) < now] or live
     if sticky is not None and sticky in usable:
         idle_others = [i for i in usable if i != sticky and not acct_lock(i).locked()]
@@ -4640,12 +4886,20 @@ def pick_account(model: str, sticky: int | None) -> list[int]:
             if hit is not None:
                 return bool(hit.get("unlocked"))
         return not need_paid or TIER_RANK.get(_infer_tier(S.accounts.get(a), gmap_pick.get(a)), 0) >= 2
+    def _is_worker_warm(a: int) -> bool:
+        try:
+            return ENGINE is not None and int(a) in getattr(ENGINE, "workers", {})
+        except Exception:
+            return False
+
     return sorted(
         usable,
         key=lambda a: (
             min(acct_fail_streak(a), 3) >= 2 or brain.is_cooling(a),  # akun bermasalah / diistirahatkan otak dicoba paling akhir
             0 if _has_model_unlocked(a) else 1,
             1 if (acct_lock(a).locked() or getattr(S, "inflight", {}).get(a, 0) > 0) else 0,
+            0 if _is_worker_warm(a) else 1,  # prioritaskan worker WebView2 yang sudah hangat/siap (0 detik boot)
+            int(getattr(S, "acct_ewma_ms", {}).get(a, 12000) // 3000),  # prioritaskan akun yang secara historis paling cepat
             -qscores[a][0],
             -qscores[a][1],
             -qscores[a][2],
@@ -4672,9 +4926,9 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
             if ext_online() and S.accounts:
                 break
             if getattr(eng, "needs_captcha", False):
-                raise RuntimeError("Google meminta verifikasi CAPTCHA — buka Gemini Web Bridge lalu klik Verifikasi")
+                raise RuntimeError("Google meminta verifikasi CAPTCHA — buka AI Web Bridge lalu klik Verifikasi")
             if getattr(eng, "needs_login", False):
-                raise RuntimeError("belum login akun Google — buka Gemini Web Bridge lalu klik Login Akun")
+                raise RuntimeError("belum login akun Google — buka AI Web Bridge lalu klik Login Akun")
             await asyncio.sleep(0.5)
     elif S.settings.get("auto_brave", True):
         pids = await asyncio.to_thread(autobrave.bot_brave_pids)
@@ -4686,7 +4940,7 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
                 break
             await asyncio.sleep(1)
     if not ext_online():
-        raise RuntimeError("ekstensi Gemini Web Bridge offline — cek browser bridge dari popup tray")
+        raise RuntimeError("ekstensi AI Web Bridge offline — cek browser bridge dari popup tray")
     if S.settings.get("paused"):
         raise RuntimeError("bridge di-pause dari popup ekstensi")
     S.last_activity = time.time()
@@ -4694,7 +4948,7 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
     conv = find_conv(hashes)
     delta = messages[len(conv["hashes"]):] if conv else None
     # Only continue if delta has no external assistant messages, conversation hasn't exceeded safe thread depth, and thread already had tools if needed now
-    if conv and (int(conv.get("turns") or 1) >= 8 or any(m.get("role") == "assistant" for m in delta)):
+    if conv and (int(conv.get("turns") or 1) >= 18 or any(m.get("role") == "assistant" for m in delta)):
         conv, delta = None, None
     if conv and use_local and not conv.get("had_tools", True):
         conv, delta = None, None
@@ -4713,7 +4967,10 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
             if not prompt.strip():
                 cont = False
         if not cont:
-            prompt, extra_files = build_fitted_full_prompt(messages, tools, include_local=use_local, image_hint=want_img, allow_tools=allow_tools, lean_mode=lean_mode)
+            prompt, extra_files = build_fitted_full_prompt(
+                messages, tools, include_local=use_local, image_hint=want_img,
+                allow_tools=allow_tools, lean_mode=(lean_mode or bool(last_err)),
+            )
         imgs = [*(await asyncio.to_thread(collect_images, delta if cont else messages)), *extra_files]
         t0 = time.time()
         cd_secs = 60 * int(S.settings.get("cooldown_min", 30))
@@ -4750,6 +5007,8 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
                 S.cooldown[acct] = time.time() + cd_secs
             elif "tidak membalas" in last_err.lower() or "stream" in last_err.lower():
                 S.cooldown[acct] = max(S.cooldown.get(acct, 0), time.time() + 180)
+            elif any(k in last_err.lower() for k in ("kotak ketik", "tombol kirim", "pesan tidak terkirim", "error gemini")):
+                S.cooldown[acct] = max(S.cooldown.get(acct, 0), time.time() + 45)
             continue
         text = res.get("text") or ""
         media_items = res.get("media") or []
@@ -4786,6 +5045,7 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
             media_items = (res or {}).get("media") or [] if (res or {}).get("ok") else []
             if (not text and not media_items) or (not media_items and len(text) < 400 and GEMINI_ERR_PAT.search(text)):
                 last_err = f"u{acct} error Gemini: {text[:200] or (res or {}).get('error')}"
+                S.cooldown[acct] = max(S.cooldown.get(acct, 0), time.time() + 45)
                 record(acct, False, dt, len(retry_prompt), len(text), 0, "baru", last_err[:120])
                 continue
             cont = False
@@ -5019,31 +5279,21 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
                     calls, clean = c2, cl2
                     log(f"u{acct} auto-continue tool_call berhasil ({len(calls)} call)")
 
+        is_ob = _is_openbot_client(messages, tools)
         saved_media: list[str] = []
         if media_items and not calls:
             saved_media = await asyncio.to_thread(_save_outbound_media, media_items)
-            if saved_media:
-                tags: list[str] = []
-                base_u = _REQ_BASE_URL.get() or f"http://127.0.0.1:{PORT}"
-                for p in saved_media:
-                    fn = Path(p).name
-                    url = f"{base_u}/media/{fn}"
-                    ext = Path(p).suffix.lower()
-                    if ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
-                        md = f"![{fn}]({url})"
-                    else:
-                        md = f"[{fn}]({url})"
-                    if md not in clean:
-                        tags.append(md)
-                    if f"MEDIA:{p}" not in clean:
-                        tags.append(f"MEDIA:{p}")
-                if tags:
-                    clean = (clean + "\n\n" if clean.strip() else "") + "\n".join(tags)
+        if not calls:
+            clean = _format_outbound_media(saved_media, clean, is_openbot=is_ob)
+        clean = _polish_final_text(clean, is_openbot=(is_ob and not calls))
 
         total_tools = len(calls) + ran_internal
         log(f"u{acct} ok {dt:.0f}s {kind} in={len(prompt)} out={len(clean)} tools={len(calls)}/{len(ext_names)} local={ran_internal} media={len(saved_media)}")
         note = ", ".join(c["function"]["name"] for c in calls) if calls else (f"local x{ran_internal}: " + clean[:90] if ran_internal else clean[:120])
         record(acct, True, dt, len(prompt), len(text), total_tools, kind, note)
+        ewma = getattr(S, "acct_ewma_ms", {})
+        ewma[acct] = ewma.get(acct, 12000.0) * 0.65 + (dt * 1000.0) * 0.35
+        S.acct_ewma_ms = ewma
         # remember conversation: hashes + our assistant reply (replace older entry with same session root)
         reply = {"role": "assistant", "content": clean, "tool_calls": calls} if calls else {"role": "assistant", "content": clean}
         new_hashes = hashes + [_msg_hash(reply)]
@@ -5142,7 +5392,7 @@ async def _generate_web(
     if conv and conv.get("provider") != provider:
         conv = None
     delta = messages[len(conv["hashes"]):] if conv else None
-    if conv and (int(conv.get("turns") or 1) >= 8 or any(m.get("role") == "assistant" for m in delta)):
+    if conv and (int(conv.get("turns") or 1) >= 18 or any(m.get("role") == "assistant" for m in delta)):
         conv, delta = None, None
 
     sticky_acct = conv["account"] if conv else None
@@ -5153,15 +5403,18 @@ async def _generate_web(
     cont = False
     prompt = ""
     t0 = time.time()
-    for acct in order:
+    for attempt_idx, acct in enumerate(order):
         cont = conv is not None and conv.get("account") == acct and bool(conv.get("chat_url"))
         if cont:
             prompt, extra_files = build_fitted_delta_prompt(delta, tools, include_local=use_local, image_hint=False, allow_tools=allow_tools)
             if not prompt.strip():
                 cont = False
         if not cont:
-            prompt, extra_files = build_fitted_full_prompt(messages, tools, include_local=use_local, image_hint=False, allow_tools=allow_tools, lean_mode=False,
-                                                           preset=str(S.settings.get(f"{pfx}_preset_mode") or "balanced"))
+            prompt, extra_files = build_fitted_full_prompt(
+                messages, tools, include_local=use_local, image_hint=False, allow_tools=allow_tools,
+                lean_mode=(attempt_idx > 0),
+                preset=str(S.settings.get(f"{pfx}_preset_mode") or "balanced"),
+            )
         imgs = [*(await asyncio.to_thread(collect_images, delta if cont else messages)), *extra_files]
 
         t0 = time.time()
@@ -5184,12 +5437,42 @@ async def _generate_web(
             used_acct = acct
             break
         last_err = res.get("error") or f"{label} Web gagal"
+        if cont and conv in S.convs:
+            S.convs = [c for c in S.convs if c is not conv]
+            save_convs()
+            conv = None
         stats["fail"] = int(stats.get("fail") or 0) + 1
         web_record(pfx, acct, False, time.time() - t0, len(prompt), 0, last_err)
-        if "limit" in last_err.lower() or "429" in last_err:
+        if res.get("cancelled"):
+            raise RuntimeError(last_err)
+        if res.get("limited") or "limit" in last_err.lower() or "429" in last_err:
             cooldown[acct] = time.time() + 1800
         elif len(order) > 1:
             cooldown[acct] = time.time() + 90
+        elif not res.get("challenge") and not res.get("signedOut"):
+            # Single-account transient failure (e.g. stale thread or UI glitch): retry once in a fresh chat with lean_mode
+            cooldown[acct] = time.time() + 45
+            retry_prompt, retry_extra = build_fitted_full_prompt(
+                messages, tools, include_local=use_local, image_hint=False, allow_tools=allow_tools,
+                lean_mode=True, preset=str(S.settings.get(f"{pfx}_preset_mode") or "balanced"),
+            )
+            retry_imgs = [*(await asyncio.to_thread(collect_images, messages)), *retry_extra]
+            running[acct] = time.time()
+            progress[acct] = {"stage": f"Mencoba ulang {label}", "detail": f"Mengulang di ruang chat baru {label}…"}
+            try:
+                res = await run_job(
+                    acct, retry_prompt, None, True,
+                    mode=web_mode_for(provider, model, acct), images=retry_imgs, provider=provider,
+                )
+            finally:
+                running.pop(acct, None)
+                progress.pop(acct, None)
+            if res.get("ok"):
+                used_acct = acct
+                prompt = retry_prompt
+                cont = False
+                break
+            last_err = res.get("error") or last_err
     if not res or not res.get("ok"):
         raise RuntimeError(last_err)
 
@@ -5270,9 +5553,11 @@ async def _generate_web(
         log(f"{pfx}{used_acct} tool lokal dijalankan: {ran_internal}")
     calls = [c for c in calls if c["function"]["name"] in ext_names]
     res = {**res, "chatUrl": chat_url}
-    media_paths = await asyncio.to_thread(_save_outbound_media, media_items) if media_items else []
-    if media_paths:
-        clean = (clean.rstrip() + "\n\n" if clean.strip() else "") + "\n".join(f"MEDIA:{p}" for p in media_paths)
+    is_ob = _is_openbot_client(messages, tools)
+    media_paths = await asyncio.to_thread(_save_outbound_media, media_items) if (media_items and not calls) else []
+    if not calls:
+        clean = _format_outbound_media(media_paths, clean, is_openbot=is_ob)
+    clean = _polish_final_text(clean, is_openbot=(is_ob and not calls))
 
     stats["ok"] = int(stats.get("ok") or 0) + 1
     stats["chars_in"] = int(stats.get("chars_in") or 0) + len(prompt)
@@ -5415,7 +5700,49 @@ async def generate_resilient(
 # ============================================================== OpenAI API
 @app.get("/health")
 async def health():
-    return {"ok": True, "extension_online": ext_online(), "skills": skills_bridge.get_status()}
+    now = time.time()
+    return {
+        "ok": True,
+        "extension_online": ext_online(),
+        "skills": skills_bridge.get_status(),
+        "providers": {
+            "gemini": {
+                "accounts": len(S.accounts),
+                "ready": sum(1 for i in S.accounts if S.cooldown.get(i, 0) <= now),
+                "running": len(S.running),
+            },
+            "chatgpt": {
+                "accounts": len(S.gpt_accounts),
+                "ready": sum(1 for i in S.gpt_accounts if S.gpt_cooldown.get(i, 0) <= now),
+                "running": len(S.gpt_running),
+            },
+            "claude": {
+                "accounts": len(S.claude_accounts),
+                "ready": sum(1 for i in S.claude_accounts if S.claude_cooldown.get(i, 0) <= now),
+                "running": len(S.claude_running),
+            },
+        },
+    }
+
+
+@app.get("/diagnostics")
+async def diagnostics(req: Request):
+    if not _is_ui_or_ext(req):
+        return JSONResponse(status_code=403, content={"error": "forbidden"})
+    now = time.time()
+    log_path = HERE / "bridge.log"
+    return {
+        "ok": True,
+        "engine": "webview2" if active_engine() is not None else "brave",
+        "extension_online": ext_online(),
+        "convs_cached": len(S.convs),
+        "bridge_log_bytes": log_path.stat().st_size if log_path.exists() else 0,
+        "providers": {
+            "gemini": {"slots": slots(), "running": list(S.running.keys()), "cooldown": {k: round(v - now, 1) for k, v in S.cooldown.items() if v > now}},
+            "chatgpt": {"slots": web_slots("gpt"), "running": list(S.gpt_running.keys()), "cooldown": {k: round(v - now, 1) for k, v in S.gpt_cooldown.items() if v > now}},
+            "claude": {"slots": web_slots("claude"), "running": list(S.claude_running.keys()), "cooldown": {k: round(v - now, 1) for k, v in S.claude_cooldown.items() if v > now}},
+        },
+    }
 
 
 @app.get("/skills")
@@ -5443,15 +5770,38 @@ async def connectivity_qr(req: Request):
     return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
 
 
+def _model_caps(mid: str) -> tuple[int, int]:
+    low = (mid or "").lower()
+    if low.startswith("gpt-4o"):
+        return (128000, 16384)
+    if low.startswith(("gpt-", "chatgpt-")):
+        return (400000, 128000)
+    if low.startswith("claude-"):
+        return (200000, 64000)
+    return (1048576, 65536)
+
+
 def _model_list(ids):
     now = int(time.time())
-    return {
-        "object": "list",
-        "data": [
-            {"id": i, "object": "model", "created": now, "owned_by": WEB_PROVIDERS[web_provider_for_model(i)]["owned_by"] if web_provider_for_model(i) else "gemini-web"}
-            for i in ids
-        ],
-    }
+    efforts = ["minimal", "low", "medium", "high"]
+    data = []
+    for i in ids:
+        ctx_w, max_o = _model_caps(i)
+        data.append({
+            "id": i,
+            "object": "model",
+            "created": now,
+            "owned_by": WEB_PROVIDERS[web_provider_for_model(i)]["owned_by"] if web_provider_for_model(i) else "gemini",
+            "context_window": ctx_w,
+            "contextWindow": ctx_w,
+            "max_output_tokens": max_o,
+            "maxOutput": max_o,
+            "reasoningEfforts": efforts,
+            "reasoning_efforts": efforts,
+            "supported_effort_levels": efforts,
+            "capabilities": {"vision": True, "images": True},
+        })
+    return {"object": "list", "data": data}
 
 
 @app.get("/v1/models")
@@ -5554,6 +5904,7 @@ def _request_reasoning_effort(body: dict) -> str | None:
 
 
 async def _chat(body: dict, model: str, req: Request | None = None):
+    model = str(model or "").strip() or DEFAULT_ALIAS
     stream = bool(body.get("stream"))
     msgs = body.get("messages") or []
     if req is not None:
@@ -5593,16 +5944,31 @@ async def _chat(body: dict, model: str, req: Request | None = None):
         req_effort = _request_reasoning_effort(body)
         if req_effort:
             base_m, sep_m, acct_m = model.partition("@")
-            gm_cur = gemini_mode(base_m)
-            if gm_cur and not gm_cur.get("effort") and gm_cur.get("model") in ("auto", "hydrogen", "neon"):
-                eff_model = f"{base_m}-{req_effort}{sep_m}{acct_m}" if acct_m else f"{base_m}-{req_effort}"
+            wp = web_provider_for_model(base_m)
+            if wp and base_m in ("gpt-auto", "gpt-web-auto", "claude-auto", "claude-web-auto"):
+                mapped = {"chatgpt": {"low": "gpt-4o", "high": "gpt-5-thinking"}, "claude": {"low": "claude-haiku", "high": "claude-opus"}}.get(wp, {}).get(req_effort)
+                if mapped:
+                    eff_model = f"{mapped}{sep_m}{acct_m}" if acct_m else mapped
+            else:
+                gm_cur = gemini_mode(base_m)
+                if gm_cur and not gm_cur.get("effort") and gm_cur.get("model") in ("auto", "hydrogen", "neon"):
+                    eff_model = f"{base_m}-{req_effort}{sep_m}{acct_m}" if acct_m else f"{base_m}-{req_effort}"
 
     if not stream:
         task = asyncio.create_task(generate_resilient(eff_model, msgs, tools, allow_local=allow_local, allow_tools=allow_tools))
+
+        async def _watch_disconnect():
+            while req is not None and not task.done():
+                await asyncio.sleep(0.5)
+                if await req.is_disconnected():
+                    return True
+            return False
+
+        disc_task = asyncio.create_task(_watch_disconnect()) if req is not None else None
         try:
-            while not task.done():
-                await asyncio.wait({task}, timeout=0.6)
-                if req is not None and await req.is_disconnected() and not task.done():
+            if disc_task is not None:
+                done, _ = await asyncio.wait({task, disc_task}, return_when=asyncio.FIRST_COMPLETED)
+                if disc_task in done and not task.done():
                     task.cancel()
                     log("klien memutus koneksi (dibatalkan)")
                     return JSONResponse(status_code=499, content={"error": {"message": "client disconnected"}})
@@ -5613,7 +5979,10 @@ async def _chat(body: dict, model: str, req: Request | None = None):
             return JSONResponse(status_code=499, content={"error": {"message": "cancelled"}})
         except Exception as e:
             log("ERROR", type(e).__name__, e)
-            return JSONResponse(status_code=503, content={"error": {"message": f"gemini-web: {e}", "type": "upstream_error"}})
+            return JSONResponse(status_code=503, content={"error": {"message": f"gemini-web: {e}", "type": "upstream_error", "code": "upstream_error", "param": None}})
+        finally:
+            if disc_task is not None and not disc_task.done():
+                disc_task.cancel()
         finish = "tool_calls" if calls else "stop"
         usage = {"prompt_tokens": 0, "completion_tokens": max(1, len(text) // 4), "total_tokens": max(1, len(text) // 4)}
         msg = {"role": "assistant", "content": text if (text or not calls) else None}
@@ -5682,12 +6051,7 @@ async def _chat(body: dict, model: str, req: Request | None = None):
                     log("klien stream memutus koneksi (dibatalkan)")
                     return
                 now_m = time.monotonic()
-                if not task.done() and (now_m - last_ui_ka) >= 15.0:
-                    last_ui_ka = now_m
-                    last_ka = now_m
-                    elapsed_s = int(now_m - stream_t0)
-                    yield chunk({"reasoning_content": f"• Masih memproses… ({elapsed_s} dtk)\n"})
-                elif not task.done() and (now_m - last_ka) >= 8.0:
+                if not task.done() and (now_m - last_ka) >= 8.0:
                     last_ka = now_m
                     yield ": keepalive\n\n"
                     yield chunk({})
@@ -5696,7 +6060,7 @@ async def _chat(body: dict, model: str, req: Request | None = None):
                 k2, v2 = q.get_nowait()
                 if k2 == "reasoning" and v2:
                     yield chunk({"reasoning_content": v2})
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, ConnectionResetError, BrokenPipeError):
             if not task.done():
                 task.cancel()
             return
@@ -5706,18 +6070,17 @@ async def _chat(body: dict, model: str, req: Request | None = None):
             yield "data: [DONE]\n\n"
             return
         finally:
+            if not task.done():
+                task.cancel()
             _REQ_STREAM_SINK.reset(tok)
 
         finish = "tool_calls" if calls else "stop"
         usage = {"prompt_tokens": 0, "completion_tokens": max(1, len(text) // 4), "total_tokens": max(1, len(text) // 4)}
-        pieces = list(_iter_stream_pieces(text, target_len=24)) if text else []
-        step_delay = min(0.015, 1.35 / len(pieces)) if len(pieces) > 1 else 0.0
+        pieces = list(_iter_stream_pieces(text, target_len=64)) if text else []
         for pc in pieces:
             if req is not None and await req.is_disconnected():
                 return
             yield chunk({"content": pc})
-            if step_delay > 0.002:
-                await asyncio.sleep(step_delay)
         for idx, c in enumerate(calls):
             yield chunk({"tool_calls": [{"index": idx, **c}]})
         yield chunk({}, finish)

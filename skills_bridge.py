@@ -217,7 +217,7 @@ def reload(force: bool = False) -> dict:
 
 
 def ensure_loaded() -> dict:
-    if not _SKILLS:
+    if not _SKILLS or (time.time() - float(_STATUS.get("last_sync") or 0) > 300):
         return reload(force=True)
     return dict(_STATUS)
 

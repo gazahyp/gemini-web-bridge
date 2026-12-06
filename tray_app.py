@@ -998,7 +998,12 @@ def main():
                 w.evaluate_js("window.__gwbStartClose && window.__gwbStartClose()")
             except Exception:
                 pass
-            time.sleep(0.14)
+            for op in (0.94, 0.80, 0.58, 0.32, 0.10):
+                time.sleep(0.055)
+                if anim_seq[0] != seq:
+                    return
+                _set_opacity(w, op)
+            time.sleep(0.04)
             if anim_seq[0] != seq:
                 return
             w.hide()
@@ -1181,7 +1186,7 @@ def main():
                     sha = (upd.get("remote_sha") or "")[:7]
                     msg = (upd.get("commit_message") or "").splitlines()[0][:80]
                     if tray_holder[0]:
-                        tray_holder[0].notify(f"Versi baru tersedia ({sha}): {msg}", "Update Gemini Web Bridge")
+                        tray_holder[0].notify(f"Versi baru tersedia ({sha}): {msg}", "Update AI Web Bridge")
                 elif tray_holder[0]:
                     ver = upd.get("current_version") or ""
                     sha = (upd.get("current_sha") or "")[:7]
@@ -1194,7 +1199,7 @@ def main():
         def _run():
             try:
                 if tray_holder[0]:
-                    tray_holder[0].notify("Mengunduh & memasang pembaruan dari GitHub…", "Update Gemini Web Bridge")
+                    tray_holder[0].notify("Mengunduh & memasang pembaruan dari GitHub…", "Update AI Web Bridge")
                 _call_action("apply_update")
             except Exception:
                 pass
@@ -1471,7 +1476,7 @@ def main():
                 try:
                     when = time.strftime("%d/%m %H:%M", time.localtime(crash_event.get("last_alive") or time.time()))
                     ic.notify(f"{crash_event.get('reason_text')} (terakhir hidup {when}). "
-                              "Bridge sudah dipulihkan otomatis.", "Gemini Web Bridge pulih")
+                              "Bridge sudah dipulihkan otomatis.", "AI Web Bridge pulih")
                 except Exception:
                     pass
             threading.Thread(target=_notify_crash, daemon=True, name="gwb-crash-notify").start()

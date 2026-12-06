@@ -77,8 +77,8 @@ function syncModeThumb(instant = false, segSel = "#mode") {
   }
 }
 
-function syncAcctLockRing(instant = false) {
-  const wrap = $("#accounts");
+function syncAcctLockRing(instant = false, wrapSel = "#accounts") {
+  const wrap = $(wrapSel);
   if (!wrap) return;
   let ring = wrap.querySelector(".acct-lock-ring");
   if (!ring) {
@@ -1523,7 +1523,7 @@ function render() {
             return `<div class="tools-log-row ${st}" title="${esc(l.err || desc)}"><i></i><span class="tools-log-name">${esc((l.tool || "").replace(/^gwb_/, ""))}</span><span class="tools-log-sum">${esc(desc)}</span><span class="tools-log-ms">${esc(ms)}</span></div>`;
           }).join("")}</div>`
         : `<div class="tools-log-empty">Belum ada eksekusi tool lokal di sesi ini</div>`;
-      const privTxt = tl.is_admin ? "Hak: Admin" : `Hak: User · <button type="button" class="link" id="reqAdminBtn" data-tip="Buka ulang Gemini Web Bridge sebagai Administrator via dialog UAC resmi Windows">Jalankan Admin (UAC)</button>`;
+      const privTxt = tl.is_admin ? "Hak: Admin" : `Hak: User · <button type="button" class="link" id="reqAdminBtn" data-tip="Buka ulang AI Web Bridge sebagai Administrator via dialog UAC resmi Windows">Jalankan Admin (UAC)</button>`;
       const tdHtml = `<div><b>Bridge Tool (${s.settings.local_tools === false ? "nonaktif" : `${tl.tool_count || 34} aktif`})</b> · ${privTxt} · Obsidian: ${tl.obsidian_exists ? "terhubung" : "tidak ada"}</div>` +
         (tl.cwd ? `<div class="tools-cwd" title="${esc(tl.cwd)}">CWD: <span>${esc(tl.cwd)}</span></div>` : "") +
         `<div class="tools-tags"><span>File &amp; Folder</span><span>Terminal &amp; Python</span><span>Services &amp; Tasks</span><span>Registry &amp; Startup</span><span>Hardware &amp; Power</span><span>Winget &amp; Env</span><span>Mouse &amp; Keyboard</span><span>Git &amp; Archive</span><span>Web &amp; Fetch</span><span>Screenshot &amp; OCR</span><span>Obsidian &amp; Hermes</span>${mcps || '<span>0 MCP</span>'}</div>` +
@@ -2178,7 +2178,12 @@ document.getElementById("logoBtn")?.addEventListener("click", onLogoClick);
 const _hdr = document.querySelector("header");
 const _syncScroll = () => _hdr?.classList.toggle("stuck", window.scrollY > 4);
 window.addEventListener("scroll", _syncScroll, { passive: true });
-window.addEventListener("resize", () => syncModeThumb(true), { passive: true });
+window.addEventListener("resize", () => {
+  syncModeThumb(true);
+  syncAcctLockRing(true);
+  if (activeProvider === "chatgpt") gptSyncThumbs();
+  else if (activeProvider === "claude") claudeSyncThumbs();
+}, { passive: true });
 _syncScroll();
 
 document.addEventListener("click", async (ev) => {
@@ -4521,9 +4526,45 @@ document.addEventListener("input", (ev) => {
 
 document.addEventListener("input", (ev) => {
   if (ev.target?.id === "memSearch" && lastMemData) renderMemory(lastMemData);
+  if (ev.target?.id === "hermesQ") {
+    const q = ev.target;
+    q.style.height = "auto";
+    q.style.height = Math.min(140, Math.max(46, q.scrollHeight)) + "px";
+    const cc = $("#hermesCharCount");
+    if (cc) {
+      const n = (q.value || "").length;
+      cc.hidden = n < 100;
+      cc.textContent = n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+      cc.classList.toggle("warn", n >= 12000);
+    }
+  }
 });
 
 document.addEventListener("keydown", (ev) => {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
+    ev.preventDefault();
+    const memOpen = $("#memPanel")?.getAttribute("aria-hidden") === "false";
+    const tgt = memOpen ? $("#memSearch") : $("#hermesQ");
+    tgt?.focus();
+    return;
+  }
+  if (ev.key === "Escape") {
+    const cm = $("#connMenu"); if (cm && !cm.hidden) cm.hidden = true;
+    const am = $("#attachPickMenu"); if (am && !am.hidden) am.hidden = true;
+    const qr = $("#qrDrawer"); if (qr && !qr.hidden) qr.hidden = true;
+    const td = $("#toolsDrawer"); if (td && !td.hidden) td.hidden = true;
+    const ud = $("#updateNotesDrawer"); if (ud && !ud.hidden) ud.hidden = true;
+  }
+  if (ev.target?.classList?.contains("ptab") && (ev.key === "ArrowLeft" || ev.key === "ArrowRight")) {
+    const tabs = [...document.querySelectorAll("#providerTabs .ptab")];
+    const idx = tabs.indexOf(ev.target);
+    if (idx >= 0 && tabs.length > 1) {
+      ev.preventDefault();
+      const nxt = tabs[(idx + (ev.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+      nxt.focus();
+      nxt.click();
+    }
+  }
   if (ev.target?.id === "hermesQ" && ev.key === "Enter" && (ev.ctrlKey || !ev.shiftKey)) {
     ev.preventDefault();
     sendAskHermes();
@@ -4801,6 +4842,7 @@ initTooltips();
 initSmoothScroll();
 initAccountDrag();
 window.addEventListener("resize", () => {
+  syncPtabThumb(true);
   syncModeThumb(true); syncAcctLockRing(true); syncPresetThumb($("#presetSeg"));
   if (document.body.classList.contains("provider-gpt")) { syncModeThumb(true, "#gptModeSeg"); syncPresetThumb($("#gptPresetSeg")); }
 });
@@ -5083,6 +5125,24 @@ async function onChatsClick(ev) {
 
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && chatSheet.acct !== null) closeChats(); });
 
+(() => {
+  const stBtn = $("#scrollTopBtn");
+  if (stBtn) {
+    const onScroll = () => { stBtn.hidden = window.scrollY < 260; };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    stBtn.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
+    onScroll();
+  }
+  const askCard = $("#askHermesCard");
+  if (askCard) {
+    askCard.addEventListener("dragover", (e) => { e.preventDefault(); askCard.classList.add("drag-over"); });
+    askCard.addEventListener("dragleave", (e) => {
+      if (!askCard.contains(e.relatedTarget)) askCard.classList.remove("drag-over");
+    });
+    askCard.addEventListener("drop", () => askCard.classList.remove("drag-over"));
+  }
+})();
+
 
 // ---------- long account names scroll sideways (ping-pong), phase kept across re-renders
 const MQ_SPEED = 28;   // px per second
@@ -5349,7 +5409,8 @@ function initAccountDrag(opt = {}) {
 }
 
 // ---------- Multi-provider switcher (Gemini | ChatGPT | Claude soon)
-let activeProvider = localStorage.getItem("gwb_provider") || "gemini";
+let activeProvider = "gemini";
+try { activeProvider = localStorage.getItem("gwb_provider") || "gemini"; } catch (_) {}
 if (!["gemini", "chatgpt", "claude"].includes(activeProvider)) activeProvider = "gemini";
 let lastGptModelsKey = "";
 let gptAutoProbed = false;
@@ -5365,19 +5426,35 @@ function ensureClaudeWebView() {
     .catch(() => {});
 }
 
+function syncPtabThumb(instant = false) {
+  const thumb = $("#ptabThumb");
+  const active = $("#providerTabs .ptab.on");
+  if (!thumb || !active) return;
+  if (instant) thumb.style.transition = "none";
+  thumb.style.width = `${active.offsetWidth}px`;
+  thumb.style.transform = `translateX(${active.offsetLeft}px)`;
+  if (instant) {
+    void thumb.offsetWidth;
+    thumb.style.transition = "";
+  }
+}
+
 function applyProviderTab(prov) {
+  const order = ["gemini", "chatgpt", "claude"];
   const next = ["chatgpt", "claude"].includes(prov) ? prov : "gemini";
-  const changed = next !== activeProvider;
+  const prev = activeProvider;
+  const changed = next !== prev;
   activeProvider = next;
   try { localStorage.setItem("gwb_provider", activeProvider); } catch (_) {}
   document.body.classList.toggle("provider-gpt", activeProvider === "chatgpt");
   document.body.classList.toggle("provider-claude", activeProvider === "claude");
   if (changed) {
-    document.body.classList.remove("prov-anim");
+    const dirCls = order.indexOf(next) >= order.indexOf(prev) ? "prov-next" : "prov-prev";
+    document.body.classList.remove("prov-anim", "prov-next", "prov-prev");
     void document.body.offsetWidth;
-    document.body.classList.add("prov-anim");
+    document.body.classList.add("prov-anim", dirCls);
     clearTimeout(window.__provAnimT);
-    window.__provAnimT = setTimeout(() => document.body.classList.remove("prov-anim"), 440);
+    window.__provAnimT = setTimeout(() => document.body.classList.remove("prov-anim", "prov-next", "prov-prev"), 520);
   }
   const panel = $("#gptPanel");
   if (panel) panel.hidden = activeProvider !== "chatgpt";
@@ -5385,6 +5462,11 @@ function applyProviderTab(prov) {
   if (claudePanel) claudePanel.hidden = activeProvider !== "claude";
   const logoBtn = $("#logoBtn");
   const logoImg = $("#logoBtn img.logo");
+  const setLogoImgs = (src) => {
+    document.querySelectorAll("#logoBtn img.logo, #logoBtn .ls").forEach((im) => {
+      if (im.getAttribute("src") !== src) im.setAttribute("src", src);
+    });
+  };
   if (logoImg) {
     const nextSrc = activeProvider === "chatgpt"
       ? "icons/gpt-48.png"
@@ -5397,17 +5479,16 @@ function applyProviderTab(prov) {
       logoBtn.classList.add("switching");
       clearTimeout(window.__logoSwapT);
       clearTimeout(window.__logoAnimT);
-      window.__logoSwapT = setTimeout(() => {
-        if (logoImg.getAttribute("src") !== nextSrc) logoImg.setAttribute("src", nextSrc);
-      }, 115);
-      window.__logoAnimT = setTimeout(() => logoBtn.classList.remove("switching"), 540);
-    } else if (logoImg.getAttribute("src") !== nextSrc) {
-      logoImg.setAttribute("src", nextSrc);
+      window.__logoSwapT = setTimeout(() => setLogoImgs(nextSrc), 215);
+      window.__logoAnimT = setTimeout(() => logoBtn.classList.remove("switching"), 640);
+    } else {
+      setLogoImgs(nextSrc);
     }
   }
   document.querySelectorAll("#providerTabs .ptab").forEach((b) => {
     b.classList.toggle("on", b.dataset.prov === activeProvider);
   });
+  requestAnimationFrame(() => syncPtabThumb(!changed));
   const sub = $("#sub");
   const engName = (state?.engine_mode || state?.engine) === "brave" ? "Brave" : "WebView2";
   if (sub) sub.textContent = activeProvider === "chatgpt"
@@ -5478,6 +5559,7 @@ function gptRing(a) {
 function gptSyncThumbs() {
   syncModeThumb(true, "#gptModeSeg");
   syncPresetThumb($("#gptPresetSeg"));
+  syncAcctLockRing(true, "#gptAccounts");
 }
 
 function renderGptPanel() {
@@ -5593,6 +5675,7 @@ function renderGptPanel() {
   }
   lastGptAcctsKey = aKey;
 
+  const prevRing = wrap.querySelector(".acct-lock-ring");
   wrap.innerHTML = accts.map((a, pos) => {
     const idx = Number(a.index || 0);
     const st = gptState(a);
@@ -5702,7 +5785,9 @@ function renderGptPanel() {
       ${testBox}
     </section>`;
   }).join("");
+  if (prevRing) wrap.prepend(prevRing);
   syncSpinners(wrap);
+  syncAcctLockRing(!prevRing, "#gptAccounts");
 }
 
 // one delegated handler for every ChatGPT card / mode control (same actions as Gemini cards)
@@ -5725,6 +5810,11 @@ $("#gptModeSeg")?.addEventListener("click", async (ev) => {
   if (!b) return;
   $("#gptModeSeg").querySelectorAll("button[data-gmode]").forEach((x) => x.classList.toggle("active", x === b));
   syncModeThumb(false, "#gptModeSeg");
+  if (state?.gpt) state.gpt.mode = b.dataset.gmode;
+  $("#gptAccounts")?.querySelectorAll("section[data-gpt-acct]").forEach((card) => {
+    card.classList.toggle("locked", b.dataset.gmode === `u${card.dataset.gptAcct}`);
+  });
+  syncAcctLockRing(false, "#gptAccounts");
   await gptAct("gpt_mode", { mode: b.dataset.gmode }, b.dataset.gmode === "auto" ? "Mode ChatGPT: Auto" : `Mode ChatGPT: ${b.textContent.trim()}`);
 });
 
@@ -5783,6 +5873,13 @@ $("#gptPanel")?.addEventListener("click", async (ev) => {
   if (d.gptPin !== undefined) {
     const idx = Number(d.gptPin);
     const next = String(state?.gpt?.mode || "auto") === `u${idx}` ? "auto" : `u${idx}`;
+    if (state?.gpt) state.gpt.mode = next;
+    $("#gptAccounts")?.querySelectorAll("section[data-gpt-acct]").forEach((card) => {
+      card.classList.toggle("locked", next === `u${card.dataset.gptAcct}`);
+    });
+    $("#gptModeSeg")?.querySelectorAll("button[data-gmode]").forEach((x) => x.classList.toggle("active", x.dataset.gmode === next));
+    syncModeThumb(false, "#gptModeSeg");
+    syncAcctLockRing(false, "#gptAccounts");
     return gptAct("gpt_mode", { mode: next }, next === "auto" ? "Mode ChatGPT kembali ke Auto" : `Semua job ChatGPT dikunci ke #${idx + 1}`);
   }
   if (d.gptOpen !== undefined) return gptAct("gpt_open", { account: Number(d.gptOpen) }, `Tab ChatGPT #${Number(d.gptOpen) + 1} dibuka`);
@@ -6003,6 +6100,7 @@ function claudeRing(a) {
 function claudeSyncThumbs() {
   syncModeThumb(true, "#claudeModeSeg");
   syncPresetThumb($("#claudePresetSeg"));
+  syncAcctLockRing(true, "#claudeAccounts");
 }
 
 function renderClaudePanel() {
@@ -6113,6 +6211,7 @@ function renderClaudePanel() {
   }
   lastClaudeAcctsKey = aKey;
 
+  const prevRing = wrap.querySelector(".acct-lock-ring");
   wrap.innerHTML = accts.map((a, pos) => {
     const idx = Number(a.index || 0);
     const st = claudeState(a);
@@ -6222,7 +6321,9 @@ function renderClaudePanel() {
       ${testBox}
     </section>`;
   }).join("");
+  if (prevRing) wrap.prepend(prevRing);
   syncSpinners(wrap);
+  syncAcctLockRing(!prevRing, "#claudeAccounts");
 }
 
 // one delegated handler for every Claude card / mode control (same actions as Gemini cards)
@@ -6245,6 +6346,11 @@ $("#claudeModeSeg")?.addEventListener("click", async (ev) => {
   if (!b) return;
   $("#claudeModeSeg").querySelectorAll("button[data-gmode]").forEach((x) => x.classList.toggle("active", x === b));
   syncModeThumb(false, "#claudeModeSeg");
+  if (state?.claude) state.claude.mode = b.dataset.gmode;
+  $("#claudeAccounts")?.querySelectorAll("section[data-claude-acct]").forEach((card) => {
+    card.classList.toggle("locked", b.dataset.gmode === `u${card.dataset.claudeAcct}`);
+  });
+  syncAcctLockRing(false, "#claudeAccounts");
   await claudeAct("claude_mode", { mode: b.dataset.gmode }, b.dataset.gmode === "auto" ? "Mode Claude: Auto" : `Mode Claude: ${b.textContent.trim()}`);
 });
 
@@ -6303,6 +6409,13 @@ $("#claudePanel")?.addEventListener("click", async (ev) => {
   if (d.claudePin !== undefined) {
     const idx = Number(d.claudePin);
     const next = String(state?.claude?.mode || "auto") === `u${idx}` ? "auto" : `u${idx}`;
+    if (state?.claude) state.claude.mode = next;
+    $("#claudeAccounts")?.querySelectorAll("section[data-claude-acct]").forEach((card) => {
+      card.classList.toggle("locked", next === `u${card.dataset.claudeAcct}`);
+    });
+    $("#claudeModeSeg")?.querySelectorAll("button[data-gmode]").forEach((x) => x.classList.toggle("active", x.dataset.gmode === next));
+    syncModeThumb(false, "#claudeModeSeg");
+    syncAcctLockRing(false, "#claudeAccounts");
     return claudeAct("claude_mode", { mode: next }, next === "auto" ? "Mode Claude kembali ke Auto" : `Semua job Claude dikunci ke #${idx + 1}`);
   }
   if (d.claudeOpen !== undefined) return claudeAct("claude_open", { account: Number(d.claudeOpen) }, `Tab Claude #${Number(d.claudeOpen) + 1} dibuka`);

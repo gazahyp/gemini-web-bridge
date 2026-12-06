@@ -572,6 +572,8 @@ class WebViewEngine:
                     return
                 try:
                     cw.IsMuted = True
+                    if getattr(cw, "Settings", None) is not None:
+                        cw.Settings.IsStatusBarEnabled = False
                 except Exception:
                     pass
                 if not getattr(nat, "_gwb_pf_hooked", False):
@@ -584,6 +586,8 @@ class WebViewEngine:
                         # Worker is dead: drop it, fail its waiting job fast, and let the next request rebuild it.
                         try:
                             self._on_worker_dead(acct, win, "browser WebView2 mati")
+                            if hasattr(self.server, "S"):
+                                self.server.S.running.pop(acct, None)
                         except Exception as e:
                             self.log(f"wvengine: _on_worker_dead u{acct} error: {e!r}")
                     try:
@@ -601,22 +605,30 @@ class WebViewEngine:
             self.log(f"wvengine: _init_worker_webview u{acct} error: {e!r}")
 
     def _inject(self, win: webview.Window) -> bool:
-        try:
-            src = _content_js_source(self.content_js_path)
-            win.evaluate_js(src)
-            return True
-        except Exception as e:
-            self.log("wvengine: gagal inject content.js:", repr(e))
-            return False
+        for attempt in range(2):
+            try:
+                src = _content_js_source(self.content_js_path)
+                win.evaluate_js(src)
+                return True
+            except Exception as e:
+                if attempt == 0:
+                    time.sleep(0.3)
+                    continue
+                self.log("wvengine: gagal inject content.js:", repr(e))
+                return False
 
     def _inject_gpt(self, win: webview.Window) -> bool:
-        try:
-            src = _content_js_source(self.chatgpt_content_js_path)
-            win.evaluate_js(src)
-            return True
-        except Exception as e:
-            self.log("wvengine: gagal inject chatgpt_content.js:", repr(e))
-            return False
+        for attempt in range(2):
+            try:
+                src = _content_js_source(self.chatgpt_content_js_path)
+                win.evaluate_js(src)
+                return True
+            except Exception as e:
+                if attempt == 0:
+                    time.sleep(0.3)
+                    continue
+                self.log("wvengine: gagal inject chatgpt_content.js:", repr(e))
+                return False
 
     @staticmethod
     def _is_chatgpt_host(url: str) -> bool:
@@ -1851,6 +1863,8 @@ class WebViewEngine:
         cache_fresh = bool(self.server.S.google_accounts) and (time.time() - self._cache_loaded_at < 86400)
         last_reg = time.time() if cache_fresh else 0.0
         suspended_once = False
+        prewarmed_once = False
+        prewarm_after = time.time() + 2.5
         trim_process_ws()
         while not self.quitting:
             try:
@@ -1866,6 +1880,27 @@ class WebViewEngine:
                         self.refresh_accounts(fresh=True)
                     else:
                         self.refresh_expired_quotas()
+                    if (
+                        not prewarmed_once
+                        and now >= prewarm_after
+                        and not self.server.S.settings.get("low_ram", True)
+                        and not self.workers
+                        and not self.busy_accts
+                        and self.server.S.google_accounts
+                        and not self.needs_captcha
+                        and not self.needs_login
+                    ):
+                        prewarmed_once = True
+                        try:
+                            cands = self.server.pick_account("gemini-pro", None)
+                            warm_acct = int(cands[0]) if cands else 0
+                        except Exception:
+                            warm_acct = int(self.server.S.google_accounts[0].get("index", 0) or 0)
+                        try:
+                            self.log(f"wvengine: pre-warm worker u{warm_acct} (mode standby)")
+                            self._ensure_worker(warm_acct)
+                        except Exception as e:
+                            self.log(f"wvengine: pre-warm u{warm_acct} dilewati: {e!r}")
                     if self.workers and not self.busy_accts and (now - self.last_worker_use > float(self.server.S.settings.get("park_after_s", 600))):
                         if self.server.S.settings.get("low_ram", True):
                             self._trim_idle_workers(None)

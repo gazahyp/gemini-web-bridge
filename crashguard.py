@@ -93,7 +93,7 @@ def repair_json_files(names=GUARDED) -> list[dict]:
         if p.exists() and _valid_json(p):
             if tmp.exists():
                 try:
-                    tmp.unlink()
+                    tmp.unlink(missing_ok=True)
                 except Exception:
                     pass
             continue
@@ -116,14 +116,14 @@ def repair_json_files(names=GUARDED) -> list[dict]:
         elif p.exists():
             # tidak ada cadangan valid: singkirkan file rusak, app pakai default
             try:
-                p.unlink()
+                p.unlink(missing_ok=True)
             except Exception:
                 pass
             fixed.append({"file": n, "from": "default"})
             _log(f"crashguard: {n} rusak tanpa cadangan -> pakai default")
         if tmp.exists():
             try:
-                tmp.unlink()
+                tmp.unlink(missing_ok=True)
             except Exception:
                 pass
     return fixed
@@ -214,6 +214,8 @@ def begin_session(log=print) -> dict | None:
             "boot": boot,
         }
     fixed = repair_json_files()
+    _trim_log(HERE / "crash.log")
+    _trim_log(HERE / "bridge.log", max_bytes=4 * 1024 * 1024, keep_bytes=1024 * 1024)
     if event and event["reason"] in ("update", "doctor"):
         # dimatikan untuk memuat kode baru / restart sengaja oleh otak -> dicatat, tidak dihitung mati mendadak
         h = _load_history()
@@ -286,6 +288,20 @@ def get_status() -> dict:
         "session_started": _state.get("started"),
         "restarts": _supervisor_restarts(),
     }
+
+
+def _trim_log(path: Path, max_bytes: int = 2 * 1024 * 1024, keep_bytes: int = 768 * 1024) -> None:
+    try:
+        if not path.exists() or path.stat().st_size <= max_bytes:
+            return
+        data = path.read_bytes()
+        tail = data[-keep_bytes:]
+        nl = tail.find(b"\n")
+        if nl >= 0:
+            tail = tail[nl + 1:]
+        path.write_bytes(tail)
+    except Exception:
+        pass
 
 
 def _supervisor_restarts() -> int:

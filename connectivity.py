@@ -66,7 +66,10 @@ _PROBE_OPENER = urllib.request.build_opener(_NoRedirect())
 
 def _http_probe(url: str, timeout: float = 3.0) -> dict[str, Any]:
     t0 = time.perf_counter()
-    hdrs = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"}
+    hdrs = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        "Cache-Control": "no-cache",
+    }
     for method in ("HEAD", "GET"):
         try:
             req = urllib.request.Request(url, method=method, headers=hdrs)
@@ -99,10 +102,18 @@ def probe_network(force: bool = False, max_age: float = 20.0) -> dict[str, Any]:
     gem = _http_probe("https://gemini.google.com/app", timeout=4.0) if inet["ok"] else {
         "ok": False, "ms": None, "status": None, "error": "no internet"
     }
+    gpt = _http_probe("https://chatgpt.com/", timeout=4.0) if inet["ok"] else {
+        "ok": False, "ms": None, "status": None, "error": "no internet"
+    }
+    cld = _http_probe("https://claude.ai/", timeout=4.0) if inet["ok"] else {
+        "ok": False, "ms": None, "status": None, "error": "no internet"
+    }
     res = {
         "checked_at": time.time(),
         "internet": inet,
         "gemini": gem,
+        "chatgpt": gpt,
+        "claude": cld,
     }
     with _CACHE_LOCK:
         _LAST_PROBE.update(res)

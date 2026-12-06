@@ -59,6 +59,12 @@ RECIPES = [
      "Gemini tidak mulai menjawab"),
     ("gemini_err", r"error Gemini|something went wrong|hard time fulfilling|encountering an error",
      ["forget_chats", "cooldown_account", "reset_worker"], "Gemini menolak / error di server Google"),
+    ("chatgpt_err", r"ChatGPT (?:error|meminta verifikasi)|Kolom input ChatGPT|Timeout menunggu balasan ChatGPT",
+     ["forget_chats", "wait"], "Error atau timeout di ChatGPT Web"),
+    ("claude_err", r"Claude (?:error|limit|meminta verifikasi)|Kolom input Claude|Timeout menunggu balasan Claude",
+     ["forget_chats", "wait"], "Error, limit, atau timeout di Claude Web"),
+    ("too_long", r"prompt terlalu panjang|message is too long|pesan tidak terkirim",
+     ["forget_chats", "wait"], "Prompt terlalu panjang atau konteks penuh"),
     ("blocking_dialog", r"Pengingat tentang|dialog.*menghalangi|overlay.*block", ["reset_worker", "forget_chats"],
      "Dialog Gemini menghalangi kotak ketik"),
     ("attach_slow", r"lampiran masih diproses", ["wait", "reset_worker"], "Upload lampiran lambat"),
@@ -289,6 +295,10 @@ async def _run_action(action: str, acct: int | None, why: str) -> str:
         if not others:
             return "lewati: tidak ada akun lain yang sehat"
         _cooldown[int(acct)] = time.time() + COOLDOWN_S
+        try:
+            srv.S.cooldown[int(acct)] = max(float(srv.S.cooldown.get(int(acct), 0) or 0), time.time() + 180)
+        except Exception:
+            pass
         return f"u{acct} diistirahatkan {COOLDOWN_S // 60} mnt"
     if action == "reset_worker":
         if eng is None:
@@ -322,6 +332,15 @@ async def _run_action(action: str, acct: int | None, why: str) -> str:
         try:
             import wvengine
             await asyncio.to_thread(wvengine.trim_process_ws, True)
+        except Exception:
+            pass
+        try:
+            import tempfile
+            tmp_dir = Path(tempfile.gettempdir())
+            cutoff = time.time() - 3600
+            for f in tmp_dir.glob("gwb_*"):
+                if f.is_file() and f.stat().st_mtime < cutoff:
+                    f.unlink(missing_ok=True)
         except Exception:
             pass
         return "RAM dirapikan"
