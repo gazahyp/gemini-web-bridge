@@ -288,9 +288,15 @@ def _run_write_file(path: str, content: str, append: bool = False) -> dict[str, 
     p = _norm_path(path)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
-        mode = "a" if append else "w"
-        with open(p, mode, encoding="utf-8") as fh:
-            fh.write(content)
+        if append:
+            with open(p, "a", encoding="utf-8") as fh:
+                fh.write(content)
+        else:
+            tmp = p.with_name(p.name + ".gwb_tmp")
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(content)
+                fh.flush()
+            os.replace(tmp, p)
         return {"ok": True, "path": str(p), "bytes": len(content.encode("utf-8")), "append": bool(append)}
     except Exception as e:
         return {"ok": False, "path": str(p), "error": str(e)}
@@ -554,8 +560,8 @@ def _run_cmd(command: str, cwd: str = "", timeout_s: int = 30, shell: str = "pow
                 clean_lines.append(line)
         with _TERM_LOCK:
             _TERM_CWD = Path(new_cwd)
-        out = "\n".join(clean_lines)[-8000:]
-        err = re.sub(r"#<\s*CLIXML\s*<Objs[\s\S]*?</Objs>\s*", "", res.stderr or "").strip()[-4000:]
+        out = "\n".join(clean_lines).lstrip("\ufeff")[-8000:]
+        err = re.sub(r"#<\s*CLIXML\s*<Objs[\s\S]*?</Objs>\s*", "", res.stderr or "").lstrip("\ufeff").strip()[-4000:]
         return {
             "ok": res.returncode == 0,
             "shell": sh,
@@ -1202,6 +1208,7 @@ def _run_python_code(code: str, timeout_s: int = 20) -> dict[str, Any]:
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
+    t0 = time.perf_counter()
     try:
         proc = subprocess.run(
             [sys.executable, "-c", src],
@@ -1218,8 +1225,9 @@ def _run_python_code(code: str, timeout_s: int = 20) -> dict[str, Any]:
         return {
             "ok": proc.returncode == 0,
             "returncode": proc.returncode,
-            "stdout": (proc.stdout or "")[-12000:],
-            "stderr": (proc.stderr or "")[-4000:],
+            "duration_ms": round((time.perf_counter() - t0) * 1000, 1),
+            "stdout": (proc.stdout or "").lstrip("\ufeff")[-12000:],
+            "stderr": (proc.stderr or "").lstrip("\ufeff")[-4000:],
         }
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"Python timeout setelah {tmo}s"}

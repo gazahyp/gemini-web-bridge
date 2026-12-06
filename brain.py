@@ -526,8 +526,11 @@ def _hang_guard(port: int) -> None:
             fails = 0
             continue
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=20) as r:
-                r.read(64)
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/health", headers={"Connection": "close"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                raw = r.read(256)
+                if b'"ok"' not in raw:
+                    raise RuntimeError("invalid /health payload")
             fails, armed = 0, True
         except Exception as e:
             if not armed:

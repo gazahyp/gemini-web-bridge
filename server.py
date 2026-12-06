@@ -6175,6 +6175,9 @@ async def diagnostics(req: Request):
             "breakdown": _wv_ram_breakdown(eng),
             "stats": S.ram_stats,
         },
+        "hermes": hermes_sync.hermes_health(),
+        "brave": autobrave.brave_health(),
+        "crash_summary": crashguard.get_crash_summary(),
         "providers": {
             "gemini": {"slots": slots(), "running": list(S.running.keys()), "cooldown": {k: round(v - now, 1) for k, v in S.cooldown.items() if v > now}},
             "chatgpt": {"slots": web_slots("gpt"), "running": list(S.gpt_running.keys()), "cooldown": {k: round(v - now, 1) for k, v in S.gpt_cooldown.items() if v > now}},
@@ -6368,7 +6371,8 @@ async def _chat(body: dict, model: str, req: Request | None = None):
     S.total_requests = int(getattr(S, "total_requests", 0)) + 1
     model = str(model or "").strip() or DEFAULT_ALIAS
     stream = bool(body.get("stream"))
-    msgs = body.get("messages") or []
+    raw_msgs = body.get("messages") or []
+    msgs = [m for m in raw_msgs if isinstance(m, dict) and (m.get("content") is not None or m.get("tool_calls"))]
     if req is not None:
         host_hdr = (req.headers.get("host") or "").strip()
         if host_hdr:

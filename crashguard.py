@@ -274,8 +274,10 @@ def begin_session(log=print) -> dict | None:
 
 
 def _heartbeat_loop() -> None:
+    next_tick = time.monotonic() + HEARTBEAT_SEC
     while True:
-        time.sleep(HEARTBEAT_SEC)
+        time.sleep(max(1.0, next_tick - time.monotonic()))
+        next_tick = time.monotonic() + HEARTBEAT_SEC
         if _state.get("state") != "running":
             return
         _write_state(heartbeat=time.time())
