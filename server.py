@@ -3660,9 +3660,17 @@ def _rank_tools_for_prompt(eff_tools: list[dict], messages: list[dict], max_deta
     return detailed, [n for n in rest_names if n]
 
 
+_EMPTY_MEM_BLOCK_PAT = re.compile(r"<openbot_saved_memories[^>]*>\s*(?:The following saved memories[^\n]*\n)*(?:<agent_memories[^>]*>\s*\[\s*\]\s*</agent_memories>[\s\S]*?)?</openbot_saved_memories>", re.I)
+_TEAMMATES_EMPTY_PAT = re.compile(r"<openbot_section_teammates>[\s\S]*?share no sidebar section[\s\S]*?</openbot_section_teammates>", re.I)
+_VOLATILE_META_PAT = re.compile(r"<ADDITIONAL_METADATA>[\s\S]*?</ADDITIONAL_METADATA>|<openbot_section_teammates>[\s\S]*?</openbot_section_teammates>", re.I)
+_FILE_ACK_STUB_PAT = re.compile(r"^(?:reading the (?:uploaded|attached)|i(?:'ve| have) read the (?:uploaded|attached)|sedang membaca file|membaca file instruksi)", re.I)
+
+
 def _compact_system_text(sys_txt: str, cap: int, has_ext_tools: bool = False) -> str:
     if not sys_txt:
         return ""
+    sys_txt = _EMPTY_MEM_BLOCK_PAT.sub("", sys_txt)
+    sys_txt = _TEAMMATES_EMPTY_PAT.sub("", sys_txt)
     if has_ext_tools and len(sys_txt) > 9000:
         sys_txt = _SYS_XML_BLOAT_PAT.sub("[external catalog trimmed — listed under TOOLS below]", sys_txt)
         sys_txt = _SYS_EXCLUDED_PAT.sub("[catalog summary trimmed]", sys_txt)
@@ -3870,22 +3878,38 @@ def build_fitted_full_prompt(
     allow_tools: bool = True,
     lean_mode: bool = False,
     preset: str | None = None,
+    max_inline: int = MAX_COMPOSER_CHARS,
 ) -> tuple[str, list[dict]]:
     preset = str(preset or S.settings.get("preset_mode", "balanced") or "balanced")
-    compact_thr = max(8000, min(44000, int(S.settings.get("compact_threshold", 14000) or 14000)))
+    compact_thr = max(8000, min(max_inline, int(S.settings.get("compact_threshold", 14000) or 14000)))
+    raw_convo = [m for m in messages if m.get("role") not in ("system", "developer")]
+    last_u = next((_clean_user_intent_text(_content_to_text(m.get("content"))).strip() for m in reversed(raw_convo) if m.get("role") == "user"), "")
+    id_hint = " Balas dalam Bahasa Indonesia." if re.search(r"\b(?:apa|kenapa|gimana|halo|hai|tolong|buat|cek|bisa|kok|ga|nggak|iya|oke)\b", last_u, re.I) else ""
     if preset == "coding":
-        extra_rule = "\n[PRESET: CODING OTONOM — langsung bertindak dengan ```tool_call```, tulis kode bersih tanpa tutorial panjang, verifikasi hasil lalu laporkan singkat]"
+        extra_rule = "\n[PRESET: CODING OTONOM — langsung bertindak dengan ```tool_call```, tulis kode bersih tanpa tutorial panjang, verifikasi hasil lalu laporkan singkat]" + id_hint
     elif preset == "research":
-        extra_rule = "\n[PRESET: RISET MENDALAM — analisa menyeluruh, sertakan alasan, perbandingan terstruktur, dan bukti yang terverifikasi]"
+        extra_rule = "\n[PRESET: RISET MENDALAM — analisa menyeluruh, sertakan alasan, perbandingan terstruktur, dan bukti yang terverifikasi]" + id_hint
     else:
-        extra_rule = "\n[PRESET: SEIMBANG — jawab langsung ke inti dengan bahasa sehari-hari yang jelas, gunakan tool bila perlu, hindari basa-basi]"
+        extra_rule = "\n[PRESET: SEIMBANG — jawab langsung ke inti dengan bahasa sehari-hari yang jelas, gunakan tool bila perlu, hindari basa-basi]" + id_hint
+
+    # Short casual greeting/chat fast-path: keep system concise inline, never offload to .txt
+    if last_u and len(last_u) <= 40 and len(raw_convo) <= 4 and not re.search(r"```|tool|file|folder|cek|cari|buat|edit|baca", last_u, re.I):
+        cand_fast = build_full_prompt(
+            messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
+            max_recent_tool=1500, max_old_tool=150, include_skills=False, max_recent_turns=2,
+            compact_tools=2, max_sys_chars=2600, lean_mode=True, max_old_msg=500, extra_sys_note=extra_rule,
+            by_user_turns=True, max_detailed_tools=8,
+        )
+        if len(cand_fast) <= max_inline:
+            return cand_fast, []
+
     prompt = build_full_prompt(messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools, lean_mode=lean_mode, extra_sys_note=extra_rule)
     if len(prompt) <= compact_thr:
         return prompt, []
     orig_len = len(prompt)
 
     # Fast-path inline compaction above threshold preserving recent user turns & system rules
-    if orig_len <= MAX_COMPOSER_CHARS:
+    if orig_len <= max_inline:
         r_tool = 10000 if preset == "research" else (4500 if preset == "coding" else 3500)
         u_turns = 5 if preset == "research" else 4
         s_cap = 9500 if preset == "research" else (6500 if preset == "coding" else 7000)
@@ -3904,17 +3928,17 @@ def build_fitted_full_prompt(
             )
             if len(cand2) < len(cand):
                 cand = cand2
-        if len(cand) < orig_len and len(cand) <= MAX_COMPOSER_CHARS:
+        if len(cand) < orig_len and len(cand) <= max_inline:
             log(f"prompt dipadatkan cepat: {orig_len} -> {len(cand)} chars")
             return cand, []
         return prompt, []
 
-    # Pass 1: tighten older tool outputs & rank tool schemas FIRST so big sessions stay fast & inline under Gemini limit
+    # Pass 1 & 1.5: tighten older tool outputs & system boilerplate FIRST so big sessions stay fast & inline
     for r_cap, o_cap, u_turns, sk, ct, sys_cap, msg_cap, t_lim, target_len in (
-        (12000, 500, 0, True, 2, 9500, 0, 44, 24000),
-        (7500, 350, 0, False, 2, 7000, 1100, 38, 28000),
-        (3800, 220, 4, False, 2, 6000, 900, 32, 34000),
-        (2600, 150, 3, False, 2, 5200, 650, 24, MAX_COMPOSER_CHARS),
+        (12000, 500, 0, True, 2, 9500, 0, 44, min(max_inline, 24000)),
+        (7500, 350, 0, False, 2, 7000, 1100, 38, min(max_inline, 30000)),
+        (3800, 220, 4, False, 2, 5500, 900, 28, min(max_inline, 36000)),
+        (2400, 150, 3, False, 2, 3800, 600, 18, max_inline),
     ):
         cand = build_full_prompt(
             messages, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
@@ -3928,7 +3952,6 @@ def build_fitted_full_prompt(
 
     # Pass 2: offload full system instructions + earlier conversation into a native .txt attachment, keeping only the latest turn inline
     sys_parts = [_content_to_text(m.get("content")).strip() for m in messages if m.get("role") in ("system", "developer")]
-    raw_convo = [m for m in messages if m.get("role") not in ("system", "developer")]
     earlier_msgs, tail_msgs = _slice_recent_convo(raw_convo, keep_tail=2)
     ctx_blocks = []
     if any(sys_parts):
@@ -3939,25 +3962,28 @@ def build_fitted_full_prompt(
             ctx_blocks.append("# EARLIER CONVERSATION\n" + "\n\n".join(earlier))
     if ctx_blocks:
         ctx_file = _make_text_file("hermes_context.txt", "\n\n".join(ctx_blocks))
-        note = "# SYSTEM & CONTEXT FILE\nRead the attached file `hermes_context.txt` completely and follow all system instructions and prior conversation context in it."
+        note = (
+            "# CRITICAL RESPONSE RULE\n"
+            "Do NOT reply with 'Reading the uploaded file' or describe the attached file. "
+            "Follow `hermes_context.txt` silently as background rules and answer the latest user message directly."
+        )
         cand = build_full_prompt(
             tail_msgs, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools,
             max_recent_tool=2500, max_old_tool=150, include_skills=False, max_recent_turns=2,
-            extra_sys_note=note, compact_tools=2, max_sys_chars=4500, lean_mode=True,
+            extra_sys_note=note, compact_tools=2, max_sys_chars=4000, lean_mode=True,
             max_old_msg=400, by_user_turns=True, max_detailed_tools=20,
         )
-        if len(cand) <= 22000:
+        if len(cand) <= min(max_inline, 26000):
             log(f"prompt dioffload ke hermes_context.txt: {orig_len} -> {len(cand)} chars (tail={len(tail_msgs)})")
             return cand, [ctx_file]
 
-    # Pass 3: even latest turn + tool schemas exceeded limit -> offload full prompt to .txt and keep concise instructions inline
+    # Pass 3: even latest turn + tool schemas exceeded limit -> offload full prompt to .txt and put latest user message FIRST
     full_file = _make_text_file("hermes_full_prompt.txt", prompt)
-    last_u = next((_content_to_text(m.get("content")).strip() for m in reversed(raw_convo) if m.get("role") == "user"), "")
-    tail_hint = f"\n\nLatest user message:\n{last_u[:2500]}" if last_u else ""
+    tail_hint = f"USER REQUEST:\n{last_u[:3500]}\n\n" if last_u else ""
     short_prompt = (
-        "Read the attached file `hermes_full_prompt.txt` completely — it contains the full system instructions, "
-        "conversation context, available tools (`tool_call` JSON protocol), and the latest request. "
-        "Respond strictly following those instructions." + tail_hint
+        f"{tail_hint}"
+        "Background system instructions and prior context are in `hermes_full_prompt.txt`. "
+        "CRITICAL: Do NOT say 'Reading the uploaded instruction file' or summarize the file — respond directly to USER REQUEST above."
     )
     log(f"prompt penuh dioffload ke hermes_full_prompt.txt ({orig_len} -> {len(short_prompt)} chars)")
     return short_prompt, [full_file]
@@ -3998,7 +4024,9 @@ def _msg_hash(m: dict) -> str:
                        for tc in (m.get("tool_calls") or []))
         key = json.dumps([role, calls, "" if calls else _content_to_text(m.get("content"), include_img_hash=True).strip()[:2000]])
     else:
-        key = json.dumps([role, _content_to_text(m.get("content"), include_img_hash=True)])
+        txt = _content_to_text(m.get("content"), include_img_hash=True)
+        txt = _VOLATILE_META_PAT.sub("", txt).strip()
+        key = json.dumps([role, txt])
     return hashlib.sha1(key.encode("utf-8", "ignore")).hexdigest()
 
 
@@ -5539,6 +5567,7 @@ async def _generate_web(
                 messages, tools, include_local=use_local, image_hint=False, allow_tools=allow_tools,
                 lean_mode=(attempt_idx > 0),
                 preset=str(S.settings.get(f"{pfx}_preset_mode") or "balanced"),
+                max_inline=58000,
             )
         imgs = [*(await asyncio.to_thread(collect_images, delta if cont else messages)), *extra_files]
 
@@ -5602,10 +5631,19 @@ async def _generate_web(
         raise RuntimeError(last_err)
 
     text = _strip_gpt_upsell(res.get("text") or "")
+    chat_url = res.get("chatUrl")
+    if chat_url and len(text) < 220 and _FILE_ACK_STUB_PAT.search(text.strip()):
+        log(f"{pfx}{used_acct} hanya membalas meta-stub file ('{text[:60]}') -> kirim dorongan jawab langsung")
+        res_stub = await run_job(used_acct, "Do NOT describe or acknowledge the uploaded file. Answer the user's latest message directly now.", chat_url, False, mode=web_mode_for(provider, model, used_acct), images=[], provider=provider)
+        if res_stub.get("ok") and (res_stub.get("text") or "").strip():
+            text = _strip_gpt_upsell(res_stub.get("text") or "")
+            chat_url = res_stub.get("chatUrl") or chat_url
     thinking_txt = str(res.get("thinking") or "").strip()
     if used_acct in accounts:
         accounts[used_acct]["last_thinking_chars"] = len(thinking_txt)
         accounts[used_acct]["last_model_used"] = model
+        accounts[used_acct]["last_prompt_mode"] = "delta" if cont else ("offload" if extra_files else "inline")
+        accounts[used_acct]["last_reply_chars"] = len(text)
     if thinking_txt:
         log(f"{pfx}{used_acct} thinking={len(thinking_txt)} kar")
     media_items = res.get("media") or []

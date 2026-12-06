@@ -453,7 +453,12 @@
 
   function extractAssistantText(msgEl) {
     if (!msgEl) return "";
-    const md = msgEl.querySelector(".markdown, .prose") || msgEl;
+    const blocks = Array.from(msgEl.querySelectorAll(".markdown, .prose"));
+    const md = blocks.length > 1 ? (() => {
+      const wrap = document.createElement("div");
+      blocks.forEach((b) => { if (!b.parentElement?.closest(".markdown, .prose")) wrap.appendChild(b.cloneNode(true)); });
+      return wrap;
+    })() : (blocks[0] || msgEl);
     const clone = md.cloneNode(true);
     for (const n of clone.querySelectorAll(
       "button, [role='button'], svg, [data-testid*='action' i], [data-testid*='copy' i], [data-testid*='thought' i], [data-testid*='reasoning' i], [data-testid*='citation' i], .sr-only, [aria-hidden='true']"
@@ -713,8 +718,9 @@
           tr(`mengetik (${curText.length} karakter) src=${lastEl ? (lastEl.tagName + "." + String(lastEl.className || "").slice(0, 40)) : "tail"}`);
         }
       } else if ((lastEl || curText.length > 0) && !stopBtn && (curText.length > 0 || sawStreaming)) {
+        const isWaitStub = /^(?:analyzing|reading|thinking|membaca)/i.test(curText.trim()) && curText.trim().length < 55;
         stableTicks++;
-        if (stableTicks >= 2) {
+        if (stableTicks >= (isWaitStub ? 14 : 2)) {
           let finalText = curText;
           if (!finalText && lastEl) {
             for (let r = 0; r < 3 && !finalText; r++) {

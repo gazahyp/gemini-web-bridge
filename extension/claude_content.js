@@ -393,11 +393,16 @@
 
   function extractAssistantText(msgEl) {
     if (!msgEl) return "";
-    const bodyEl = msgEl.querySelector(".standard-markdown, .progressive-markdown") || msgEl;
+    const blocks = Array.from(msgEl.querySelectorAll(".standard-markdown, .progressive-markdown"));
+    const bodyEl = blocks.length > 1 ? (() => {
+      const wrap = document.createElement("div");
+      blocks.forEach((b) => { if (!b.parentElement?.closest(".standard-markdown, .progressive-markdown")) wrap.appendChild(b.cloneNode(true)); });
+      return wrap;
+    })() : (blocks[0] || msgEl);
     const clone = bodyEl.cloneNode(true);
-    // drop UI chrome: buttons (Copy/Retry), thinking summaries, timestamps/tooltips, sr-only/hidden nodes
+    // drop UI chrome: buttons (Copy/Retry), thinking summaries, tool/file cards, timestamps/tooltips, sr-only/hidden nodes
     for (const n of clone.querySelectorAll(
-      "button, [role='button'], svg, time, [aria-hidden='true'], [role='tooltip'], [data-testid*='thinking' i], [data-testid*='action' i], [data-testid*='footer' i], .sr-only, [class*='visually-hidden']"
+      "button, [role='button'], svg, time, [aria-hidden='true'], [role='tooltip'], [data-testid*='thinking' i], [data-testid*='action' i], [data-testid*='footer' i], [data-testid*='tool' i], [class*='tool-use'], [class*='file-read'], .sr-only, [class*='visually-hidden']"
     )) n.remove();
     for (const k of clone.querySelectorAll(".katex, .katex-display")) {
       const ann = k.querySelector('annotation[encoding="application/x-tex"]');
@@ -599,8 +604,10 @@
         if (deadline - Date.now() < 45000 && deadline < maxDeadline) deadline = Math.min(maxDeadline, Date.now() + 60000);
         if (Date.now() - lastTraceAt > 2500) { lastTraceAt = Date.now(); tr(`mengetik (${curText.length} karakter)`); }
       } else if (lastEl && !streaming && (curText.length > 0 || sawStreaming)) {
+        const isFileStub = /^reading the (?:uploaded|attached)|^membaca file/i.test(curText.trim()) || (Array.isArray(msg.images) && msg.images.length > 0 && curText.trim().length < 48);
+        const needTicks = isFileStub ? 14 : 2;
         stableTicks++;
-        if (stableTicks >= 2) {
+        if (stableTicks >= needTicks) {
           let finalText = curText;
           if (!finalText && lastEl) {
             for (let r = 0; r < 3 && !finalText; r++) {

@@ -118,7 +118,7 @@ def set_wv_mem_state(win: webview.Window | None, low: bool = True, suspend: bool
         return
     try:
         native = getattr(win, "native", None)
-        if native is None:
+        if native is None or getattr(native, "IsDisposed", False) or getattr(native, "Disposing", False):
             return
 
         def _apply():
@@ -170,7 +170,7 @@ def apply_dark_chrome(win: webview.Window, icon_ico: Path | None = None, toolwin
     """Apply dark Win11 titlebar + Gemini icon to a WebView2 WinForms window."""
     try:
         native = getattr(win, "native", None)
-        if native is None:
+        if native is None or getattr(native, "IsDisposed", False) or getattr(native, "Disposing", False):
             return
 
         def _apply():
@@ -217,7 +217,7 @@ def set_wv_stealth(win: webview.Window | None, active: bool):
         return
     try:
         native = getattr(win, "native", None)
-        if native is None:
+        if native is None or getattr(native, "IsDisposed", False) or getattr(native, "Disposing", False):
             return
 
         def _apply():
@@ -268,7 +268,7 @@ def restore_wv_onscreen(win: webview.Window | None, x: int = 100, y: int = 100):
         return
     try:
         native = getattr(win, "native", None)
-        if native is None:
+        if native is None or getattr(native, "IsDisposed", False) or getattr(native, "Disposing", False):
             return
 
         def _apply():
