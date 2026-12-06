@@ -533,6 +533,9 @@ def _format_outbound_media(saved_media: list[str], clean: str, is_openbot: bool 
             all_paths.append(norm)
     if not all_paths:
         return clean
+    if any(Path(p).suffix.lower() in (".mp4", ".webm", ".mov", ".mkv") for p in all_paths):
+        if len(clean.strip()) < 320 and re.search(r"(?:sedang\s+membuat\s+video|creating\s+your\s+video|generating\s+(?:your\s+)?video|check\s+back\s+(?:soon\s+)?to\s+see\s+(?:if|when)\s+your\s+video\s+is\s+ready)", clean, re.I):
+            clean = "Video selesai dibuat."
     tags: list[str] = []
     if is_openbot:
         for p_str in all_paths:
@@ -1039,6 +1042,7 @@ def _push_stream_reasoning(sink, text: str, stage_key: str = ""):
         return
     try:
         loop, q, meta = sink
+        norm_t = " ".join(text.split())
         if stage_key:
             if meta.get("last_stage") == stage_key:
                 return
@@ -1047,6 +1051,10 @@ def _push_stream_reasoning(sink, text: str, stage_key: str = ""):
                 text = "\n" + text
             meta["in_status"] = True
         else:
+            if norm_t and meta.get("last_thought") == norm_t:
+                return
+            if norm_t:
+                meta["last_thought"] = norm_t
             if meta.get("in_status") or not meta.get("had_thought"):
                 text = "\n" + text.lstrip("\n")
             meta["in_status"] = False
@@ -4640,14 +4648,33 @@ def _strip_gpt_upsell(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", out).strip()
 
 
+def _clean_error_note(err: str) -> str:
+    s = str(err or "").strip()
+    if s.startswith("{"):
+        obj = _loads_loose(s)
+        if isinstance(obj, dict):
+            msg = obj.get("why") or obj.get("message") or obj.get("detail") or (obj.get("error") or {}).get("message") if isinstance(obj.get("error"), dict) else obj.get("error")
+            if isinstance(msg, str) and msg.strip():
+                s = msg.strip()
+    return " ".join(s.split())[:140]
+
+
 def web_mode_for(provider: str, model: str, acct: int) -> dict | None:
     """Model for one web account: an explicit model wins; 'auto' follows the account's Effort (like Gemini account_efforts)."""
+    pv = WEB_PROVIDERS[provider]
+    accts = getattr(S, f"{pv['pfx']}_accounts", {}) or {}
+    tier = str((accts.get(int(acct)) or {}).get("tier") or "").strip().lower()
+    is_paid = any(k in tier for k in ("pro", "max", "plus", "team", "enterprise", "paid"))
     m = web_mode(model)
     if m is None or m.get("model") not in ("", "auto"):
+        if m and m.get("model") == "opus" and provider == "claude" and not is_paid and tier:
+            return {"model": "sonnet"}
         return m
-    pv = WEB_PROVIDERS[provider]
     eff = str((S.settings.get(f"{pv['pfx']}_account_efforts") or {}).get(str(acct)) or "")
-    return {"model": pv["effort_model"].get(eff, "auto")}
+    chosen = pv["effort_model"].get(eff, "auto")
+    if chosen == "opus" and provider == "claude" and not is_paid and tier:
+        chosen = "sonnet"
+    return {"model": chosen}
 
 
 def web_base_model_ids() -> list[str]:
@@ -4678,9 +4705,12 @@ def web_record(pfx: str, acct: int, ok: bool, dt: float, n_in: int = 0, n_out: i
         st["lat_n"] = int(st.get("lat_n") or 0) + 1
         st["avg_s"] = round(st["lat_sum"] / max(1, st["lat_n"]), 1)
     if note:
-        st["last_note"] = " ".join(str(note).split())[:100]
+        st["last_note"] = _clean_error_note(note)[:100]
     elif ok:
         st.pop("last_note", None)
+        accts_map = getattr(S, f"{pfx}_accounts", {}) or {}
+        if int(acct) in accts_map:
+            accts_map[int(acct)]["error"] = ""
     prov_name = WEB_PFX.get(pfx, pfx)
     S.activity.append({
         "ts": time.time(),
@@ -5664,7 +5694,7 @@ async def _generate_web(
         if res.get("ok"):
             used_acct = acct
             break
-        last_err = res.get("error") or f"{label} Web gagal"
+        last_err = _clean_error_note(res.get("error") or f"{label} Web gagal")
         if cont and conv in S.convs:
             S.convs = [c for c in S.convs if c is not conv]
             save_convs()
@@ -5884,6 +5914,7 @@ async def generate_resilient(
     allow_local: bool = True,
     force_local: bool = False,
     allow_tools: bool = True,
+    allow_cross_fallback: bool = True,
 ):
     strict = bool(S.settings.get("strict_account", False))
     pinned_acct = "@" in (model or "")
@@ -5900,7 +5931,7 @@ async def generate_resilient(
                 if stg.startswith(("Menjalankan tool", "Mengirim hasil tool", "Mengirim klarifikasi")):
                     running.pop(k, None)
                     progress.pop(k, None)
-            if isinstance(exc, Exception) and not strict and not pinned_acct and not NONRETRY_PAT.search(str(exc) or ""):
+            if allow_cross_fallback and isinstance(exc, Exception) and not strict and not pinned_acct and not NONRETRY_PAT.search(str(exc) or ""):
                 other_web = "claude" if web_prov == "chatgpt" else "chatgpt"
                 for fb_prov in ("gemini", other_web):
                     if _provider_ready_for_fallback(fb_prov):
@@ -5909,7 +5940,7 @@ async def generate_resilient(
                         _push_stream_reasoning(_REQ_STREAM_SINK.get(), f"Beralih otomatis ke {fb_prov}…\n", "fallback")
                         try:
                             if fb_prov == "gemini":
-                                return await generate(fb_model, messages, tools, allow_local=allow_local, force_local=force_local, allow_tools=allow_tools, lean_mode=True)
+                                return await generate_resilient(fb_model, messages, tools, allow_local=allow_local, force_local=force_local, allow_tools=allow_tools, allow_cross_fallback=False)
                             return await _generate_web(fb_prov, fb_model, messages, tools, allow_local=allow_local, allow_tools=allow_tools)
                         except Exception as fb_exc:
                             log(f"auto-fallback {fb_prov} juga gagal: {str(fb_exc)[:90]}")
@@ -5940,7 +5971,7 @@ async def generate_resilient(
             if time.time() - t_start > RESILIENT_BUDGET_S or attempt > 12:
                 if refusal_text is not None:
                     return refusal_text
-                if not strict and not pinned_acct:
+                if allow_cross_fallback and not strict and not pinned_acct:
                     for fb_prov in ("chatgpt", "claude"):
                         if _provider_ready_for_fallback(fb_prov):
                             fb_model = _fallback_model_for(fb_prov, model)
@@ -6447,7 +6478,8 @@ async def _chat(body: dict, model: str, req: Request | None = None):
             _REQ_STREAM_SINK.reset(tok)
 
         finish = "tool_calls" if calls else "stop"
-        usage = {"prompt_tokens": 0, "completion_tokens": max(1, len(text) // 4), "total_tokens": max(1, len(text) // 4)}
+        tok_chars = len(text or "") + (len(json.dumps(calls, ensure_ascii=False)) if calls else 0)
+        usage = {"prompt_tokens": 0, "completion_tokens": max(1, tok_chars // 4), "total_tokens": max(1, tok_chars // 4)}
         pieces = list(_iter_stream_pieces(text, target_len=28)) if text else []
         pace = min(0.012, 0.55 / len(pieces)) if len(pieces) > 1 else 0.0
         for pc in pieces:

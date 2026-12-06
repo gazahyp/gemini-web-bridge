@@ -887,7 +887,7 @@
       else if (!notStreamingSince) notStreamingSince = Date.now();
       const mLoad = mediaStillLoading(lrNow);
       const hasMedia = responseHasMedia(lrNow);
-      const videoPending = !hasMedia && cur.length > 0 && cur.length < 320 && /(?:sedang\s+membuat\s+video|membuat\s+video\s+anda|periksa\s+kembali\s+untuk\s+melihat\s+apakah\s+video|creating\s+your\s+video|generating\s+(?:your\s+)?video|check\s+back\s+(?:soon\s+)?to\s+see\s+if\s+your\s+video\s+is\s+ready)/i.test(cur);
+      const videoPending = !hasMedia && cur.length > 0 && cur.length < 320 && /(?:sedang\s+membuat\s+video|membuat\s+video\s+anda|periksa\s+kembali\s+untuk\s+melihat\s+apakah\s+video|creating\s+your\s+video|generating\s+(?:your\s+)?video|check\s+back\s+(?:soon\s+)?to\s+see\s+(?:if|when)\s+your\s+video\s+is\s+ready)/i.test(cur);
       if (videoPending && !window.__gwbVidWaitSince) {
         window.__gwbVidWaitSince = Date.now();
         tr("videoPending detected -> tunggu video selesai dirender");
