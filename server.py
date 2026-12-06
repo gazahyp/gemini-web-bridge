@@ -4159,6 +4159,8 @@ def _decode_items(s: str) -> list:
                 val, end = dec.raw_decode(cand, pos)
                 parsed.extend(val if isinstance(val, list) else [val])
                 pos = end
+                while pos < n and cand[pos] in " \t\r\n,":
+                    pos += 1
             except Exception:
                 ok = False
                 break
@@ -4224,11 +4226,19 @@ def _resolve_tool_name(raw_name: str, tool_names: set[str]) -> str | None:
     return hits[0] if len(hits) == 1 else None
 
 
+_FENCE_UNCLOSED_TOOL = re.compile(r"```[ \t]*(?:tool_call|json)\b[^\n`]*\n(\{[\s\S]+)$", re.I)
+
+
 def parse_tool_calls(text: str, tool_names: set[str]):
     t = text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
     calls, spans = [], []
     seen_calls: set[tuple[str, str]] = set()
-    for m in list(_FENCE_ANY.finditer(t)) + list(_XML_RE.finditer(t)):
+    matches = list(_FENCE_ANY.finditer(t)) + list(_XML_RE.finditer(t))
+    if not matches:
+        m_unc = _FENCE_UNCLOSED_TOOL.search(t)
+        if m_unc:
+            matches.append(m_unc)
+    for m in matches:
         body = m.group(2) if m.re is _FENCE_ANY else m.group(1)
         items = _decode_items(body)
         got = False
@@ -4252,6 +4262,27 @@ def parse_tool_calls(text: str, tool_names: set[str]):
             got = True
         if got:
             spans.append(m.span())
+    if not calls and tool_names:
+        m_bare = re.search(r"(\{\s*\"name\"\s*:\s*\"[^\"]+\"[\s\S]*\})\s*$", t)
+        if m_bare:
+            for it in _decode_items(m_bare.group(1)):
+                if not isinstance(it, dict) or not isinstance(it.get("name"), str):
+                    continue
+                rname = _resolve_tool_name(it["name"], tool_names)
+                if not rname:
+                    continue
+                args = it.get("arguments", it.get("parameters", {}))
+                if isinstance(args, str):
+                    args = _loads_loose(args) or {}
+                if rname in ("clarify", "ask_question") and isinstance(args, dict):
+                    args = _normalize_clarify_args(args)
+                args_json = json.dumps(args, ensure_ascii=False)
+                sig = (rname, _norm_args(args))
+                if sig not in seen_calls:
+                    seen_calls.add(sig)
+                    calls.append({"id": "call_" + uuid.uuid4().hex[:24], "type": "function",
+                                  "function": {"name": rname, "arguments": args_json}})
+                    spans.append(m_bare.span())
     if not calls:
         return [], text
     clean = t
@@ -4693,9 +4724,9 @@ def pick_web_accounts(pfx: str, sticky_acct: int | None = None) -> list[int]:
         pool = pool[rot:] + pool[:rot]
         setattr(S, f"{pfx}_rr", rr + 1)
         running_map = getattr(S, f"{pfx}_running", {}) or {}
-        idle = [i for i in pool if i not in running_map]
-        busy = [i for i in pool if i in running_map]
-        pool = idle + busy
+        eng = active_engine()
+        proc_map = getattr(eng, f"{pfx}_procs", {}) if eng is not None else {}
+        pool.sort(key=lambda i: (1 if i in running_map else 0, 0 if i in proc_map else 1))
     if sticky_acct is not None and sticky_acct in pool:
         pool = [sticky_acct] + [i for i in pool if i != sticky_acct]
     return pool
@@ -5642,8 +5673,27 @@ async def _generate_web(
         web_record(pfx, acct, False, time.time() - t0, len(prompt), 0, last_err)
         if res.get("cancelled"):
             raise RuntimeError(last_err)
-        if res.get("limited") or "limit" in last_err.lower() or "429" in last_err:
-            cooldown[acct] = time.time() + 1800
+        low_e = last_err.lower()
+        if res.get("signedOut") or any(k in low_e for k in ("signed out", "session expired", "login required", "belum login", "perlu login")):
+            cooldown[acct] = time.time() + 300
+            if acct in accounts:
+                accounts[acct]["logged_in"] = False
+                accounts[acct]["error"] = "Sesi login habis"
+        elif res.get("challenge") or any(k in low_e for k in ("cloudflare", "captcha", "verify you are human", "verifikasi")):
+            cooldown[acct] = time.time() + 300
+            if acct in accounts:
+                accounts[acct]["error"] = "Perlu verifikasi"
+        elif res.get("limited") or any(k in low_e for k in ("limit", "429", "too many requests", "quota", "habis", "coba lagi")):
+            cd_s = 1800
+            m_min = re.search(r"(\d+)\s*(?:min|minute|minutes|menit)\b", low_e)
+            m_hr = re.search(r"(\d+)\s*(?:hr|hour|hours|jam)\b", low_e)
+            if m_min:
+                cd_s = max(60, min(7200, int(m_min.group(1)) * 60 + 30))
+            elif m_hr:
+                cd_s = max(300, min(7200, int(m_hr.group(1)) * 3600))
+            elif any(k in low_e for k in ("per minute", "too many requests", "slow down", "rate limit", "terlalu cepat")):
+                cd_s = 180
+            cooldown[acct] = time.time() + cd_s
         elif len(order) > 1:
             cooldown[acct] = time.time() + 90
         elif not res.get("challenge") and not res.get("signedOut"):
@@ -5796,6 +5846,37 @@ async def _generate_web(
     return clean, calls
 
 
+def _provider_ready_for_fallback(prov: str) -> bool:
+    eng = active_engine()
+    if eng is None or S.settings.get("paused"):
+        return False
+    now = time.time()
+    if prov == "gemini":
+        if getattr(eng, "needs_login", False) or getattr(eng, "needs_captcha", False):
+            return False
+        pool = [i for i in (live_accounts() or slots()[:1]) if acct_enabled(i)]
+        return any(S.cooldown.get(i, 0) <= now for i in pool)
+    if prov in WEB_PROVIDERS:
+        pfx = WEB_PROVIDERS[prov]["pfx"]
+        accts = getattr(S, f"{pfx}_accounts")
+        cd = getattr(S, f"{pfx}_cooldown")
+        return any(
+            web_acct_enabled(pfx, i) and (accts.get(i) or {}).get("logged_in") is True and cd.get(i, 0) <= now
+            for i in web_slots(pfx)
+        )
+    return False
+
+
+def _fallback_model_for(prov: str, orig_model: str) -> str:
+    if prov == "gemini":
+        return "gemini-web-auto"
+    if prov == "chatgpt":
+        return "gpt-auto"
+    if prov == "claude":
+        return "claude-auto"
+    return orig_model
+
+
 async def generate_resilient(
     model: str,
     messages: list[dict],
@@ -5804,12 +5885,14 @@ async def generate_resilient(
     force_local: bool = False,
     allow_tools: bool = True,
 ):
+    strict = bool(S.settings.get("strict_account", False))
+    pinned_acct = "@" in (model or "")
     web_prov = web_provider_for_model(model)
     if web_prov:
         pfx = WEB_PROVIDERS[web_prov]["pfx"]
         try:
             return await _generate_web(web_prov, model, messages, tools, allow_local=allow_local, allow_tools=allow_tools)
-        except BaseException:
+        except BaseException as exc:
             # tool loop aborted: don't leave the account looking busy forever
             progress, running = getattr(S, f"{pfx}_progress"), getattr(S, f"{pfx}_running")
             for k, pr in list(progress.items()):
@@ -5817,8 +5900,20 @@ async def generate_resilient(
                 if stg.startswith(("Menjalankan tool", "Mengirim hasil tool", "Mengirim klarifikasi")):
                     running.pop(k, None)
                     progress.pop(k, None)
+            if isinstance(exc, Exception) and not strict and not pinned_acct and not NONRETRY_PAT.search(str(exc) or ""):
+                other_web = "claude" if web_prov == "chatgpt" else "chatgpt"
+                for fb_prov in ("gemini", other_web):
+                    if _provider_ready_for_fallback(fb_prov):
+                        fb_model = _fallback_model_for(fb_prov, model)
+                        log(f"auto-fallback: {web_prov} gagal ({str(exc)[:90]}) -> pindah ke {fb_prov} ({fb_model})")
+                        _push_stream_reasoning(_REQ_STREAM_SINK.get(), f"Beralih otomatis ke {fb_prov}…\n", "fallback")
+                        try:
+                            if fb_prov == "gemini":
+                                return await generate(fb_model, messages, tools, allow_local=allow_local, force_local=force_local, allow_tools=allow_tools, lean_mode=True)
+                            return await _generate_web(fb_prov, fb_model, messages, tools, allow_local=allow_local, allow_tools=allow_tools)
+                        except Exception as fb_exc:
+                            log(f"auto-fallback {fb_prov} juga gagal: {str(fb_exc)[:90]}")
             raise
-    strict = bool(S.settings.get("strict_account", False))
     acct_sfx = ("@" + model.split("@", 1)[1]) if (strict and "@" in model) else ""
     same_model = model if strict else _strip_acct(model)
     lighter = [m + acct_sfx for m in _lighter_models(model)]
@@ -5845,6 +5940,16 @@ async def generate_resilient(
             if time.time() - t_start > RESILIENT_BUDGET_S or attempt > 12:
                 if refusal_text is not None:
                     return refusal_text
+                if not strict and not pinned_acct:
+                    for fb_prov in ("chatgpt", "claude"):
+                        if _provider_ready_for_fallback(fb_prov):
+                            fb_model = _fallback_model_for(fb_prov, model)
+                            log(f"auto-fallback: gemini habis percobaan -> pindah ke {fb_prov} ({fb_model})")
+                            _push_stream_reasoning(_REQ_STREAM_SINK.get(), f"Beralih otomatis ke {fb_prov}…\n", "fallback")
+                            try:
+                                return await _generate_web(fb_prov, fb_model, messages, tools, allow_local=allow_local, allow_tools=allow_tools)
+                            except Exception as fb_exc:
+                                log(f"auto-fallback {fb_prov} juga gagal: {str(fb_exc)[:90]}")
                 raise RuntimeError(f"gagal setelah {attempt - 1} percobaan / {time.time() - t_start:.0f}s: " + " | ".join(errors[-3:]))
             wait = RESILIENT_BACKOFF[min(attempt - 1, len(RESILIENT_BACKOFF) - 1)]
             if wait:
@@ -6343,11 +6448,14 @@ async def _chat(body: dict, model: str, req: Request | None = None):
 
         finish = "tool_calls" if calls else "stop"
         usage = {"prompt_tokens": 0, "completion_tokens": max(1, len(text) // 4), "total_tokens": max(1, len(text) // 4)}
-        pieces = list(_iter_stream_pieces(text, target_len=64)) if text else []
+        pieces = list(_iter_stream_pieces(text, target_len=28)) if text else []
+        pace = min(0.012, 0.55 / len(pieces)) if len(pieces) > 1 else 0.0
         for pc in pieces:
             if req is not None and await req.is_disconnected():
                 return
             yield chunk({"content": pc})
+            if pace > 0:
+                await asyncio.sleep(pace)
         for idx, c in enumerate(calls):
             yield chunk({"tool_calls": [{"index": idx, **c}]})
         yield chunk({}, finish)

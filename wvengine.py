@@ -2058,10 +2058,13 @@ class WebViewEngine:
                         self.refresh_accounts(fresh=True)
                     else:
                         self.refresh_expired_quotas()
+                    ram_now, sys_low_now = self.memory_mb(), _system_low_ram()
+                    lim_cfg = int(self.server.S.settings.get("ram_limit_mb", 600) or 0)
+                    has_ram_headroom = (not sys_low_now) and (lim_cfg <= 0 or ram_now <= 0 or (ram_now + 160) < lim_cfg)
                     if (
                         not prewarmed_once
                         and now >= prewarm_after
-                        and not self.server.S.settings.get("low_ram", True)
+                        and has_ram_headroom
                         and not self.workers
                         and not self.busy_accts
                         and self.server.S.google_accounts
