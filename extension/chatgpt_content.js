@@ -461,7 +461,9 @@
     })() : (blocks[0] || msgEl);
     const clone = md.cloneNode(true);
     for (const n of clone.querySelectorAll(
-      "button, [role='button'], svg, [data-testid*='action' i], [data-testid*='copy' i], [data-testid*='thought' i], [data-testid*='reasoning' i], [data-testid*='citation' i], .sr-only, [aria-hidden='true']"
+      "button, [role='button'], svg, time, details, [data-testid*='action' i], [data-testid*='copy' i], " +
+      "[data-testid*='thought' i], [data-testid*='reasoning' i], [data-testid*='search' i], [data-testid*='source' i], " +
+      "[data-testid*='citation' i], [class*='thought' i], [class*='reasoning' i], [class*='citation' i], .sr-only, [aria-hidden='true']"
     )) n.remove();
     for (const h of clone.querySelectorAll("h5, h6")) {
       if (/^ChatGPT\s*(berkata|said)\s*:?$/i.test((h.innerText || h.textContent || "").trim())) h.remove();
@@ -507,6 +509,8 @@
     }
     return (clone.innerText || clone.textContent || "")
       .replace(/^ChatGPT\s*(?:berkata|said)\s*:?\s*/i, "")
+      .replace(/^\d{1,2}:\d{2}(?:\s?[AP]M)?\s*$/gm, "")
+      .replace(/\n{3,}/g, "\n\n")
       .trim();
   }
 

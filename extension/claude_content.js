@@ -400,9 +400,12 @@
       return wrap;
     })() : (blocks[0] || msgEl);
     const clone = bodyEl.cloneNode(true);
-    // drop UI chrome: buttons (Copy/Retry), thinking summaries, tool/file cards, timestamps/tooltips, sr-only/hidden nodes
+    // drop UI chrome: buttons (Copy/Retry), thinking summaries, tool/file cards, citation pills, timestamps/tooltips, sr-only/hidden nodes
     for (const n of clone.querySelectorAll(
-      "button, [role='button'], svg, time, [aria-hidden='true'], [role='tooltip'], [data-testid*='thinking' i], [data-testid*='action' i], [data-testid*='footer' i], [data-testid*='tool' i], [class*='tool-use'], [class*='file-read'], .sr-only, [class*='visually-hidden']"
+      "button, [role='button'], svg, time, details, [aria-hidden='true'], [role='tooltip'], " +
+      "[data-testid*='thinking' i], [data-testid*='thought' i], [class*='thinking' i], [class*='thought' i], " +
+      "[data-testid*='action' i], [data-testid*='footer' i], [data-testid*='tool' i], [data-testid*='source' i], " +
+      "[class*='tool-use'], [class*='file-read'], [class*='citation' i], .sr-only, [class*='visually-hidden']"
     )) n.remove();
     for (const k of clone.querySelectorAll(".katex, .katex-display")) {
       const ann = k.querySelector('annotation[encoding="application/x-tex"]');
@@ -442,7 +445,11 @@
       const body = (code.innerText || code.textContent || "").trim();
       if (body && !body.includes("\n")) code.replaceWith(document.createTextNode("`" + body + "`"));
     }
-    const base = (clone.innerText || clone.textContent || "").trim();
+    const base = (clone.innerText || clone.textContent || "")
+      .replace(/^Claude\s*(?:berkata|said)\s*:?\s*/i, "")
+      .replace(/^\d{1,2}:\d{2}(?:\s?[AP]M)?\s*$/gm, "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
     const art = extractArtifacts(msgEl);
     return art && !base.includes(art.trim()) ? `${base}\n${art}`.trim() : base;
   }

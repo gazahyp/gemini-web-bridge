@@ -3890,12 +3890,13 @@ def build_fitted_full_prompt(
     raw_convo = [m for m in messages if m.get("role") not in ("system", "developer")]
     last_u = next((_clean_user_intent_text(_content_to_text(m.get("content"))).strip() for m in reversed(raw_convo) if m.get("role") == "user"), "")
     id_hint = " Balas dalam Bahasa Indonesia." if re.search(r"\b(?:apa|kenapa|gimana|halo|hai|tolong|buat|cek|bisa|kok|ga|nggak|iya|oke)\b", last_u, re.I) else ""
+    no_tag_hint = " Jangan tampilkan tag internal (<thinking>/<result>/dll) atau narasi proses berpikir di jawaban akhir."
     if preset == "coding":
-        extra_rule = "\n[PRESET: CODING OTONOM — langsung bertindak dengan ```tool_call```, tulis kode bersih tanpa tutorial panjang, verifikasi hasil lalu laporkan singkat]" + id_hint
+        extra_rule = "\n[PRESET: CODING OTONOM — langsung bertindak dengan ```tool_call```, tulis kode bersih tanpa tutorial panjang, verifikasi hasil lalu laporkan singkat]" + id_hint + no_tag_hint
     elif preset == "research":
-        extra_rule = "\n[PRESET: RISET MENDALAM — analisa menyeluruh, sertakan alasan, perbandingan terstruktur, dan bukti yang terverifikasi]" + id_hint
+        extra_rule = "\n[PRESET: RISET MENDALAM — analisa menyeluruh, sertakan alasan, perbandingan terstruktur, dan bukti yang terverifikasi]" + id_hint + no_tag_hint
     else:
-        extra_rule = "\n[PRESET: SEIMBANG — jawab langsung ke inti dengan bahasa sehari-hari yang jelas, gunakan tool bila perlu, hindari basa-basi]" + id_hint
+        extra_rule = "\n[PRESET: SEIMBANG — jawab langsung ke inti dengan bahasa sehari-hari yang jelas, gunakan tool bila perlu, hindari basa-basi]" + id_hint + no_tag_hint
 
     # Short casual greeting/chat fast-path: keep system concise inline, never offload to .txt
     if last_u and len(last_u) <= 40 and len(raw_convo) <= 4 and not re.search(r"```|tool|file|folder|cek|cari|buat|edit|baca", last_u, re.I):
@@ -4566,15 +4567,24 @@ def _gpt_parse_audit(text: str, calls: list, where: str):
         pass
 
 
+_THINK_TAG_RE = re.compile(r"<(thinking|thought|antThinking|scratchpad|reflection|reasoning)>[\s\S]*?</\1>", re.I)
+_WRAP_TAG_RE = re.compile(r"</?(?:result|answer|output|response|final_answer)>", re.I)
+_THINK_PREAMBLE_RE = re.compile(r"^(?:(?:Checking whether|Memeriksa|Thinking about|Thought for \d+\w*|Reasoned for \d+\w*)[^.\n]*\.\s*)+", re.I)
+
+
 def _strip_gpt_upsell(text: str) -> str:
     """ChatGPT Free injects upgrade/context banners below answers (page chrome), and the DOM scrape
     loses the ``` fences of code blocks ("tool_call\\n{...}"). Clean both so tool calls parse."""
     if not text:
         return text
-    out = _GPT_UPSELL_RE.sub("", text)
+    out = _THINK_TAG_RE.sub("", text)
+    out = _WRAP_TAG_RE.sub("", out)
+    out = _THINK_PREAMBLE_RE.sub("", out.lstrip())
+    out = _GPT_UPSELL_RE.sub("", out)
     out = "\n".join(ln for ln in out.split("\n") if not (_GPT_UPSELL_LINE.search(ln) and len(ln) < 400))
     # code-block header labels scraped from the page ("Kode", "Salin kode", "Copy code")
-    out = re.sub(r"(?mi)^[ \t]*(?:kode|code|salin kode|salin|copy code|copy)[ \t]*$", "", out).rstrip()
+    out = re.sub(r"(?mi)^[ \t]*(?:kode|code|salin kode|salin|copy code|copy|bagikan|share)[ \t]*$", "", out)
+    out = re.sub(r"\n{3,}", "\n\n", out).rstrip()
     if out.count("```") % 2 == 1:
         out += "\n```"  # unterminated fence at the end of the reply
     if "```" not in out and _GPT_BARE_BLOCK.search(out):
