@@ -468,6 +468,10 @@ Remove-Item -LiteralPath $WorkDir -Recurse -Force
             _STATE["phase"] = "restarting"
             _STATE["stage"] = "Menyalin berkas & memulai ulang aplikasi…"
             _STATE["progress"] = 96
+            _STATE["available"] = False
+            if _STATE.get("remote_sha"):
+                _STATE["current_sha"] = _STATE["remote_sha"]
+            _save_meta()
 
         subprocess.Popen(
             ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(ps_script)],

@@ -1212,14 +1212,19 @@ async function doApplyUpdate() {
     if (stopped) return;
     tries++;
     try {
-      const res = await fetch(`${BASE}/update/status`, { cache: "no-store" });
+      const ctrl = new AbortController();
+      const tid = setTimeout(() => ctrl.abort(), 2200);
+      const res = await fetch(`${BASE}/update/status`, { cache: "no-store", signal: ctrl.signal });
+      clearTimeout(tid);
       if (!res.ok) throw new Error("not ok");
       const data = await res.json();
       const u = data?.update || {};
       if (u.applying) {
-        const prevP = Number(updateLocalStage?.progress || 0);
-        updateLocalStage = { ...u, progress: Math.max(prevP, Number(u.progress || 0)) };
-        renderUpdate(updateLocalStage);
+        if (!updateRestartingDown) {
+          const prevP = Number(updateLocalStage?.progress || 0);
+          updateLocalStage = { ...u, progress: Math.max(prevP, Number(u.progress || 0)) };
+          renderUpdate(updateLocalStage);
+        }
       } else if (updateRestartingDown) {
         return finishAndReload();
       } else if (u.phase === "error" || u.error) {
@@ -1233,16 +1238,18 @@ async function doApplyUpdate() {
         return finishAndReload();
       }
     } catch (_) {
-      updateRestartingDown = true;
-      updateLocalStage = {
-        ...(updateLocalStage || state?.update || {}),
-        applying: true,
-        phase: "restarting",
-        progress: Math.max(96, Number(updateLocalStage?.progress || 0)),
-        stage: "Menyalin berkas & menyambung kembali ke bridge…",
-      };
-      setConnPill("memulai ulang…", "warn", "Sedang memasang pembaruan & memulai ulang");
-      renderUpdate(updateLocalStage);
+      if (!updateRestartingDown) {
+        updateRestartingDown = true;
+        updateLocalStage = {
+          ...(updateLocalStage || state?.update || {}),
+          applying: true,
+          phase: "restarting",
+          progress: Math.max(96, Number(updateLocalStage?.progress || 0)),
+          stage: "Menyalin berkas & menyambung kembali ke bridge…",
+        };
+        setConnPill("memulai ulang…", "warn", "Sedang memasang pembaruan & memulai ulang");
+        renderUpdate(updateLocalStage);
+      }
     }
     if (tries > 180) {
       stopPoll();
@@ -1955,6 +1962,7 @@ async function reloadQuota(ringEl) {
   document.querySelectorAll("#accounts .qring.q-reloading").forEach((r) => r.classList.remove("q-reloading"));
 }
 async function refresh() {
+  if (updatingNow || updateDoneHold) return;
   clearTimeout(fastPollTimer);
   fastPollTimer = 0;
   try { state = await api("/status"); } catch (_) { state = null; }
@@ -6862,11 +6870,53 @@ initAccountDrag({
 
 applyProviderTab(activeProvider);
 
-// Universal click ripple + spring pop feedback for buttons across Gemini, ChatGPT & Claude
+// Subtle Web Audio UI click & logo animation sound effects
+function playUiSound(kind = "tap") {
+  try {
+    if (localStorage.getItem("gwb_ui_sound") === "0") return;
+    if (state?.settings?.done_sound === false && state?.settings?.boot_sound === false) return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const ctx = window.__gwbUiAc || (window.__gwbUiAc = new AC());
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    const now = ctx.currentTime;
+    const playTone = (f0, f1, dur, gainPeak, type = "sine", delay = 0) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(f0, now + delay);
+      o.frequency.exponentialRampToValueAtTime(Math.max(40, f1), now + delay + dur);
+      g.gain.setValueAtTime(0.0001, now + delay);
+      g.gain.exponentialRampToValueAtTime(gainPeak, now + delay + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
+      o.connect(g);
+      g.connect(ctx.destination);
+      o.start(now + delay);
+      o.stop(now + delay + dur + 0.01);
+    };
+    if (kind === "logo") {
+      playTone(523.25, 587.33, 0.14, 0.055, "triangle", 0);
+      playTone(659.25, 783.99, 0.16, 0.05, "sine", 0.055);
+      playTone(1046.5, 1174.66, 0.22, 0.038, "sine", 0.11);
+    } else if (kind === "tab") {
+      playTone(480, 720, 0.065, 0.04, "triangle", 0);
+    } else if (kind === "toggle") {
+      playTone(420, 640, 0.055, 0.038, "sine", 0);
+    } else {
+      playTone(660, 330, 0.045, 0.036, "triangle", 0);
+    }
+  } catch (_) {}
+}
+
+// Universal click ripple + spring pop feedback + click/logo sound effects
 document.addEventListener("pointerdown", (ev) => {
   if (ev.button !== 0) return;
+  const sw = ev.target.closest("label.switch");
+  if (sw) { playUiSound("toggle"); return; }
   const btn = ev.target.closest("button, .qring");
   if (!btn || btn.disabled) return;
+  if (btn.classList.contains("logo-btn")) playUiSound("logo");
+  else if (btn.classList.contains("ptab") || btn.classList.contains("models-btn") || btn.classList.contains("effort-btn")) playUiSound("tab");
+  else playUiSound("tap");
   const rect = btn.getBoundingClientRect();
   if (rect.width < 4 || rect.height < 4) return;
   if (!btn.classList.contains("qring") && getComputedStyle(btn).position === "static") {
