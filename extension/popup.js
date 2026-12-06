@@ -1875,16 +1875,21 @@ function render() {
   }
 
   const log = $("#log");
-  const logSig = JSON.stringify(s.activity.map((e) => [e.ts, e.account, e.ok, e.tools, e.secs, e.kind, e.note]));
+  const logSig = JSON.stringify(s.activity.map((e) => [e.ts, e.account, e.provider, e.ok, e.tools, e.secs, e.kind, e.note]));
   if (log.dataset.sig !== logSig) {
     log.dataset.sig = logSig;
     log.innerHTML = s.activity.length ? "" : '<li class="empty">Belum ada aktivitas</li>';
     for (const e of s.activity) {
       const li = document.createElement("li");
       if (!e.ok) li.className = "fail";
+      const rawProv = String(e.provider || (e.kind === "hermes-mcp" ? "mcp" : "gemini")).toLowerCase();
+      const prov = rawProv.includes("gpt") ? "chatgpt" : rawProv.includes("claude") ? "claude" : rawProv === "mcp" ? "mcp" : "gemini";
+      const provLbl = prov === "chatgpt" ? "GPT" : prov === "claude" ? "CLD" : prov === "mcp" ? "MCP" : "GEM";
+      li.dataset.prov = prov;
       const ic = e.ok ? (e.tools ? "wrench" : "chat") : "alert";
-      li.innerHTML = `<span class="t">${hhmm(e.ts)}</span><span class="a">${icon(ic)}</span><span class="n"></span><span class="s">${e.secs}d</span>`;
-      li.querySelector(".n").textContent = `${labelOf(e.account)} · ${e.kind} · ${e.note}`;
+      li.innerHTML = `<span class="t">${hhmm(e.ts)}</span><span class="log-prov p-${prov}">${provLbl}</span><span class="a">${icon(ic)}</span><span class="n"></span><span class="s">${e.secs}d</span>`;
+      const acctLbl = prov === "chatgpt" ? `GPT #${Number(e.account) + 1}` : prov === "claude" ? `Claude #${Number(e.account) + 1}` : labelOf(e.account);
+      li.querySelector(".n").textContent = `${acctLbl} · ${e.kind} · ${e.note}`;
       if (e.note) li.dataset.tip = e.note;
       log.appendChild(li);
     }
@@ -5191,9 +5196,10 @@ document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && chatSh
       if (li.classList.contains("empty")) return;
       const txt = (li.innerText || li.textContent || "").toLowerCase();
       let okKind = true;
-      if (logFilter === "err") okKind = /err|gagal|timeout|limit|fail|blokir/i.test(txt);
-      else if (logFilter === "tool") okKind = /tool|hermes-mcp|gwb_/i.test(txt);
-      else if (logFilter === "chat") okKind = /\bok\b|baru|lanjut|chat/i.test(txt) && !/hermes-mcp/i.test(txt);
+      const prov = li.dataset.prov || "";
+      if (logFilter === "gemini" || logFilter === "chatgpt" || logFilter === "claude") okKind = prov === logFilter;
+      else if (logFilter === "err") okKind = li.classList.contains("fail") || /err|gagal|timeout|limit|fail|blokir/i.test(txt);
+      else if (logFilter === "tool") okKind = prov === "mcp" || /tool|hermes-mcp|gwb_/i.test(txt);
       const okSearch = !q || txt.includes(q);
       li.style.display = (okKind && okSearch) ? "" : "none";
     });

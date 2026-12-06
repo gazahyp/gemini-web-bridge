@@ -3548,8 +3548,16 @@ textarea:focus-visible {
 
 /* Activity Filter Bar */
 .log-filter-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 7px;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 7px;
 }
+.log-prov {
+  flex: none; font-size: 9px; font-weight: 700; letter-spacing: .03em; padding: 1px 5px; border-radius: 5px;
+  text-transform: uppercase;
+}
+.log-prov.p-gemini { background: rgba(66,133,244,.18); color: #8ab4f8; }
+.log-prov.p-chatgpt { background: rgba(52,195,143,.18); color: #5eead4; }
+.log-prov.p-claude { background: rgba(245,177,76,.18); color: #fbbf24; }
+.log-prov.p-mcp { background: rgba(155,114,203,.18); color: #c4b5fd; }
 .log-pills {
   display: inline-flex; gap: 3px; background: var(--card2); padding: 2px; border-radius: 8px;
 }

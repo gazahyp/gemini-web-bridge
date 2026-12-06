@@ -4504,6 +4504,20 @@ def web_record(pfx: str, acct: int, ok: bool, dt: float, n_in: int = 0, n_out: i
         st["last_note"] = " ".join(str(note).split())[:100]
     elif ok:
         st.pop("last_note", None)
+    prov_name = WEB_PFX.get(pfx, pfx)
+    S.activity.append({
+        "ts": time.time(),
+        "account": int(acct),
+        "provider": prov_name,
+        "ok": bool(ok),
+        "secs": round(max(0.0, float(dt or 0.0)), 1),
+        "in": int(n_in or 0),
+        "out": int(n_out or 0),
+        "tools": 0,
+        "kind": prov_name,
+        "note": " ".join(str(note or ("ok" if ok else "gagal")).split())[:160],
+    })
+    S.activity = S.activity[-60:]
 
 
 def web_acct_enabled(pfx: str, i: int) -> bool:
