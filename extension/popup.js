@@ -5711,7 +5711,10 @@ function applyProviderTab(prov) {
     void document.body.offsetWidth;
     document.body.classList.add("prov-anim", dirCls);
     clearTimeout(window.__provAnimT);
-    window.__provAnimT = setTimeout(() => document.body.classList.remove("prov-anim", "prov-next", "prov-prev"), 1900);
+    window.__provAnimT = setTimeout(() => {
+      document.body.classList.remove("prov-anim", "prov-next", "prov-prev");
+      if (typeof window.__refreshScrollReveal === "function") window.__refreshScrollReveal();
+    }, 1900);
   }
   if (changed && typeof state === "object" && state) {
     try { render(); } catch (_) {}
@@ -6962,26 +6965,71 @@ document.addEventListener("pointerdown", (ev) => {
   }
 });
 
-// Scroll appear / disappear animation for menu sections
+// Scroll-driven smooth appear / disappear (layout-based, zero flicker)
 (() => {
   const sel = "#providerTabs ~ section:not(#gptPanel):not(#claudePanel), #gptPanel > *, #claudePanel > *, #providerTabs ~ footer";
-  const io = new IntersectionObserver((entries) => {
-    for (const ent of entries) {
-      ent.target.classList.toggle("scroll-in", ent.isIntersecting);
+  const layoutTop = (el) => {
+    let y = 0, cur = el;
+    while (cur && cur !== document.body) { y += cur.offsetTop; cur = cur.offsetParent; }
+    return y;
+  };
+  let rafId = 0;
+  const tick = () => {
+    rafId = 0;
+    const items = document.querySelectorAll(sel);
+    if (document.body.classList.contains("prov-anim")) {
+      items.forEach((el) => {
+        el.style.opacity = "";
+        el.style.transform = "";
+        el.__srVal = 1;
+      });
+      return;
     }
-  }, { rootMargin: "-14px 0px -14px 0px", threshold: 0.01 });
-  const attach = () => {
-    document.querySelectorAll(sel).forEach((el) => {
-      if (!el.classList.contains("scroll-item")) {
-        el.classList.add("scroll-item");
-        io.observe(el);
+    const vTop = window.scrollY;
+    const vH = window.innerHeight || 650;
+    const vBot = vTop + vH;
+    let needMore = false;
+    items.forEach((el) => {
+      el.classList.add("scroll-item");
+      const h = el.offsetHeight;
+      if (el.hidden || h <= 0) {
+        el.style.opacity = "";
+        el.style.transform = "";
+        return;
       }
-      const r = el.getBoundingClientRect();
-      if (!el.hidden && r.height > 0 && r.bottom > 14 && r.top < window.innerHeight - 14) {
-        el.classList.add("scroll-in");
+      const top = layoutTop(el);
+      const bot = top + h;
+      const visPx = Math.min(bot - vTop, vBot - top, h);
+      const span = Math.min(150, Math.max(70, h * 0.45));
+      const target = Math.max(0, Math.min(1, visPx / span));
+      const edgeDir = (top + h * 0.5) < (vTop + vH * 0.5) ? -1 : 1;
+      if (typeof el.__srVal !== "number") el.__srVal = target;
+      const diff = target - el.__srVal;
+      if (Math.abs(diff) > 0.004) {
+        el.__srVal += diff * 0.09;
+        needMore = true;
+      } else {
+        el.__srVal = target;
+      }
+      const p = el.__srVal;
+      if (p >= 0.998) {
+        el.style.opacity = "";
+        el.style.transform = "";
+      } else {
+        const ease = 1 - Math.pow(1 - p, 2.2);
+        const yOff = (1 - ease) * 26 * edgeDir;
+        const sc = 0.955 + 0.045 * ease;
+        el.style.opacity = ease.toFixed(3);
+        el.style.transform = `translate3d(0, ${yOff.toFixed(2)}px, 0) scale(${sc.toFixed(4)})`;
       }
     });
+    if (needMore) rafId = requestAnimationFrame(tick);
   };
-  window.__refreshScrollReveal = attach;
-  attach();
+  const schedule = () => {
+    if (!rafId) rafId = requestAnimationFrame(tick);
+  };
+  window.addEventListener("scroll", schedule, { passive: true });
+  window.addEventListener("resize", schedule, { passive: true });
+  window.__refreshScrollReveal = schedule;
+  schedule();
 })();
