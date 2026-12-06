@@ -6081,7 +6081,18 @@ $("#gptPanel")?.addEventListener("click", async (ev) => {
   }
   if (d.gptModels !== undefined) {
     const idx = Number(d.gptModels);
-    openGptModelsAcct = openGptModelsAcct === idx ? null : idx;
+    if (openGptModelsAcct === idx) {
+      const drw = b.closest(".card")?.querySelector(".acct-models-drawer");
+      if (drw) {
+        drw.classList.add("closing");
+        b.classList.remove("on");
+        setTimeout(() => { openGptModelsAcct = null; renderGptPanel(); }, 150);
+        return;
+      }
+      openGptModelsAcct = null;
+    } else {
+      openGptModelsAcct = idx;
+    }
     return renderGptPanel();
   }
   if (d.gptCopy !== undefined) {
@@ -6619,7 +6630,18 @@ $("#claudePanel")?.addEventListener("click", async (ev) => {
   }
   if (d.claudeModels !== undefined) {
     const idx = Number(d.claudeModels);
-    openClaudeModelsAcct = openClaudeModelsAcct === idx ? null : idx;
+    if (openClaudeModelsAcct === idx) {
+      const drw = b.closest(".card")?.querySelector(".acct-models-drawer");
+      if (drw) {
+        drw.classList.add("closing");
+        b.classList.remove("on");
+        setTimeout(() => { openClaudeModelsAcct = null; renderClaudePanel(); }, 150);
+        return;
+      }
+      openClaudeModelsAcct = null;
+    } else {
+      openClaudeModelsAcct = idx;
+    }
     return renderClaudePanel();
   }
   if (d.claudeCopy !== undefined) {
