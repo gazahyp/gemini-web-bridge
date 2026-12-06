@@ -3472,8 +3472,10 @@ textarea:focus-visible {
 .ptab.on[data-prov="chatgpt"] { box-shadow: 0 0 14px rgba(52, 195, 143, .22); }
 .ptab.on[data-prov="claude"] { box-shadow: 0 0 14px rgba(245, 177, 76, .22); }
 .ask-head-right {
-  display: inline-flex; align-items: center; gap: 6px;
+  display: inline-flex; align-items: center; gap: 5px; flex: none; max-width: 100%;
 }
+.ask-hermes .row.head { flex-wrap: wrap; gap: 6px; }
+.ask-hermes .csel-btn { min-width: 68px; padding: 4px 8px; font-size: 11px; }
 .ask-char-count {
   font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 99px;
   background: var(--card2); color: var(--muted); border: 1px solid var(--line);
@@ -3577,6 +3579,35 @@ textarea:focus-visible {
 .set-group.is-collapsed .set-chev {
   transform: rotate(-90deg);
 }
+.card.is-collapsed .set-panel {
+  display: none;
+}
 .set-panel.is-collapsed {
   display: none;
+}
+
+/* Global anti-clipping & stacking order so dropdowns/menus never sink under cards */
+.card {
+  overflow: visible !important;
+}
+.card.menu-open,
+.card:has(.csel.open),
+.card:has(.acct-menu) {
+  position: relative !important;
+  z-index: 600 !important;
+  transform: none !important;
+}
+.csel.open {
+  position: relative;
+  z-index: 610;
+}
+.csel-menu {
+  z-index: 620 !important;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.acct-menu,
+.conn-menu,
+.attach-pick-menu {
+  z-index: 10050 !important;
 }
