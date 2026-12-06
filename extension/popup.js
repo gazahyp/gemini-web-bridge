@@ -6974,10 +6974,12 @@ document.addEventListener("pointerdown", (ev) => {
     return y;
   };
   let rafId = 0;
+  let bootReady = false;
+  setTimeout(() => { bootReady = true; schedule(); }, 950);
   const tick = () => {
     rafId = 0;
     const items = document.querySelectorAll(sel);
-    if (document.body.classList.contains("prov-anim")) {
+    if (!bootReady || document.body.classList.contains("prov-anim")) {
       items.forEach((el) => {
         el.style.opacity = "";
         el.style.transform = "";
@@ -6988,13 +6990,8 @@ document.addEventListener("pointerdown", (ev) => {
     const vTop = window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
     const vH = window.innerHeight || document.documentElement.clientHeight || 650;
     const vBot = vTop + vH;
-    const docH = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight, vBot);
-    const pad = Math.min(84, vH * 0.13);
-    const topPad = pad * Math.min(1, vTop / 45);
-    const botPad = pad * Math.min(1, Math.max(0, docH - vBot) / 45);
-    const effTop = vTop + topPad;
-    const effBot = vBot - botPad;
-    let needMore = false;
+    let docH = vBot;
+    const metrics = [];
     items.forEach((el) => {
       el.classList.add("scroll-item");
       const h = el.offsetHeight;
@@ -7005,6 +7002,16 @@ document.addEventListener("pointerdown", (ev) => {
       }
       const top = layoutTop(el);
       const bot = top + h;
+      if (bot + 16 > docH) docH = bot + 16;
+      metrics.push({ el, h, top, bot });
+    });
+    const pad = Math.min(84, vH * 0.13);
+    const topPad = pad * Math.min(1, vTop / 60);
+    const botPad = pad * Math.min(1, Math.max(0, docH - vBot) / 90);
+    const effTop = vTop + topPad;
+    const effBot = vBot - botPad;
+    let needMore = false;
+    for (const { el, h, top, bot } of metrics) {
       const visPx = Math.min(bot - effTop, effBot - top, h);
       const span = Math.min(220, Math.max(120, h * 0.55));
       const target = Math.max(0, Math.min(1, visPx / span));
@@ -7023,12 +7030,16 @@ document.addEventListener("pointerdown", (ev) => {
         el.style.transform = "";
       } else {
         const ease = 1 - Math.pow(1 - p, 2.6);
-        const yOff = (bot >= docH - 40 && edgeDir > 0) ? 0 : (1 - ease) * 44 * edgeDir;
+        let yOff = (1 - ease) * 44 * edgeDir;
+        if (edgeDir > 0) {
+          const maxDown = Math.max(0, docH - bot - 18);
+          if (yOff > maxDown) yOff = maxDown;
+        }
         const sc = 0.84 + 0.16 * ease;
         el.style.opacity = ease.toFixed(3);
         el.style.transform = `translate3d(0, ${yOff.toFixed(2)}px, 0) scale(${sc.toFixed(4)})`;
       }
-    });
+    }
     if (needMore) rafId = requestAnimationFrame(tick);
   };
   const schedule = () => {
