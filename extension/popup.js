@@ -5700,16 +5700,17 @@ function applyProviderTab(prov) {
     const dirCls = order.indexOf(next) >= order.indexOf(prev) ? "prov-next" : "prov-prev";
     document.body.classList.remove("prov-anim", "prov-next", "prov-prev");
     let visIdx = 0;
-    document.querySelectorAll("#providerTabs ~ section, #providerTabs ~ footer").forEach((el) => {
+    const animSel = "#providerTabs ~ section:not(#gptPanel):not(#claudePanel), #gptPanel:not([hidden]) > *, #claudePanel:not([hidden]) > *, #providerTabs ~ footer";
+    document.querySelectorAll(animSel).forEach((el) => {
       if (!el.hidden && getComputedStyle(el).display !== "none") {
         el.classList.toggle("prov-alt", visIdx % 2 === 1);
-        el.style.setProperty("--prov-i", String(Math.min(visIdx++, 8)));
+        el.style.setProperty("--prov-i", String(Math.min(visIdx++, 12)));
       }
     });
     void document.body.offsetWidth;
     document.body.classList.add("prov-anim", dirCls);
     clearTimeout(window.__provAnimT);
-    window.__provAnimT = setTimeout(() => document.body.classList.remove("prov-anim", "prov-next", "prov-prev"), 700);
+    window.__provAnimT = setTimeout(() => document.body.classList.remove("prov-anim", "prov-next", "prov-prev"), 1900);
   }
   if (changed && typeof state === "object" && state) {
     try { render(); } catch (_) {}

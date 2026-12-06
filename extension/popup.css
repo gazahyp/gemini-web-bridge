@@ -3435,32 +3435,42 @@ body {
 .win-close:hover {
   transform: scale(1.08);
 }
-/* Smooth alternating left/right horizontal slide when switching AI providers */
+/* Smooth alternating left/right sequential slide when switching AI providers */
 @keyframes provSlideFromRight {
-  0% { opacity: 0; transform: translateX(54px); }
+  0% { opacity: 0; transform: translateX(64px); }
   100% { opacity: 1; transform: translateX(0); }
 }
 @keyframes provSlideFromLeft {
-  0% { opacity: 0; transform: translateX(-54px); }
+  0% { opacity: 0; transform: translateX(-64px); }
   100% { opacity: 1; transform: translateX(0); }
 }
-body.prov-anim #providerTabs ~ section:not([hidden]),
+body.prov-anim #providerTabs ~ section:not([hidden]):not(#gptPanel):not(#claudePanel),
+body.prov-anim #gptPanel:not([hidden]) > :not([hidden]),
+body.prov-anim #claudePanel:not([hidden]) > :not([hidden]),
 body.prov-anim #providerTabs ~ footer {
   will-change: transform, opacity;
-  animation-duration: .44s;
-  animation-timing-function: cubic-bezier(.22, 1, .36, 1);
+  animation-duration: .72s;
+  animation-timing-function: cubic-bezier(.16, 1, .3, 1);
   animation-fill-mode: both;
-  animation-delay: calc(var(--prov-i, 0) * 28ms);
+  animation-delay: calc(var(--prov-i, 0) * 95ms);
 }
-body.prov-anim.prov-next #providerTabs ~ section:not([hidden]):not(.prov-alt),
+body.prov-anim.prov-next #providerTabs ~ section:not([hidden]):not(#gptPanel):not(#claudePanel):not(.prov-alt),
+body.prov-anim.prov-next #gptPanel:not([hidden]) > :not([hidden]):not(.prov-alt),
+body.prov-anim.prov-next #claudePanel:not([hidden]) > :not([hidden]):not(.prov-alt),
 body.prov-anim.prov-next #providerTabs ~ footer:not(.prov-alt),
-body.prov-anim.prov-prev #providerTabs ~ section:not([hidden]).prov-alt,
+body.prov-anim.prov-prev #providerTabs ~ section:not([hidden]):not(#gptPanel):not(#claudePanel).prov-alt,
+body.prov-anim.prov-prev #gptPanel:not([hidden]) > :not([hidden]).prov-alt,
+body.prov-anim.prov-prev #claudePanel:not([hidden]) > :not([hidden]).prov-alt,
 body.prov-anim.prov-prev #providerTabs ~ footer.prov-alt {
   animation-name: provSlideFromRight;
 }
-body.prov-anim.prov-next #providerTabs ~ section:not([hidden]).prov-alt,
+body.prov-anim.prov-next #providerTabs ~ section:not([hidden]):not(#gptPanel):not(#claudePanel).prov-alt,
+body.prov-anim.prov-next #gptPanel:not([hidden]) > :not([hidden]).prov-alt,
+body.prov-anim.prov-next #claudePanel:not([hidden]) > :not([hidden]).prov-alt,
 body.prov-anim.prov-next #providerTabs ~ footer.prov-alt,
-body.prov-anim.prov-prev #providerTabs ~ section:not([hidden]):not(.prov-alt),
+body.prov-anim.prov-prev #providerTabs ~ section:not([hidden]):not(#gptPanel):not(#claudePanel):not(.prov-alt),
+body.prov-anim.prov-prev #gptPanel:not([hidden]) > :not([hidden]):not(.prov-alt),
+body.prov-anim.prov-prev #claudePanel:not([hidden]) > :not([hidden]):not(.prov-alt),
 body.prov-anim.prov-prev #providerTabs ~ footer:not(.prov-alt) {
   animation-name: provSlideFromLeft;
 }
