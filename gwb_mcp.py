@@ -25,10 +25,15 @@ def _bridge_device_and_status(include_status: bool = False) -> dict[str, Any]:
     bridge: dict[str, Any] = {"running": False, "url": f"http://127.0.0.1:{PORT}"}
     try:
         endpoint = "/status" if include_status else "/health"
-        with urllib.request.urlopen(f"http://127.0.0.1:{PORT}{endpoint}", timeout=1.2) as resp:
+        req = urllib.request.Request(f"http://127.0.0.1:{PORT}{endpoint}", headers={"Connection": "close"})
+        with urllib.request.urlopen(req, timeout=1.2) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
         bridge["running"] = bool(data.get("ok"))
         bridge["extension_online"] = bool(data.get("extension_online"))
+        if data.get("memory_mb"):
+            bridge["memory_mb"] = data["memory_mb"]
+        if data.get("fallback_count") is not None:
+            bridge["fallback_count"] = data["fallback_count"]
         if data.get("providers"):
             bridge["providers"] = data["providers"]
         if include_status:
@@ -108,6 +113,8 @@ def _report_activity(tool: str, args: dict[str, Any], out: dict[str, Any], ms: f
 
 def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     t0 = time.perf_counter()
+    if not isinstance(args, dict):
+        args = {}
     if name == "gwb_bridge_status":
         res = _bridge_device_and_status(include_status=True)
     elif name in _EXCLUDED_TOOLS:
@@ -116,14 +123,16 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         try:
             res = local_tools.execute(
                 name,
-                args or {},
+                args,
                 device_reader=lambda: _bridge_device_and_status(include_status=False),
             )
         except Exception as e:
             res = {"ok": False, "error": f"{type(e).__name__}: {e}"}
     ms = (time.perf_counter() - t0) * 1000.0
     text = json.dumps(res, ensure_ascii=False, indent=2, default=str)
-    _report_activity(name, args or {}, res if isinstance(res, dict) else {"ok": True}, ms, len(text))
+    if len(text) > 262144:
+        text = text[:262000] + "\n... [output dipotong >256KB]"
+    _report_activity(name, args, res if isinstance(res, dict) else {"ok": True}, ms, len(text))
     is_err = isinstance(res, dict) and (res.get("ok") is False or bool(res.get("error")))
     return {"content": [{"type": "text", "text": text}], "isError": bool(is_err)}
 

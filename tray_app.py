@@ -1088,6 +1088,7 @@ def main():
         resizable=False,
         frameless=False,
         easy_drag=False,
+        text_select=True,
         shadow=True,
         on_top=True,
         hidden=False,

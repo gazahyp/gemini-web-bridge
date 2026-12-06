@@ -268,7 +268,11 @@ def _run_read_file(path: str, start_line: int = 1, end_line: int = 200) -> dict[
     if not p.is_file():
         return {"path": str(p), "error": "bukan file"}
     try:
-        text = p.read_text(encoding="utf-8", errors="replace")
+        with open(p, "rb") as fb:
+            head = fb.read(4096)
+        if b"\x00" in head:
+            return {"path": str(p), "size_bytes": p.stat().st_size, "error": "file biner tidak dapat dibaca sebagai teks"}
+        text = p.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
     except Exception as e:
         return {"path": str(p), "error": str(e)}
     lines = text.splitlines()

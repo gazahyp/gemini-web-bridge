@@ -165,6 +165,12 @@ def browser_mode() -> str:
     return "hidden" if any("--headless" in cmd.lower() for _, cmd in rows) else "visible"
 
 
+def brave_health() -> dict:
+    exe = brave_exe()
+    pids = bot_brave_pids()
+    return {"installed": bool(exe), "exe": exe, "mode": browser_mode(), "pids": pids}
+
+
 def stop_bot_brave(log=print) -> bool:
     killed = 0
     root_pid = 0
@@ -225,6 +231,7 @@ def launch(urls: list[str] | None = None, hidden: bool = True, low_ram: bool = T
         "--disable-background-timer-throttling",
         "--disable-renderer-backgrounding",
         "--disable-backgrounding-occluded-windows",
+        "--disable-features=Translate,OptimizationHints,MediaRouter",
     ]
     if low_ram:
         args.extend([

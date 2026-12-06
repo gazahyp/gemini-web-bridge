@@ -4754,6 +4754,8 @@ def pick_web_accounts(pfx: str, sticky_acct: int | None = None) -> list[int]:
     slots = web_slots(pfx)
     accounts = getattr(S, f"{pfx}_accounts")
     cooldown = getattr(S, f"{pfx}_cooldown")
+    for k in [k for k, v in list(cooldown.items()) if v <= now]:
+        cooldown.pop(k, None)
     all_slots = [i for i in slots if web_acct_enabled(pfx, i)] or slots
     # like Gemini: never rotate into a slot that is known to be signed out (it only burns time)
     signed_in = [i for i in all_slots if (accounts.get(i) or {}).get("logged_in") is not False]
@@ -5116,6 +5118,8 @@ def pick_account(model: str, sticky: int | None) -> list[int]:
     if mode != "auto" and not failover:
         return [int(mode[1:])]
     now = time.time()
+    for k in [k for k, v in list(S.cooldown.items()) if v <= now]:
+        S.cooldown.pop(k, None)
     pool = slots()
     live = [i for i in (live_accounts() or pool[:1]) if acct_enabled(i) and i in pool]
     if not live:
