@@ -2215,12 +2215,13 @@ class WebViewEngine:
                 if acct >= 1:
                     res = self._call_gpt_proc(acct, {
                         "id": job.get("id"),
-                        "cmd": "modes" if kind == "modes" else "run",
+                        "cmd": {"modes": "modes", "chats": "chats"}.get(kind, "run"),
                         "chatUrl": job.get("chatUrl"),
                         "newChat": bool(job.get("newChat")),
                         "text": job.get("text") or "",
                         "mode": job.get("mode"),
                         "images": job.get("images") or [],
+                        "limit": job.get("limit") or 200,
                         "timeout": timeout,
                     }, timeout=timeout + 15.0, show=show)
                     if not isinstance(res, dict):

@@ -1377,6 +1377,63 @@ def _infer_tier(acct_info: dict | None, g_info: dict | None) -> str:
 
 
 @app.get("/status")
+_WV_METRICS_CACHE: dict[str, Any] = {"ts": 0.0, "ram_mb": 0.0}
+
+
+def _wv_runtime_metrics(eng: Any) -> tuple[int, float]:
+    if eng is None:
+        return 0, 0.0
+    wv_workers = (
+        len(getattr(eng, "workers", None) or {})
+        + len(getattr(eng, "gpt_workers", None) or {})
+        + len(getattr(eng, "gpt_procs", None) or {})
+        + len(getattr(eng, "claude_procs", None) or {})
+    )
+    now = time.time()
+    if now - _WV_METRICS_CACHE["ts"] < 4.0 and _WV_METRICS_CACHE["ram_mb"] > 0:
+        return wv_workers, _WV_METRICS_CACHE["ram_mb"]
+    ram_mb = 0.0
+    try:
+        if os.name == "nt":
+            import ctypes
+            import ctypes.wintypes as wt
+
+            class _PMC(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wt.DWORD), ("PageFaultCount", wt.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            psapi = ctypes.WinDLL("psapi", use_last_error=True)
+            pids = {os.getpid()}
+            for pool_name in ("gpt_procs", "claude_procs"):
+                for rec in (getattr(eng, pool_name, None) or {}).values():
+                    p = rec.get("proc") if isinstance(rec, dict) else None
+                    if p is not None and p.poll() is None:
+                        pids.add(int(p.pid))
+            total_bytes = 0
+            for pid in pids:
+                h = k32.OpenProcess(0x0400 | 0x0010, False, int(pid))
+                if h:
+                    try:
+                        pmc = _PMC()
+                        pmc.cb = ctypes.sizeof(_PMC)
+                        if psapi.GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
+                            total_bytes += int(pmc.WorkingSetSize)
+                    finally:
+                        k32.CloseHandle(h)
+            ram_mb = round(total_bytes / (1024 * 1024), 1)
+    except Exception:
+        pass
+    _WV_METRICS_CACHE["ts"] = now
+    _WV_METRICS_CACHE["ram_mb"] = ram_mb
+    return wv_workers, ram_mb
+
+
 async def status():
     now = time.time()
     accts = []
@@ -1437,10 +1494,13 @@ async def status():
     lan_ips = await asyncio.to_thread(connectivity.all_lan_ips)
     lan_ip = lan_ips[0] if lan_ips else None
     eng = active_engine()
+    wv_workers, ram_mb = _wv_runtime_metrics(eng)
     return {"ok": True, "extension_online": ext_online(),
             "engine": "webview2" if eng is not None else "brave",
             "engine_mode": str(S.settings.get("engine_mode", "webview2")),
             "webview2_available": ENGINE is not None,
+            "wv_workers": wv_workers,
+            "ram_mb": ram_mb,
             "needs_login": bool(getattr(eng, "needs_login", False)) if eng is not None else False,
             "needs_captcha": bool(getattr(eng, "needs_captcha", False)) if eng is not None else False,
             "browser_mode": eng.browser_mode() if eng is not None else await asyncio.to_thread(autobrave.browser_mode),
@@ -4610,13 +4670,21 @@ async def _web_account_action(pfx: str, act: str, acct: int, data: dict) -> dict
         return await asyncio.to_thread(eng.submit_job, {"id": f"{pfx}{name[:1].lower()}_{uuid.uuid4().hex[:8]}", "kind": "cmd",
                                                         "cmd": CMD + name, "account": acct, **extra}, wait)
 
-    if act in ("open", "refresh", "add_account") and eng is None:
+    if act in ("open", "refresh", "add_account", "list_chats") and eng is None:
         return {"ok": False, "error": "WebView2 engine tidak aktif"}
     if act == "open":
         await _cmd("OPEN", 35, url=data.get("url"))
         return {"ok": True, "account": acct}
     if act == "refresh":
         return await _cmd("REFRESH", 120, show=bool(data.get("show")))
+    if act == "list_chats":
+        res = await run_job(acct, "", None, False, kind="chats", extra={"limit": int(data.get("limit") or 200)}, timeout=60, provider=provider)
+        if not isinstance(res, dict):
+            return {"ok": False, "error": f"Gagal membaca daftar sesi {label}"}
+        for c in res.get("chats") or []:
+            c.setdefault("bridge", False)
+            c.setdefault("in_use", False)
+        return res
     if act == "add_account":
         cur = web_slots(pfx)
         new_idx = (max(cur) + 1) if cur else 0

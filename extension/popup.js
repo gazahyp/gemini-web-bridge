@@ -1947,11 +1947,17 @@ async function refresh() {
     const claudeBusy = (state.claude?.accounts || []).filter((a) => a.busy).length;
     const jobsN = (state.active_jobs || []).length + gptBusy + claudeBusy;
     if (mtJ) {
-      mtJ.textContent = jobsN ? `${jobsN} aktif` : "0 aktif";
+      if (jobsN > 0) {
+        mtJ.textContent = `${jobsN} job aktif`;
+      } else if (state.engine === "webview2" && typeof state.wv_workers === "number") {
+        mtJ.textContent = `${state.wv_workers} worker`;
+      } else {
+        mtJ.textContent = "0 job";
+      }
       mtJ.classList.toggle("is-busy", jobsN > 0);
     }
     if (mtR) {
-      mtR.textContent = state.browser_sleeping ? "0 MB tidur" : (state.ram_mb ? `${Math.round(state.ram_mb)} MB` : "Aktif");
+      mtR.textContent = state.browser_sleeping ? "0 MB tidur" : (state.ram_mb ? `${Math.round(state.ram_mb)} MB` : "Siap");
     }
   }
   render();
@@ -4943,11 +4949,12 @@ function fmtAgo(ts) {
   return new Date(ts * 1000).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "2-digit" });
 }
 
-async function openChats(i) {
-  Object.assign(chatSheet, { acct: i, chats: [], sel: new Set(), unlocked: new Set(), q: "", busy: true, confirm: null, err: "" });
+async function openChats(i, prov = "gemini") {
+  Object.assign(chatSheet, { provider: prov, acct: i, chats: [], sel: new Set(), unlocked: new Set(), q: "", busy: true, confirm: null, err: "" });
   drawChats();
   try {
-    const r = await api("/ext/action", { action: "list_chats", account: i });
+    const action = prov === "chatgpt" ? "gpt_list_chats" : (prov === "claude" ? "claude_list_chats" : "list_chats");
+    const r = await api("/ext/action", { action, account: i });
     chatSheet.chats = r.chats || [];
     chatSheet.err = r.ok === false ? (r.error || "gagal membaca daftar chat") : "";
   } catch (_) { chatSheet.err = "server bridge mati"; }
@@ -4988,11 +4995,18 @@ function drawChats() {
     requestAnimationFrame(() => el.classList.add("show"));
     setTimeout(() => el.classList.add("show"), 40);  // rAF is paused in hidden/minimised windows
   }
+  const prov = chatSheet.provider || "gemini";
+  const isGem = prov === "gemini";
+  const provLabel = prov === "chatgpt" ? "ChatGPT" : (prov === "claude" ? "Claude" : "Gemini");
   const i = chatSheet.acct;
-  const name = typeof labelOf === "function" ? labelOf(i) : `akun ${i}`;
+  const provAccts = prov === "chatgpt" ? (state?.gpt?.accounts || []) : (prov === "claude" ? (state?.claude?.accounts || []) : []);
+  const provAcct = provAccts.find((a) => Number(a.index) === Number(i));
+  const name = isGem
+    ? (typeof labelOf === "function" ? labelOf(i) : `akun ${i}`)
+    : (provAcct?.email || provAcct?.name || `${provLabel} #${Number(i) + 1}`);
   const isLocked = (c) => !!c?.in_use && !chatSheet.unlocked?.has(c.cid);
-  const isDeletable = (c) => !isLocked(c);
-  chatSheet.chats.forEach((c) => { if (isLocked(c)) chatSheet.sel.delete(c.cid); });
+  const isDeletable = (c) => isGem && !isLocked(c);
+  chatSheet.chats.forEach((c) => { if (!isDeletable(c)) chatSheet.sel.delete(c.cid); });
   const list = visibleChats();
   const delList = list.filter(isDeletable);
   const inUseList = chatSheet.chats.filter((c) => c.in_use);
@@ -5011,25 +5025,29 @@ function drawChats() {
     : `<button class="cs-danger ${cls}" data-cs="ask-${key}" ${!n || chatSheet.busy ? "disabled" : ""}>${icon("trash")}${label}${n ? ` (${n})` : ""}</button>`;
   el.querySelector(".cs-panel").innerHTML = `
     <div class="cs-head">
-      <div class="cs-title"><span class="cs-badge">${icon("chat")}</span><div><b>Sesi Gemini</b><small>${esc(name)} · ${loading ? "memuat…" : `${chatSheet.chats.length} chat${nInUse ? ` · ${nInUse} dipakai` : ""}`}</small></div></div>
+      <div class="cs-title"><span class="cs-badge">${icon("chat")}</span><div><b>Sesi ${provLabel}</b><small>${esc(name)} · ${loading ? "memuat…" : `${chatSheet.chats.length} chat${nInUse ? ` · ${nInUse} dipakai` : ""}`}</small></div></div>
       <button class="cs-x" data-cs="close" data-tip="Tutup">${icon("x")}</button>
     </div>
     <div class="cs-tools">
       <input id="csSearch" placeholder="Cari judul chat…" value="${esc(chatSheet.q)}" ${loading ? "disabled" : ""}/>
       <button class="cs-ghost" data-cs="refresh" data-tip="Muat ulang" ${chatSheet.busy ? "disabled" : ""}>${icon("refresh", chatSheet.busy ? "spin" : "")}</button>
     </div>
-    <div class="cs-sel">
+    ${isGem ? `<div class="cs-sel">
       <label><input type="checkbox" data-cs="all" ${allVis ? "checked" : ""} ${!delList.length ? "disabled" : ""}/> Pilih ${chatSheet.q ? "hasil cari" : "semua"}</label>
       <div class="cs-sel-acts">
         ${nInUse ? `<button class="cs-link" data-cs="unlock-toggle">${allInUseUnlocked ? `Kunci lagi (${nInUse})` : `Buka kunci (${nInUse - nUnlocked})`}</button>` : ""}
         <button class="cs-link" data-cs="pick-bridge" ${!nBridge ? "disabled" : ""}>Buatan bridge (${nBridge})</button>
       </div>
-    </div>
+    </div>` : ""}
     <div class="cs-list">
       ${chatSheet.err ? `<div class="cs-empty err">${icon("alert")} ${esc(chatSheet.err)}</div>` : ""}
       ${loading ? `<div class="cs-empty">${icon("loader", "spin")} Membaca riwayat chat…</div>` : ""}
       ${!chatSheet.busy && !chatSheet.err && !list.length ? `<div class="cs-empty">${chatSheet.q ? "Tidak ada yang cocok" : "Belum ada chat"}</div>` : ""}
-      ${list.map((c) => isLocked(c) ? `
+      ${list.map((c) => !isGem ? `
+        <div class="cs-item" data-cs="open-url" data-url="${esc(c.url || "")}" style="cursor:pointer" data-tip="Klik untuk membuka sesi ini di tab ${provLabel}">
+          <span class="cs-t"><b>${esc(c.title)}</b><small>${esc(c.cid || "")}</small></span>
+          <span class="cs-unlock-pill">${icon("link")}Buka</span>
+        </div>` : (isLocked(c) ? `
         <div class="cs-item locked" data-cs="unlock" data-ucid="${esc(c.cid)}" data-tip="Sesi sedang dipakai — klik untuk buka kunci agar bisa dipilih">
           <span class="cs-lock">${icon("lock")}</span>
           <span class="cs-t"><b>${esc(c.title)}</b><small>${c.pinned ? `${icon("pin")} disematkan · ` : ""}${fmtAgo(c.ts)}${c.bridge ? ` <em>bridge</em>` : ""}<em class="live">sedang dipakai</em></small></span>
@@ -5039,17 +5057,17 @@ function drawChats() {
           ${chatSheet.del?.pending.has(c.cid) ? `<span class="cs-spin">${icon("loader", "spin")}</span>` : `<input type="checkbox" data-cid="${esc(c.cid)}" ${chatSheet.sel.has(c.cid) ? "checked" : ""} ${chatSheet.busy ? "disabled" : ""}/>`}
           <span class="cs-t"><b>${esc(c.title)}</b><small>${c.pinned ? `${icon("pin")} disematkan · ` : ""}${fmtAgo(c.ts)}${c.bridge ? ` <em>bridge</em>` : ""}${c.in_use ? `<em class="live">sedang dipakai</em>` : ""}</small></span>
           ${c.in_use ? `<button type="button" class="cs-relock" data-cs="relock" data-ucid="${esc(c.cid)}" data-tip="Kunci kembali sesi ini" aria-label="Kunci kembali">${icon("unlock")}</button>` : ""}
-        </label>`).join("")}
+        </label>`)).join("")}
     </div>
     <div class="cs-foot">
-      ${chatSheet.del ? (() => {
+      ${!isGem ? `<small style="opacity:.75">Klik salah satu sesi untuk membuka di tab ${provLabel}</small>` : (chatSheet.del ? (() => {
         const d = chatSheet.del, pct = d.total ? Math.round((d.done + d.fail) / d.total * 100) : 0;
         return `<div class="cs-prog">
           <div class="cs-prog-top">${icon("loader", "spin")}<span>Menghapus <b>${d.done + d.fail}</b> / ${d.total} chat${d.fail ? ` · <em>${d.fail} gagal</em>` : ""}</span><span class="cs-pct">${pct}%</span></div>
           <div class="cs-bar"><i style="width:${pct}%"></i></div>
         </div>`;
       })() : `${confirmBtn("sel", "Hapus", nSel)}
-      ${confirmBtn("bridge", "Buatan bridge", nBridge, "soft")}`}
+      ${confirmBtn("bridge", "Buatan bridge", nBridge, "soft")}`)}
     </div>`;
   el.querySelector(".cs-list").scrollTop = scrollTop;
   if (focusSearch) {
@@ -5065,7 +5083,16 @@ async function onChatsClick(ev) {
   if (!t) return;
   const a = t.dataset.cs;
   if (a === "close") return closeChats();
-  if (a === "refresh") return openChats(chatSheet.acct);
+  if (a === "refresh") return openChats(chatSheet.acct, chatSheet.provider || "gemini");
+  if (a === "open-url") {
+    const url = t.dataset.url;
+    const prov = chatSheet.provider || "gemini";
+    const act = prov === "chatgpt" ? "gpt_open" : "claude_open";
+    const acct = chatSheet.acct;
+    closeChats();
+    if (url) await api("/ext/action", { action: act, account: acct, url });
+    return;
+  }
   const isLocked = (c) => !!c?.in_use && !chatSheet.unlocked?.has(c.cid);
   if (a === "unlock") {
     const ucid = t.dataset.ucid;
@@ -5878,7 +5905,8 @@ function renderGptPanel() {
       <div class="acct-actions">
         <button type="button" data-gpt-pin="${idx}" class="${locked ? "on" : ""}">${locked ? icon("sparkles") + "Auto" : icon("pin") + "Pakai"}</button>
         <button type="button" data-gpt-open="${idx}">${icon("link")}Tab</button>
-        <button type="button" data-gpt-scan="${idx}" ${gptProbing[idx] ? "disabled" : ""} data-tip="Cek ulang sesi login ChatGPT">${gptProbing[idx] ? icon("loader", "spin") + "Sesi…" : icon("chat") + "Sesi"}</button>
+        <button type="button" data-gpt-chats="${idx}" data-tip="Lihat daftar sesi chat ChatGPT">${icon("chat")}Sesi</button>
+        <button type="button" data-gpt-scan="${idx}" ${gptProbing[idx] ? "disabled" : ""} data-tip="Cek ulang sesi login & model ChatGPT">${gptProbing[idx] ? icon("loader", "spin") + "Cek…" : icon("refresh") + "Cek"}</button>
         <button type="button" data-gpt-test="${idx}" ${gptTesting[idx] ? "disabled" : ""}>${gptTesting[idx] ? icon("loader", "spin") + "Tes…" : icon("flask") + "Tes"}</button>
         ${st === "limit" ? `<button type="button" data-gpt-reset-cd="${idx}">${icon("rotate")}Reset</button>` : ""}
       </div>
@@ -5984,6 +6012,7 @@ $("#gptPanel")?.addEventListener("click", async (ev) => {
     return gptAct("gpt_mode", { mode: next }, next === "auto" ? "Mode ChatGPT kembali ke Auto" : `Semua job ChatGPT dikunci ke #${idx + 1}`);
   }
   if (d.gptOpen !== undefined) return gptAct("gpt_open", { account: Number(d.gptOpen) }, `Tab ChatGPT #${Number(d.gptOpen) + 1} dibuka`);
+  if (d.gptChats !== undefined) return openChats(Number(d.gptChats), "chatgpt");
   if (d.gptStop !== undefined) return gptAct("gpt_stop", { account: Number(d.gptStop) }, "Proses ChatGPT dihentikan");
   if (d.gptRst !== undefined) return gptAct("gpt_reset_stats", { account: Number(d.gptRst) }, "Statistik akun direset");
   if (d.gptResetCd !== undefined) return gptAct("gpt_reset_cooldown", { account: Number(d.gptResetCd) }, "Jeda limit direset");
@@ -6414,7 +6443,8 @@ function renderClaudePanel() {
       <div class="acct-actions">
         <button type="button" data-claude-pin="${idx}" class="${locked ? "on" : ""}">${locked ? icon("sparkles") + "Auto" : icon("pin") + "Pakai"}</button>
         <button type="button" data-claude-open="${idx}">${icon("link")}Tab</button>
-        <button type="button" data-claude-scan="${idx}" ${claudeProbing[idx] ? "disabled" : ""} data-tip="Cek ulang sesi login Claude">${claudeProbing[idx] ? icon("loader", "spin") + "Sesi…" : icon("chat") + "Sesi"}</button>
+        <button type="button" data-claude-chats="${idx}" data-tip="Lihat daftar sesi chat Claude">${icon("chat")}Sesi</button>
+        <button type="button" data-claude-scan="${idx}" ${claudeProbing[idx] ? "disabled" : ""} data-tip="Cek ulang sesi login & model Claude">${claudeProbing[idx] ? icon("loader", "spin") + "Cek…" : icon("refresh") + "Cek"}</button>
         <button type="button" data-claude-test="${idx}" ${claudeTesting[idx] ? "disabled" : ""}>${claudeTesting[idx] ? icon("loader", "spin") + "Tes…" : icon("flask") + "Tes"}</button>
         ${st === "limit" ? `<button type="button" data-claude-reset-cd="${idx}">${icon("rotate")}Reset</button>` : ""}
       </div>
@@ -6520,6 +6550,7 @@ $("#claudePanel")?.addEventListener("click", async (ev) => {
     return claudeAct("claude_mode", { mode: next }, next === "auto" ? "Mode Claude kembali ke Auto" : `Semua job Claude dikunci ke #${idx + 1}`);
   }
   if (d.claudeOpen !== undefined) return claudeAct("claude_open", { account: Number(d.claudeOpen) }, `Tab Claude #${Number(d.claudeOpen) + 1} dibuka`);
+  if (d.claudeChats !== undefined) return openChats(Number(d.claudeChats), "claude");
   if (d.claudeStop !== undefined) return claudeAct("claude_stop", { account: Number(d.claudeStop) }, "Proses Claude dihentikan");
   if (d.claudeRst !== undefined) return claudeAct("claude_reset_stats", { account: Number(d.claudeRst) }, "Statistik akun direset");
   if (d.claudeResetCd !== undefined) return claudeAct("claude_reset_cooldown", { account: Number(d.claudeResetCd) }, "Jeda limit direset");
