@@ -6985,9 +6985,10 @@ document.addEventListener("pointerdown", (ev) => {
       });
       return;
     }
-    const vTop = window.scrollY;
-    const vH = window.innerHeight || 650;
+    const vTop = window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
+    const vH = window.innerHeight || document.documentElement.clientHeight || 650;
     const vBot = vTop + vH;
+    const pad = Math.min(60, vH * 0.09);
     let needMore = false;
     items.forEach((el) => {
       el.classList.add("scroll-item");
@@ -6999,14 +7000,14 @@ document.addEventListener("pointerdown", (ev) => {
       }
       const top = layoutTop(el);
       const bot = top + h;
-      const visPx = Math.min(bot - vTop, vBot - top, h);
-      const span = Math.min(150, Math.max(70, h * 0.45));
+      const visPx = Math.min(bot - (vTop + pad), (vBot - pad) - top, h);
+      const span = Math.min(180, Math.max(95, h * 0.5));
       const target = Math.max(0, Math.min(1, visPx / span));
       const edgeDir = (top + h * 0.5) < (vTop + vH * 0.5) ? -1 : 1;
       if (typeof el.__srVal !== "number") el.__srVal = target;
       const diff = target - el.__srVal;
-      if (Math.abs(diff) > 0.004) {
-        el.__srVal += diff * 0.09;
+      if (Math.abs(diff) > 0.003) {
+        el.__srVal += diff * 0.075;
         needMore = true;
       } else {
         el.__srVal = target;
@@ -7016,9 +7017,9 @@ document.addEventListener("pointerdown", (ev) => {
         el.style.opacity = "";
         el.style.transform = "";
       } else {
-        const ease = 1 - Math.pow(1 - p, 2.2);
-        const yOff = (1 - ease) * 26 * edgeDir;
-        const sc = 0.955 + 0.045 * ease;
+        const ease = 1 - Math.pow(1 - p, 2.4);
+        const yOff = (1 - ease) * 28 * edgeDir;
+        const sc = 0.90 + 0.10 * ease;
         el.style.opacity = ease.toFixed(3);
         el.style.transform = `translate3d(0, ${yOff.toFixed(2)}px, 0) scale(${sc.toFixed(4)})`;
       }
@@ -7029,6 +7030,7 @@ document.addEventListener("pointerdown", (ev) => {
     if (!rafId) rafId = requestAnimationFrame(tick);
   };
   window.addEventListener("scroll", schedule, { passive: true });
+  document.addEventListener("scroll", schedule, { passive: true, capture: true });
   window.addEventListener("resize", schedule, { passive: true });
   window.__refreshScrollReveal = schedule;
   schedule();
