@@ -17,6 +17,7 @@ html { scroll-behavior: smooth; }
 body {
   margin: 0 auto; width: 100%; min-width: 340px; max-width: 440px; padding: 12px; background: var(--bg); color: var(--fg);
   font: 13px/1.4 "Segoe UI", system-ui, sans-serif;
+  overflow-x: hidden;
 }
 header { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
 .logo { width: 30px; height: 30px; flex: none; }
@@ -2862,22 +2863,20 @@ body { transition: background .45s cubic-bezier(.22, 1, .36, 1); }
   0% { opacity: 0; transform: translateY(10px) scale(.975); filter: blur(2px); }
   100% { opacity: 1; transform: translateY(0) scale(1); filter: blur(0px); }
 }
-@keyframes subSlideIn {
-  0% { opacity: 0; transform: translateX(-6px); }
+@keyframes subSlideNext {
+  0% { opacity: 0; transform: translateX(14px); }
   100% { opacity: 1; transform: translateX(0); }
 }
-body.prov-anim #sub {
-  animation: subSlideIn .32s cubic-bezier(.22, 1, .36, 1) both;
+@keyframes subSlidePrev {
+  0% { opacity: 0; transform: translateX(-14px); }
+  100% { opacity: 1; transform: translateX(0); }
 }
-body.prov-anim #gptPanel,
-body.prov-anim #claudePanel,
-body.prov-anim #accounts,
-body.prov-anim .toolbar,
-body.prov-anim #clientSetupCard,
-body.prov-anim #modeCard {
-  animation: provSwapIn .38s cubic-bezier(.16, 1.12, .3, 1) both;
+body.prov-anim.prov-next #sub {
+  animation: subSlideNext .36s cubic-bezier(.22, 1, .36, 1) both;
 }
-body.prov-anim .toolbar { animation-delay: .02s; }
+body.prov-anim.prov-prev #sub {
+  animation: subSlidePrev .36s cubic-bezier(.22, 1, .36, 1) both;
+}
 .bp-nodes circle {
   animation: bootNodePulse 1.8s ease-in-out infinite;
   transform-origin: center;
@@ -3436,34 +3435,30 @@ body {
 .win-close:hover {
   transform: scale(1.08);
 }
-/* Directional Slide + Bounce when switching AI providers */
+/* Smooth directional horizontal slide when switching AI providers */
 @keyframes provSlideNext {
-  0% { opacity: 0; transform: translateX(38px) scale(.965); filter: blur(2px); }
-  62% { opacity: 1; transform: translateX(-6px) scale(1.012); filter: blur(0); }
-  82% { transform: translateX(2px) scale(.998); }
-  100% { opacity: 1; transform: translateX(0) scale(1); filter: blur(0); }
+  0% { opacity: 0; transform: translateX(52px); }
+  100% { opacity: 1; transform: translateX(0); }
 }
 @keyframes provSlidePrev {
-  0% { opacity: 0; transform: translateX(-38px) scale(.965); filter: blur(2px); }
-  62% { opacity: 1; transform: translateX(6px) scale(1.012); filter: blur(0); }
-  82% { transform: translateX(-2px) scale(.998); }
-  100% { opacity: 1; transform: translateX(0) scale(1); filter: blur(0); }
+  0% { opacity: 0; transform: translateX(-52px); }
+  100% { opacity: 1; transform: translateX(0); }
 }
-body.prov-anim.prov-next #gptPanel,
-body.prov-anim.prov-next #claudePanel,
-body.prov-anim.prov-next #accounts,
-body.prov-anim.prov-next .toolbar,
-body.prov-anim.prov-next #clientSetupCard,
-body.prov-anim.prov-next #modeCard {
-  animation: provSlideNext .5s cubic-bezier(.22, 1.15, .36, 1) both !important;
+body.prov-anim #providerTabs ~ section:not([hidden]),
+body.prov-anim #providerTabs ~ footer {
+  will-change: transform, opacity;
+  animation-duration: .42s;
+  animation-timing-function: cubic-bezier(.22, 1, .36, 1);
+  animation-fill-mode: both;
+  animation-delay: calc(var(--prov-i, 0) * 24ms);
 }
-body.prov-anim.prov-prev #gptPanel,
-body.prov-anim.prov-prev #claudePanel,
-body.prov-anim.prov-prev #accounts,
-body.prov-anim.prov-prev .toolbar,
-body.prov-anim.prov-prev #clientSetupCard,
-body.prov-anim.prov-prev #modeCard {
-  animation: provSlidePrev .5s cubic-bezier(.22, 1.15, .36, 1) both !important;
+body.prov-anim.prov-next #providerTabs ~ section:not([hidden]),
+body.prov-anim.prov-next #providerTabs ~ footer {
+  animation-name: provSlideNext;
+}
+body.prov-anim.prov-prev #providerTabs ~ section:not([hidden]),
+body.prov-anim.prov-prev #providerTabs ~ footer {
+  animation-name: provSlidePrev;
 }
 
 /* UI/UX Polish Pack */

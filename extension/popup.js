@@ -5692,18 +5692,24 @@ function applyProviderTab(prov) {
   try { localStorage.setItem("gwb_provider", activeProvider); } catch (_) {}
   document.body.classList.toggle("provider-gpt", activeProvider === "chatgpt");
   document.body.classList.toggle("provider-claude", activeProvider === "claude");
-  if (changed) {
-    const dirCls = order.indexOf(next) >= order.indexOf(prev) ? "prov-next" : "prov-prev";
-    document.body.classList.remove("prov-anim", "prov-next", "prov-prev");
-    void document.body.offsetWidth;
-    document.body.classList.add("prov-anim", dirCls);
-    clearTimeout(window.__provAnimT);
-    window.__provAnimT = setTimeout(() => document.body.classList.remove("prov-anim", "prov-next", "prov-prev"), 520);
-  }
   const panel = $("#gptPanel");
   if (panel) panel.hidden = activeProvider !== "chatgpt";
   const claudePanel = $("#claudePanel");
   if (claudePanel) claudePanel.hidden = activeProvider !== "claude";
+  if (changed) {
+    const dirCls = order.indexOf(next) >= order.indexOf(prev) ? "prov-next" : "prov-prev";
+    document.body.classList.remove("prov-anim", "prov-next", "prov-prev");
+    let visIdx = 0;
+    document.querySelectorAll("#providerTabs ~ section, #providerTabs ~ footer").forEach((el) => {
+      if (!el.hidden && getComputedStyle(el).display !== "none") {
+        el.style.setProperty("--prov-i", String(Math.min(visIdx++, 8)));
+      }
+    });
+    void document.body.offsetWidth;
+    document.body.classList.add("prov-anim", dirCls);
+    clearTimeout(window.__provAnimT);
+    window.__provAnimT = setTimeout(() => document.body.classList.remove("prov-anim", "prov-next", "prov-prev"), 650);
+  }
   if (changed && typeof state === "object" && state) {
     try { render(); } catch (_) {}
   }
