@@ -208,7 +208,8 @@ def _ranked(rid: str, ladder: list[str]) -> list[str]:
 
     def score(a: str):
         st = sc.get(a) or {}
-        ok, bad = st.get("ok", 0), st.get("bad", 0)
+        ok = max(0, int(st.get("ok", 0) or 0))
+        bad = max(0, int(st.get("bad", 0) or 0))
         val = (ok + 1) / (ok + bad + 2)  # Laplace: belum dicoba = 0.5
         if a == "restart_app":
             val *= 0.5  # obat berat: harus terbukti dulu sebelum didahulukan
@@ -491,12 +492,14 @@ async def _handle(line: str) -> None:
         _mem["totals"]["seen"] += 1
     result = await _run_action(action, acct, why)
     ev_id = f"{int(now * 1000):x}"
-    rec = {"id": ev_id, "ts": now, "issue": rid, "why": why, "source": source, "acct": acct,
-           "action": action, "action_text": ACTIONS.get(action, action), "result_now": result,
+    rec = {"id": ev_id, "ts": now, "issue": rid, "why": str(why or "")[:160], "source": source, "acct": acct,
+           "action": action, "action_text": ACTIONS.get(action, action), "result_now": str(result or "")[:180],
            "line": line.strip()[-220:],
            "result": ("dilewati" if result.startswith("lewati") else "perlu kamu" if action == "notify_user"
                       else "ditunggu" if action == "wait" else "restart" if action == "restart_app" else "dinilai")}
     with _lock:
+        if not isinstance(_mem.get("events"), list):
+            _mem["events"] = []
         _mem["events"].append(rec)
         _mem["events"] = _mem["events"][-80:]
     if not result.startswith("lewati") and action not in ("notify_user", "wait", "restart_app"):
@@ -506,7 +509,8 @@ async def _handle(line: str) -> None:
 
 
 async def _main_loop() -> None:
-    assert _queue is not None
+    if _queue is None:
+        return
     while True:
         line = await _queue.get()
         if not _enabled():
@@ -568,11 +572,14 @@ async def _periodic_probe() -> None:
             pass
         try:
             media_dir = getattr(_srv, "MEDIA_DIR", None)
-            if media_dir and media_dir.exists():
+            if isinstance(media_dir, Path) and media_dir.exists():
                 cutoff = time.time() - 86400
                 for f in media_dir.iterdir():
-                    if f.is_file() and f.stat().st_mtime < cutoff:
-                        f.unlink(missing_ok=True)
+                    try:
+                        if f.is_file() and f.stat().st_mtime < cutoff:
+                            f.unlink(missing_ok=True)
+                    except OSError:
+                        pass
         except Exception:
             pass
 

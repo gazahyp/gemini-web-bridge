@@ -114,6 +114,12 @@ def repair_json_files(names=GUARDED) -> list[dict]:
                 stale_tmp.unlink(missing_ok=True)
         except Exception:
             pass
+    for stale_rusak in HERE.glob("*.rusak-*"):
+        try:
+            if stale_rusak.is_file() and now - stale_rusak.stat().st_mtime > 7 * 86400:
+                stale_rusak.unlink(missing_ok=True)
+        except Exception:
+            pass
     for n in names:
         p = HERE / n
         tmp = p.with_name(p.name + ".tmp")
@@ -165,6 +171,8 @@ def _load_history() -> dict:
             d = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(d, dict):
                 h.update(d)
+                if not isinstance(h.get("events"), list):
+                    h["events"] = []
                 break
         except Exception:
             continue
@@ -172,7 +180,8 @@ def _load_history() -> dict:
 
 
 def _save_history(h: dict) -> None:
-    h["events"] = h.get("events", [])[-50:]
+    ev = h.get("events")
+    h["events"] = ev[-50:] if isinstance(ev, list) else []
     atomic_write_json(HISTORY, h)
 
 
@@ -224,11 +233,12 @@ def begin_session(log=print) -> dict | None:
         prev = None
 
     event = None
-    if prev and prev.get("state") == "running" and not _pid_alive(int(prev.get("pid") or 0)):
-        last_hb = float(prev.get("heartbeat") or prev.get("started") or 0)
+    if isinstance(prev, dict) and prev.get("state") == "running" and not _pid_alive(int(prev.get("pid") or 0)):
+        last_hb = max(0.0, float(prev.get("heartbeat") or prev.get("started") or 0))
+        started_ts = max(0.0, float(prev.get("started") or 0))
         boot = _boot_time()
         reason = "power" if boot and last_hb and boot > last_hb else "crash"
-        if reason == "crash" and _code_changed_since(float(prev.get("started") or 0)):
+        if reason == "crash" and _code_changed_since(started_ts):
             reason = "update"
         if reason == "crash" and prev.get("doctor"):
             reason = "doctor"
@@ -237,8 +247,8 @@ def begin_session(log=print) -> dict | None:
             "reason": reason,
             "reason_text": REASON_TXT[reason],
             "last_alive": last_hb,
-            "started": float(prev.get("started") or 0),
-            "uptime_s": round(max(0.0, last_hb - float(prev.get("started") or last_hb))),
+            "started": started_ts,
+            "uptime_s": round(max(0.0, last_hb - (started_ts or last_hb))),
             "boot": boot,
         }
     fixed = repair_json_files()
@@ -347,7 +357,7 @@ def get_crash_summary() -> dict:
 
 def _trim_log(path: Path, max_bytes: int = 2 * 1024 * 1024, keep_bytes: int = 768 * 1024) -> None:
     try:
-        if not path.exists() or path.stat().st_size <= max_bytes:
+        if not path.is_file() or path.stat().st_size <= max_bytes:
             return
         data = path.read_bytes()
         tail = data[-keep_bytes:]
