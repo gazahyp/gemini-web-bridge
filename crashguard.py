@@ -24,7 +24,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 RUNSTATE = HERE / "runstate.json"
 HISTORY = HERE / "crash_history.json"
-GUARDED = ["settings.json", "convs.json", "accounts_cache.json"]
+GUARDED = ["settings.json", "convs.json", "accounts_cache.json", "bridge_memory.json", "todos.json", "acct_health.json"]
 HEARTBEAT_SEC = 15
 
 _lock = threading.Lock()
@@ -72,13 +72,34 @@ def atomic_write_json(path: Path, obj, indent: int | None = 1, keep_bak: bool = 
             shutil.copyfile(path, path.with_name(path.name + ".bak"))
         except Exception:
             pass
-    os.replace(tmp, path)
+    for attempt in range(3):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 2:
+                raise
+            time.sleep(0.02 * (attempt + 1))
+
+
+def safe_read_json(path: Path, default=None):
+    """Baca JSON dengan fallback otomatis ke .bak bila file utama rusak."""
+    path = Path(path)
+    for cand in (path, path.with_name(path.name + ".bak")):
+        try:
+            if cand.exists():
+                val = json.loads(cand.read_text(encoding="utf-8"))
+                if val is not None:
+                    return val
+        except Exception:
+            continue
+    return default
 
 
 def _valid_json(p: Path) -> bool:
     try:
-        json.loads(p.read_text(encoding="utf-8"))
-        return True
+        val = json.loads(p.read_text(encoding="utf-8"))
+        return val is not None
     except Exception:
         return False
 
@@ -274,12 +295,15 @@ def reset() -> None:
 def get_status() -> dict:
     h = _load_history()
     ev = h.get("events") or []
+    now = time.time()
+    recent_crashes = sum(1 for e in ev[-6:] if isinstance(e, dict) and e.get("reason") == "crash" and (now - float(e.get("ts") or 0)) < 180)
     return {
         "total": int(h.get("total", 0)),
         "power": int(h.get("power", 0)),
         "crash": int(h.get("crash", 0)),
         "update_restarts": int(h.get("update", 0)),
         "doctor_restarts": int(h.get("doctor", 0)),
+        "crash_loop": recent_crashes >= 3,
         "unseen": bool(h.get("unseen")),
         "last": ev[-1] if ev else None,
         "events": ev[-10:][::-1],
@@ -287,6 +311,17 @@ def get_status() -> dict:
         "repaired_files": _status.get("repaired_files") or [],
         "session_started": _state.get("started"),
         "restarts": _supervisor_restarts(),
+    }
+
+
+def get_crash_summary() -> dict:
+    st = get_status()
+    return {
+        "crashes": st["crash"],
+        "power_losses": st["power"],
+        "crash_loop": st["crash_loop"],
+        "repaired_files": st["repaired_files"],
+        "restarts": st["restarts"],
     }
 
 

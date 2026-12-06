@@ -373,16 +373,38 @@ class GptSlotWorker:
     def start_http(self) -> int:
         worker = self
 
+        class ReuseThreadingHTTPServer(ThreadingHTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, fmt, *args):
                 return
+
+            def do_GET(self):
+                if self.path == "/health":
+                    out = json.dumps({
+                        "ok": True,
+                        "slot": worker.slot,
+                        "provider": PROV["label"].lower(),
+                        "shown": worker.want_show,
+                        "ready": worker.ready_ev.is_set(),
+                    }, ensure_ascii=False).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(out)))
+                    self.end_headers()
+                    self.wfile.write(out)
+                    return
+                self.send_response(404)
+                self.end_headers()
 
             def do_POST(self):
                 if self.headers.get("X-Gwb-Token") != worker.token:
                     self.send_response(403)
                     self.end_headers()
                     return
-                n = int(self.headers.get("Content-Length") or 0)
+                n = min(32 * 1024 * 1024, max(0, int(self.headers.get("Content-Length") or 0)))
                 raw = self.rfile.read(n) if n > 0 else b"{}"
                 try:
                     body = json.loads(raw.decode("utf-8"))
@@ -396,7 +418,7 @@ class GptSlotWorker:
                 self.end_headers()
                 self.wfile.write(out)
 
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        srv = ReuseThreadingHTTPServer(("127.0.0.1", 0), Handler)
         port = srv.server_address[1]
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         return port
@@ -416,7 +438,7 @@ def main():
     os.environ.setdefault(
         "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
         "--disable-features=msWebOOUI,msPdfOOUI,Translate,OptimizationHints,MediaRouter "
-        "--disable-gpu-shader-disk-cache "
+        "--disable-gpu-shader-disk-cache --disable-renderer-backgrounding --disable-background-timer-throttling "
         "--disable-background-networking --disable-component-update --disable-breakpad",
     )
 
@@ -457,6 +479,8 @@ def main():
                             ("IsStatusBarEnabled", False),
                             ("IsSwipeNavigationEnabled", False),
                             ("AreDefaultScriptDialogsEnabled", False),
+                            ("IsBuiltInErrorPageEnabled", False),
+                            ("IsPinchZoomEnabled", False),
                         ):
                             try:
                                 setattr(st, prop, val)

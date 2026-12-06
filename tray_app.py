@@ -1515,6 +1515,7 @@ def main():
     os.environ.setdefault(
         "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
         "--autoplay-policy=no-user-gesture-required --disable-background-networking --disable-sync "
+        "--disable-renderer-backgrounding --disable-background-timer-throttling "
         "--disable-features=BackForwardCache,Translate,OptimizationHints,MediaRouter,"
         "CalculateNativeWinOcclusion,msEdgeSidebarV2Feature" + extra_ram_args,
     )

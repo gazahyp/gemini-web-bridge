@@ -955,34 +955,43 @@ class WebViewEngine:
 
     def _call_gpt_proc(self, acct: int, body: dict, timeout: float = 300.0, show: bool = False, provider: str = "chatgpt") -> dict:
         import urllib.request
-        info = self._ensure_gpt_proc(acct, show=show, provider=provider)
-        info["last_used"] = time.time()
         cmd_name = body.get("cmd")
-        if cmd_name == "show":
-            info["shown"] = True
-        elif cmd_name == "hide":
-            info["shown"] = False
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{info['port']}/",
-            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json", "X-Gwb-Token": info["token"]},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except Exception as e:
-            if body.get("cmd") != "quit":
-                self.drop_gpt_slot(acct, provider=provider)
-            return {"ok": False, "error": str(e)}
+        for attempt in range(2):
+            info = self._ensure_gpt_proc(acct, show=show, provider=provider)
+            info["last_used"] = time.time()
+            if cmd_name == "show":
+                info["shown"] = True
+            elif cmd_name == "hide":
+                info["shown"] = False
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{info['port']}/",
+                data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Gwb-Token": info["token"]},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except Exception as e:
+                if cmd_name != "quit":
+                    self.drop_gpt_slot(acct, provider=provider)
+                if attempt == 0 and cmd_name not in ("quit", "trim") and isinstance(e, (ConnectionRefusedError, ConnectionResetError, OSError)) and "timed out" not in str(e).lower():
+                    continue
+                return {"ok": False, "error": str(e)}
+        return {"ok": False, "error": "worker tidak merespons"}
 
     def drop_gpt_slot(self, acct: int, provider: str = "chatgpt"):
         info = self._procs_for(provider).pop(acct, None)
-        if info and info.get("proc"):
+        proc = info.get("proc") if info else None
+        if proc:
             try:
-                info["proc"].terminate()
+                proc.terminate()
+                proc.wait(timeout=1.5)
             except Exception:
-                pass
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
 
     def open_gpt_win(self, acct: int = 0, url: str | None = None):
         acct = int(acct)
@@ -1381,6 +1390,19 @@ class WebViewEngine:
         if acct is not None and "authuser=" not in url:
             out.append(url + ("&" if "?" in url else "?") + f"authuser={acct}")
         return out
+
+    def memory_mb(self) -> float:
+        now = time.time()
+        cache = getattr(self, "_mem_cache", None)
+        if cache and (now - cache[0]) < 2.0:
+            return cache[1]
+        try:
+            _, cur_mb = self.server._wv_runtime_metrics(self)
+            val = round(float(cur_mb or 0.0), 1)
+        except Exception:
+            val = 0.0
+        self._mem_cache = (now, val)
+        return val
 
     def _ram_profile(self) -> str:
         if not self.server.S.settings.get("low_ram", True):
@@ -2058,7 +2080,14 @@ class WebViewEngine:
                         self.refresh_accounts(fresh=True)
                     else:
                         self.refresh_expired_quotas()
-                    ram_now, sys_low_now = self.memory_mb(), _system_low_ram()
+                    ram_now = self.memory_mb()
+                    sys_low_now = False
+                    try:
+                        import psutil
+                        vm = psutil.virtual_memory()
+                        sys_low_now = (vm.available < 1.5 * 1024**3) or (vm.percent >= 85.0)
+                    except Exception:
+                        pass
                     lim_cfg = int(self.server.S.settings.get("ram_limit_mb", 600) or 0)
                     has_ram_headroom = (not sys_low_now) and (lim_cfg <= 0 or ram_now <= 0 or (ram_now + 160) < lim_cfg)
                     if (

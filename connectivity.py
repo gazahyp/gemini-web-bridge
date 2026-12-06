@@ -1,6 +1,7 @@
 """Network connectivity probes, LAN IP detection, and SVG QR generation."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import io
 import socket
 import threading
@@ -10,34 +11,62 @@ import urllib.request
 from typing import Any
 
 _CACHE_LOCK = threading.Lock()
+_LAN_CACHE: dict[str, Any] = {"ts": 0.0, "ip": None}
 _LAST_PROBE: dict[str, Any] = {
     "checked_at": 0.0,
-    "internet": {"ok": None, "ms": None, "error": None},
-    "gemini": {"ok": None, "ms": None, "status": None, "error": None},
+    "internet": {"ok": None, "ms": None, "error": None, "fail_streak": 0, "last_ok_ts": 0.0, "grade": None},
+    "gemini": {"ok": None, "ms": None, "status": None, "error": None, "fail_streak": 0, "last_ok_ts": 0.0, "grade": None},
+    "chatgpt": {"ok": None, "ms": None, "status": None, "error": None, "fail_streak": 0, "last_ok_ts": 0.0, "grade": None},
+    "claude": {"ok": None, "ms": None, "status": None, "error": None, "fail_streak": 0, "last_ok_ts": 0.0, "grade": None},
 }
 
 
+def _latency_grade(ms: int | None, ok: bool) -> str | None:
+    if not ok or ms is None:
+        return None
+    return "fast" if ms < 250 else ("ok" if ms < 900 else "slow")
+
+
+def probe_local_port(port: int, host: str = "127.0.0.1", timeout: float = 0.4) -> bool:
+    """Fast TCP loopback check for local services."""
+    try:
+        with socket.create_connection((host, int(port)), timeout=max(0.1, min(3.0, float(timeout)))):
+            return True
+    except OSError:
+        return False
+
+
 def primary_lan_ip() -> str | None:
-    """Return the primary local LAN IPv4 address used for outbound traffic."""
+    """Return the primary local LAN IPv4 address used for outbound traffic (10s cached)."""
+    now = time.time()
+    with _CACHE_LOCK:
+        if now - float(_LAN_CACHE["ts"]) < 10.0 and _LAN_CACHE["ip"] is not None:
+            return _LAN_CACHE["ip"]
+    found: str | None = None
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         s.settimeout(0.5)
         s.connect(("8.8.8.8", 80))
         ip = s.getsockname()[0]
-        if ip and not ip.startswith("127."):
-            return ip
+        if ip and not ip.startswith(("127.", "169.254.", "0.")):
+            found = ip
     except Exception:
         pass
     finally:
         s.close()
-    try:
-        for res in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            ip = res[4][0]
-            if ip and not ip.startswith("127.") and not ip.startswith("169.254."):
-                return ip
-    except Exception:
-        pass
-    return None
+    if not found:
+        try:
+            for res in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                ip = res[4][0]
+                if ip and not ip.startswith(("127.", "169.254.", "0.")):
+                    found = ip
+                    break
+        except Exception:
+            pass
+    with _CACHE_LOCK:
+        _LAN_CACHE["ts"] = now
+        _LAN_CACHE["ip"] = found
+    return found
 
 
 def all_lan_ips() -> list[str]:
@@ -65,10 +94,12 @@ _PROBE_OPENER = urllib.request.build_opener(_NoRedirect())
 
 
 def _http_probe(url: str, timeout: float = 3.0) -> dict[str, Any]:
+    timeout = max(0.5, min(15.0, float(timeout)))
     t0 = time.perf_counter()
     hdrs = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
         "Cache-Control": "no-cache",
+        "Connection": "close",
     }
     for method in ("HEAD", "GET"):
         try:
@@ -76,44 +107,61 @@ def _http_probe(url: str, timeout: float = 3.0) -> dict[str, Any]:
             with _PROBE_OPENER.open(req, timeout=timeout) as resp:
                 code = getattr(resp, "status", 200)
             ms = round((time.perf_counter() - t0) * 1000)
-            return {"ok": True, "ms": ms, "status": code, "error": None}
+            if "generate_204" in url and code not in (200, 204):
+                return {"ok": False, "ms": ms, "status": code, "error": f"captive/redirect HTTP {code}", "grade": None}
+            return {"ok": True, "ms": ms, "status": code, "error": None, "grade": _latency_grade(ms, True)}
         except urllib.error.HTTPError as he:
             if method == "HEAD" and he.code in (405, 501):
                 continue
             if 200 <= he.code < 400 or he.code in (401, 403):
                 ms = round((time.perf_counter() - t0) * 1000)
-                return {"ok": True, "ms": ms, "status": he.code, "error": None}
+                return {"ok": True, "ms": ms, "status": he.code, "error": None, "grade": _latency_grade(ms, True)}
             ms = round((time.perf_counter() - t0) * 1000)
-            return {"ok": False, "ms": ms, "status": he.code, "error": f"HTTP {he.code}"}
+            return {"ok": False, "ms": ms, "status": he.code, "error": f"HTTP {he.code}", "grade": None}
         except Exception as e:
             ms = round((time.perf_counter() - t0) * 1000)
-            return {"ok": False, "ms": ms, "status": None, "error": str(e)[:120]}
+            return {"ok": False, "ms": ms, "status": None, "error": str(e)[:120], "grade": None}
     ms = round((time.perf_counter() - t0) * 1000)
-    return {"ok": False, "ms": ms, "status": None, "error": "probe failed"}
+    return {"ok": False, "ms": ms, "status": None, "error": "probe failed", "grade": None}
+
+
+def _merge_probe_meta(key: str, item: dict[str, Any], prev: dict[str, Any] | None, now: float) -> dict[str, Any]:
+    prev = prev or {}
+    out = dict(item)
+    if out.get("ok"):
+        out["fail_streak"] = 0
+        out["last_ok_ts"] = now
+    else:
+        out["fail_streak"] = int(prev.get("fail_streak") or 0) + 1
+        out["last_ok_ts"] = float(prev.get("last_ok_ts") or 0.0)
+    return out
 
 
 def probe_network(force: bool = False, max_age: float = 20.0) -> dict[str, Any]:
-    """Check internet & gemini.google.com reachability with caching."""
+    """Check internet & AI endpoints reachability in parallel with caching."""
     with _CACHE_LOCK:
         if not force and (time.time() - _LAST_PROBE["checked_at"]) < max_age:
             return dict(_LAST_PROBE)
+        prev_snap = {k: dict(v) for k, v in _LAST_PROBE.items() if isinstance(v, dict)}
 
     inet = _http_probe("https://clients3.google.com/generate_204", timeout=3.0)
-    gem = _http_probe("https://gemini.google.com/app", timeout=4.0) if inet["ok"] else {
-        "ok": False, "ms": None, "status": None, "error": "no internet"
-    }
-    gpt = _http_probe("https://chatgpt.com/", timeout=4.0) if inet["ok"] else {
-        "ok": False, "ms": None, "status": None, "error": "no internet"
-    }
-    cld = _http_probe("https://claude.ai/", timeout=4.0) if inet["ok"] else {
-        "ok": False, "ms": None, "status": None, "error": "no internet"
-    }
+    if inet["ok"]:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_gem = pool.submit(_http_probe, "https://gemini.google.com/app", 4.0)
+            f_gpt = pool.submit(_http_probe, "https://chatgpt.com/", 4.0)
+            f_cld = pool.submit(_http_probe, "https://claude.ai/", 4.0)
+            gem, gpt, cld = f_gem.result(), f_gpt.result(), f_cld.result()
+    else:
+        no_net = {"ok": False, "ms": None, "status": None, "error": "no internet", "grade": None}
+        gem, gpt, cld = dict(no_net), dict(no_net), dict(no_net)
+
+    now = time.time()
     res = {
-        "checked_at": time.time(),
-        "internet": inet,
-        "gemini": gem,
-        "chatgpt": gpt,
-        "claude": cld,
+        "checked_at": now,
+        "internet": _merge_probe_meta("internet", inet, prev_snap.get("internet"), now),
+        "gemini": _merge_probe_meta("gemini", gem, prev_snap.get("gemini"), now),
+        "chatgpt": _merge_probe_meta("chatgpt", gpt, prev_snap.get("chatgpt"), now),
+        "claude": _merge_probe_meta("claude", cld, prev_snap.get("claude"), now),
     }
     with _CACHE_LOCK:
         _LAST_PROBE.update(res)
@@ -127,6 +175,9 @@ def cached_probe() -> dict[str, Any]:
 
 def qr_svg(payload: str) -> str:
     """Render a clean SVG QR code string for *payload* using installed qrcode."""
+    if not payload:
+        return ""
+    payload = str(payload)[:2048]
     import qrcode
     import qrcode.image.svg
 

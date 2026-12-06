@@ -563,7 +563,9 @@ def _format_outbound_media(saved_media: list[str], clean: str, is_openbot: bool 
 def _polish_final_text(clean: str, is_openbot: bool = False) -> str:
     if not clean:
         return clean
+    clean = clean.replace("\r\n", "\n").replace("\r", "\n")
     clean = re.sub(r"<thought>[\s\S]*?</thought>", "", clean, flags=re.I)
+    clean = re.sub(r"</?(?:thought|tool_call|invoke)>", "", clean, flags=re.I)
     clean = clean.replace("\u200b", "").replace("\ufeff", "")
     if is_openbot:
         clean = re.sub(r"(?m)^[ \t]*MEDIA:[^\n]*$", "", clean)
@@ -909,12 +911,16 @@ def record(acct: int, ok: bool, dt: float, n_in: int, n_out: int, tools: int, ki
         st["lat_sum"] = round(float(st.get("lat_sum") or 0.0) + float(dt), 2)
         st["lat_n"] = int(st.get("lat_n") or 0) + 1
     if note:
-        st["last_note"] = " ".join(str(note).split())[:100]
+        clean_note = _clean_error_note(note)
+        st["last_note"] = clean_note[:100]
     elif ok:
+        clean_note = ""
         st.pop("last_note", None)
+    else:
+        clean_note = ""
     S.activity.append({"ts": time.time(), "account": int(acct), "ok": bool(ok), "secs": round(max(0.0, float(dt or 0.0)), 1),
                        "in": int(n_in or 0), "out": int(n_out or 0), "tools": int(tools or 0),
-                       "kind": kind, "note": " ".join(str(note or "").split())[:160]})
+                       "kind": kind, "note": clean_note[:160]})
     S.activity = S.activity[-60:]
     _save_activity()
 
@@ -6050,9 +6056,12 @@ async def generate_resilient(
 @app.get("/health")
 async def health():
     now = time.time()
+    eng = active_engine()
     return {
         "ok": True,
         "extension_online": ext_online(),
+        "memory_mb": eng.memory_mb() if eng is not None else 0,
+        "crash_summary": crashguard.get_crash_summary(),
         "skills": skills_bridge.get_status(),
         "providers": {
             "gemini": {
@@ -6222,14 +6231,24 @@ async def models_acct(acct: str):
 
 @app.post("/a/{acct}/v1/chat/completions")
 async def chat_acct(acct: str, req: Request):
-    body = await req.json()
+    try:
+        body = await req.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": {"message": "Invalid JSON body", "type": "invalid_request_error"}})
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400, content={"error": {"message": "Request body must be a JSON object", "type": "invalid_request_error"}})
     base = (body.get("model") or DEFAULT_ALIAS).split("@", 1)[0]
     return await _chat(body, f"{base}@{acct}", req)
 
 
 @app.post("/v1/chat/completions")
 async def chat(req: Request):
-    body = await req.json()
+    try:
+        body = await req.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": {"message": "Invalid JSON body", "type": "invalid_request_error"}})
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400, content={"error": {"message": "Request body must be a JSON object", "type": "invalid_request_error"}})
     return await _chat(body, body.get("model") or DEFAULT_ALIAS, req)
 
 
