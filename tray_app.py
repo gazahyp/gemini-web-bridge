@@ -1509,7 +1509,7 @@ def main():
     WEBVIEW_DATA.mkdir(parents=True, exist_ok=True)
     low_ram_boot = bool(server.S.settings.get("low_ram", True))
     extra_ram_args = (
-        " --disable-gpu-shader-disk-cache --renderer-process-limit=3 --disable-component-update --disable-breakpad --js-flags=--max-old-space-size=384"
+        " --disable-gpu-shader-disk-cache --disable-component-update --disable-breakpad"
         if low_ram_boot else ""
     )
     os.environ.setdefault(
