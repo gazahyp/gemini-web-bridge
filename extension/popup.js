@@ -3747,10 +3747,11 @@ function updateAskLoadingProgress(pr = null, elapsedMs = null) {
     : (askStartedAt ? Math.max(0, (Date.now() - askStartedAt) / 1000) : 0);
   const secTxt = `${secNum.toFixed(1).replace(".", ",")}d`;
   const who = pr?.email ? ` · ${displayEmail(pr.email)}` : (pr?.account != null ? ` · ${labelOf(pr.account)}` : "");
-  const stage = pr?.stage || (askMetaHasAudio ? "Mengirim voice note ke Gemini…" : (askLiveAttachCount ? `Mengirim ${askLiveAttachCount} lampiran ke Gemini…` : "Menyiapkan permintaan ke Gemini…"));
-  const detail = pr?.detail || (askMetaHasAudio ? "Mengunggah rekaman audio agar didengarkan Gemini…" : (askLiveAttachCount ? "Menyiapkan & mengunggah lampiran ke sesi Gemini Web…" : "Menghubungkan ke akun Gemini & ruang chat…"));
+  const pLbl = (typeof curProv !== "undefined" && curProv === "chatgpt") ? "ChatGPT" : (typeof curProv !== "undefined" && curProv === "claude") ? "Claude" : "Gemini";
+  const stage = pr?.stage || (askMetaHasAudio ? `Mengirim voice note ke ${pLbl}…` : (askLiveAttachCount ? `Mengirim ${askLiveAttachCount} lampiran ke ${pLbl}…` : `Menyiapkan permintaan ke ${pLbl}…`));
+  const detail = pr?.detail || (askMetaHasAudio ? `Mengunggah rekaman audio agar didengarkan ${pLbl}…` : (askLiveAttachCount ? `Menyiapkan & mengunggah lampiran ke sesi ${pLbl} Web…` : `Menghubungkan ke akun ${pLbl} & ruang chat…`));
   if (meta) {
-    meta.textContent = `${askMetaHasAudio ? "Voice note → Gemini" : "Gemini → Hermes"}${who} · ${secTxt}`;
+    meta.textContent = `${askMetaHasAudio ? `Voice note → ${pLbl}` : `${pLbl} → Hermes`}${who} · ${secTxt}`;
   }
   let stat = body.querySelector(".ask-live-stat");
   if (!stat) {
@@ -3866,7 +3867,8 @@ function applyAskResult(r, { isCont = false, hasAudio = false, voiceMeta = null,
       box.classList.add("is-err");
       if (!instant) box.classList.add("is-arriving");
     }
-    if (meta) meta.textContent = "Gagal lewat Gemini → Hermes";
+    const pLblErr = (typeof curProv !== "undefined" && curProv === "chatgpt") ? "ChatGPT" : (typeof curProv !== "undefined" && curProv === "claude") ? "Claude" : "Gemini";
+    if (meta) meta.textContent = `Gagal lewat ${pLblErr} → Hermes`;
     if (body) body.textContent = r?.error || "Tidak ada respons";
     if (!instant) playDoneChime("err", hermesReqId);
     saveAskUiState();
@@ -3895,7 +3897,8 @@ function applyAskResult(r, { isCont = false, hasAudio = false, voiceMeta = null,
   if (!viaGem && r.session_id) hermesSessionId = r.session_id;
   const secs = r.ms ? ` (${(r.ms / 1000).toFixed(1).replace(".", ",")}d)` : "";
   const sess = ((!viaGem && hermesSessionId) || (viaGem && hermesConvoMsgs.length)) ? " · sesi aktif" : "";
-  if (meta) meta.textContent = (viaGem ? "Gemini → Hermes" : "Hermes") + secs + sess;
+  const pLblRes = (typeof curProv !== "undefined" && curProv === "chatgpt") ? "ChatGPT" : (typeof curProv !== "undefined" && curProv === "claude") ? "Claude" : "Gemini";
+  if (meta) meta.textContent = (viaGem ? `${pLblRes} → Hermes` : "Hermes") + secs + sess;
   if (box && !instant) {
     box.classList.remove("is-arriving");
     void box.offsetWidth;
@@ -5248,11 +5251,12 @@ async function onChatsClick(ev) {
       if (chatSheet.acct === acct) drawChats();
       if (serverDown) break;
     }
+    const pLblDel = prov === "chatgpt" ? "ChatGPT" : (prov === "claude" ? "Claude" : "Gemini");
     const d = chatSheet.del;
     toast(serverDown ? "Gagal: server bridge mati"
       : d.fail ? `${d.done} terhapus, ${d.fail} gagal`
       : d.protected ? `${d.done} terhapus, ${d.protected} sedang dipakai dilindungi`
-      : `${d.done} chat terhapus dari Gemini`);
+      : `${d.done} chat terhapus dari ${pLblDel}`);
     chatSheet.del = null;
     chatSheet.busy = false;
     if (chatSheet.acct === acct) drawChats();
@@ -5731,6 +5735,11 @@ function applyProviderTab(prov) {
     : activeProvider === "claude"
       ? `Hermes ↔ Claude · ${engName}`
       : `Hermes ↔ Gemini · ${engName}`;
+  const hq = $("#hermesQ");
+  if (hq && !hq.value) {
+    const pLblQ = activeProvider === "chatgpt" ? "ChatGPT" : (activeProvider === "claude" ? "Claude" : "Gemini");
+    hq.placeholder = `Tanya ${pLblQ} (bisa ke Hermes)…`;
+  }
   lastGptAcctsKey = "";
   if (changed && state) { try { render(); } catch (_) {} }
   renderGptPanel();
