@@ -1875,11 +1875,20 @@ function render() {
   }
 
   const log = $("#log");
-  const logSig = JSON.stringify(s.activity.map((e) => [e.ts, e.account, e.provider, e.ok, e.tools, e.secs, e.kind, e.note]));
+  const curProv = typeof activeProvider === "string" ? activeProvider : "gemini";
+  const filteredAct = (s.activity || []).filter((e) => {
+    const rawP = String(e.provider || (e.kind === "hermes-mcp" ? "mcp" : "gemini")).toLowerCase();
+    const p = rawP.includes("gpt") ? "chatgpt" : rawP.includes("claude") ? "claude" : rawP === "mcp" ? "mcp" : "gemini";
+    if (curProv === "chatgpt") return p === "chatgpt";
+    if (curProv === "claude") return p === "claude";
+    return p === "gemini" || p === "mcp";
+  });
+  const logSig = curProv + "::" + JSON.stringify(filteredAct.map((e) => [e.ts, e.account, e.provider, e.ok, e.tools, e.secs, e.kind, e.note]));
   if (log.dataset.sig !== logSig) {
     log.dataset.sig = logSig;
-    log.innerHTML = s.activity.length ? "" : '<li class="empty">Belum ada aktivitas</li>';
-    for (const e of s.activity) {
+    const provTitle = curProv === "chatgpt" ? "ChatGPT" : curProv === "claude" ? "Claude" : "Gemini";
+    log.innerHTML = filteredAct.length ? "" : `<li class="empty">Belum ada aktivitas ${provTitle}</li>`;
+    for (const e of filteredAct) {
       const li = document.createElement("li");
       if (!e.ok) li.className = "fail";
       const rawProv = String(e.provider || (e.kind === "hermes-mcp" ? "mcp" : "gemini")).toLowerCase();
@@ -5197,9 +5206,9 @@ document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && chatSh
       const txt = (li.innerText || li.textContent || "").toLowerCase();
       let okKind = true;
       const prov = li.dataset.prov || "";
-      if (logFilter === "gemini" || logFilter === "chatgpt" || logFilter === "claude") okKind = prov === logFilter;
-      else if (logFilter === "err") okKind = li.classList.contains("fail") || /err|gagal|timeout|limit|fail|blokir/i.test(txt);
+      if (logFilter === "err") okKind = li.classList.contains("fail") || /err|gagal|timeout|limit|fail|blokir/i.test(txt);
       else if (logFilter === "tool") okKind = prov === "mcp" || /tool|hermes-mcp|gwb_/i.test(txt);
+      else if (logFilter === "chat") okKind = /\bok\b|baru|lanjut|chat/i.test(txt) && prov !== "mcp";
       const okSearch = !q || txt.includes(q);
       li.style.display = (okKind && okSearch) ? "" : "none";
     });
@@ -5547,6 +5556,9 @@ function applyProviderTab(prov) {
   if (panel) panel.hidden = activeProvider !== "chatgpt";
   const claudePanel = $("#claudePanel");
   if (claudePanel) claudePanel.hidden = activeProvider !== "claude";
+  if (changed && typeof state === "object" && state) {
+    try { render(); } catch (_) {}
+  }
   const logoBtn = $("#logoBtn");
   const logoImg = $("#logoBtn img.logo");
   const setLogoImgs = (src) => {
