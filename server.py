@@ -1518,7 +1518,12 @@ async def status():
     lan_ip = lan_ips[0] if lan_ips else None
     eng = active_engine()
     wv_workers, ram_mb = _wv_runtime_metrics(eng)
+    try:
+        ui_rev = sum(int((HERE / "extension" / fn).stat().st_mtime) for fn in ("popup.html", "popup.css", "popup.js") if (HERE / "extension" / fn).exists())
+    except Exception:
+        ui_rev = 0
     return {"ok": True, "extension_online": ext_online(),
+            "ui_rev": ui_rev,
             "engine": "webview2" if eng is not None else "brave",
             "engine_mode": str(S.settings.get("engine_mode", "webview2")),
             "webview2_available": ENGINE is not None,

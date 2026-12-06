@@ -1952,6 +1952,10 @@ async function refresh() {
   fastPollTimer = 0;
   try { state = await api("/status"); } catch (_) { state = null; }
   if (state) {
+    if (state.ui_rev) {
+      if (!window.__gwbUiRev) window.__gwbUiRev = state.ui_rev;
+      else if (window.__gwbUiRev !== state.ui_rev) { location.reload(); return; }
+    }
     const mtE = $("#mtEngine"), mtJ = $("#mtJobs"), mtR = $("#mtRam");
     if (mtE) mtE.textContent = state.engine === "webview2" ? "WebView2" : "Brave CDP";
     const gptBusy = (state.gpt?.accounts || []).filter((a) => a.busy).length;
