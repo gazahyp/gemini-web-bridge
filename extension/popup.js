@@ -6879,30 +6879,35 @@ function playUiSound(kind = "tap") {
     if (!AC) return;
     const ctx = window.__gwbUiAc || (window.__gwbUiAc = new AC());
     if (ctx.state === "suspended") ctx.resume().catch(() => {});
-    const now = ctx.currentTime;
-    const playTone = (f0, f1, dur, gainPeak, type = "sine", delay = 0) => {
+    const t0 = ctx.currentTime + 0.005;
+    const lpf = ctx.createBiquadFilter();
+    lpf.type = "lowpass";
+    lpf.frequency.setValueAtTime(kind === "logo" ? 3600 : 2400, t0);
+    lpf.connect(ctx.destination);
+    const softNote = (freq, dur, vol, delay = 0) => {
+      const s = t0 + delay;
       const o = ctx.createOscillator(), g = ctx.createGain();
-      o.type = type;
-      o.frequency.setValueAtTime(f0, now + delay);
-      o.frequency.exponentialRampToValueAtTime(Math.max(40, f1), now + delay + dur);
-      g.gain.setValueAtTime(0.0001, now + delay);
-      g.gain.exponentialRampToValueAtTime(gainPeak, now + delay + 0.008);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
-      o.connect(g);
-      g.connect(ctx.destination);
-      o.start(now + delay);
-      o.stop(now + delay + dur + 0.01);
+      o.type = "sine";
+      o.frequency.setValueAtTime(freq, s);
+      g.gain.setValueAtTime(0.0001, s);
+      g.gain.linearRampToValueAtTime(vol, s + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, s + dur);
+      o.connect(g); g.connect(lpf);
+      o.start(s); o.stop(s + dur + 0.015);
     };
     if (kind === "logo") {
-      playTone(523.25, 587.33, 0.14, 0.055, "triangle", 0);
-      playTone(659.25, 783.99, 0.16, 0.05, "sine", 0.055);
-      playTone(1046.5, 1174.66, 0.22, 0.038, "sine", 0.11);
+      softNote(523.25, 0.22, 0.045, 0);
+      softNote(659.25, 0.26, 0.04, 0.05);
+      softNote(783.99, 0.30, 0.035, 0.10);
+      softNote(1046.50, 0.34, 0.025, 0.15);
     } else if (kind === "tab") {
-      playTone(480, 720, 0.065, 0.04, "triangle", 0);
+      softNote(659.25, 0.045, 0.022, 0);
+      softNote(880.00, 0.055, 0.018, 0.022);
     } else if (kind === "toggle") {
-      playTone(420, 640, 0.055, 0.038, "sine", 0);
+      softNote(587.33, 0.036, 0.022, 0);
+      softNote(783.99, 0.045, 0.018, 0.018);
     } else {
-      playTone(660, 330, 0.045, 0.036, "triangle", 0);
+      softNote(987.77, 0.026, 0.018, 0);
     }
   } catch (_) {}
 }
