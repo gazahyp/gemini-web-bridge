@@ -6988,7 +6988,12 @@ document.addEventListener("pointerdown", (ev) => {
     const vTop = window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
     const vH = window.innerHeight || document.documentElement.clientHeight || 650;
     const vBot = vTop + vH;
-    const pad = Math.min(60, vH * 0.09);
+    const docH = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight, vBot);
+    const pad = Math.min(56, vH * 0.085);
+    const topPad = pad * Math.min(1, vTop / 45);
+    const botPad = pad * Math.min(1, Math.max(0, docH - vBot) / 45);
+    const effTop = vTop + topPad;
+    const effBot = vBot - botPad;
     let needMore = false;
     items.forEach((el) => {
       el.classList.add("scroll-item");
@@ -7000,8 +7005,8 @@ document.addEventListener("pointerdown", (ev) => {
       }
       const top = layoutTop(el);
       const bot = top + h;
-      const visPx = Math.min(bot - (vTop + pad), (vBot - pad) - top, h);
-      const span = Math.min(180, Math.max(95, h * 0.5));
+      const visPx = Math.min(bot - effTop, effBot - top, h);
+      const span = Math.min(165, Math.max(85, h * 0.45));
       const target = Math.max(0, Math.min(1, visPx / span));
       const edgeDir = (top + h * 0.5) < (vTop + vH * 0.5) ? -1 : 1;
       if (typeof el.__srVal !== "number") el.__srVal = target;
@@ -7018,8 +7023,8 @@ document.addEventListener("pointerdown", (ev) => {
         el.style.transform = "";
       } else {
         const ease = 1 - Math.pow(1 - p, 2.4);
-        const yOff = (1 - ease) * 28 * edgeDir;
-        const sc = 0.90 + 0.10 * ease;
+        const yOff = (bot >= docH - 40 && edgeDir > 0) ? 0 : (1 - ease) * 26 * edgeDir;
+        const sc = 0.91 + 0.09 * ease;
         el.style.opacity = ease.toFixed(3);
         el.style.transform = `translate3d(0, ${yOff.toFixed(2)}px, 0) scale(${sc.toFixed(4)})`;
       }
