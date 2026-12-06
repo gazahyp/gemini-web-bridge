@@ -890,7 +890,7 @@ def ask_hermes(question: str, session_id: str = "", cwd: str = "", timeout_s: in
     t0 = time.perf_counter()
     key = req_id or f"hq-{int(t0 * 1000)}"
     try:
-        timeout = max(15, min(240, int(timeout_s or 120)))
+        timeout = max(15, min(420, int(timeout_s or 180)))
         work_dir = _norm_path(cwd) if cwd else _get_term_cwd()
         if not work_dir.is_dir():
             work_dir = Path.home()

@@ -3498,14 +3498,15 @@ def _humanize_tool_summary(delta: list[dict]) -> tuple[str, bool]:
                     v_str = ", ".join(f"{sk}={sv}" for sk, sv in v.items() if sv not in (None, ""))
                 else:
                     v_str = str(v)
-                lines.append(f"- {k}: {v_str[:600]}")
+                cap_v = 8000 if k in ("content", "stdout", "text") else 900
+                lines.append(f"- {k}: {v_str[:cap_v]}")
             if lines:
                 sections.append("\n".join(lines))
             elif obj.get("error"):
                 sections.append(f"- error: {obj['error']}")
         else:
             sections.append(str(obj)[:3000])
-    return "\n\n".join(sections)[:5500].strip(), has_err
+    return "\n\n".join(sections)[:14000].strip(), has_err
 
 
 async def _run_internal_tool_loop(
@@ -4341,7 +4342,7 @@ TOOL_REFUSAL_PAT = re.compile(
     r"(?:saya |aku |kami )?(?:tidak|nggak|ndak|gak|tak|belum) (?:bisa|dapat|mampu|memungkinkan) (?:terhubung|terkoneksi|tersambung|mengakses|melihat|membuka|menjalankan|mengecek|memeriksa|mengontrol|mengendalikan|membuat|mengubah|mengedit|menghapus|menyimpan|membaca|menulis|memindai|mengambil)\s+"
     r"(?:\w+\s+){0,4}(?:komputer|laptop|leptop|pc\w*|perangkat\w*|device\w*|spesifikasi|spek|sistem|terminal|perintah|command|cmd|powershell|file|folder|direktori|aplikasi|program|browser|notepad|volume|layar|cuaca|jaringan|obsidian|vault|baterai|ram|cpu|gpu|disk|ssd|hardware|secara langsung|secara lokal)|"
     r"tidak tersedia di (?:lingkungan|sesi|chat) ini|tidak ada (?:tool|alat|akses)\b[\s\S]{0,60}\b(?:lokal|filesystem|sistem file|di lingkungan ini)|tidak dapat dilakukan dari (?:sini|chat|browser|web)|(?:hasil|output) tool[\s\S]{0,50}(?:tidak muncul|tidak tersedia|belum muncul|kosong|tidak ada)|belum (?:terkonfirmasi|dicek|tersedia|dijalankan) secara live|(?:hanya|cuma) (?:beroperasi|berjalan|tersedia|bekerja) di (?:browser|web|cloud|server)|terisolasi di (?:web|browser|chat|cloud|sandbox)|"
-    r"(?:don't|do not|cannot|can't|unable to|not able to|no) (?:have (?:direct |local )?access to|access|open|run|execute|create|edit|save|control|interact with|connect to|inspect|read|scan|query)\s+"
+    r"(?:don't|do not|cannot|can't|unable to|not able to|no) (?:have (?:(?:direct|local|execution|file|shell|tool)\s+)*access to|access|open|run|execute|create|edit|save|control|interact with|connect to|inspect|read|scan|query)\s+"
     r"(?:\w+\s+){0,4}(?:local|pc|computer|laptop|system|terminal|filesystem|commands?|scripts?|shell|files?|folders?|directories|apps?|programs?|volume|screen|environment|tools?|hardware|device|specs?|specifications|battery|processes|registry)|"
     r"(?:jatah|kuota|budget|limit|batas)\s+(?:pemanggilan\s+|eksekusi\s+|penggunaan\s+|pemakaian\s+)?tool(?:\s+pc|\s+lokal)?[^\n.]{0,60}(?:habis|terkunci|penuh|kosong|0\s*(?:sisa|remaining)|exhausted|depleted|locked)|"
     r"tool.*(?:quota|budget).*(?:exhausted|0 remaining|locked|depleted)|"
