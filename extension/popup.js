@@ -1187,45 +1187,49 @@ async function doApplyUpdate() {
   }
 
   let tries = 0;
+  let pollTimer = 0;
+  let stopped = false;
+  const stopPoll = () => { stopped = true; clearTimeout(pollTimer); };
   const finishAndReload = () => {
+    stopPoll();
     updatingNow = false;
     updateRestartingDown = false;
     updateDoneHold = true;
     renderUpdate({ ...(state?.update || updateLocalStage || {}), progress: 100 });
     setTimeout(async () => {
       try { sessionStorage.setItem("gwb_soft_reload", "1"); } catch (_) {}
-      for (let w = 0; w < 8; w++) {
+      for (let w = 0; w < 12; w++) {
         try {
           const hr = await fetch(`${BASE}/health`, { cache: "no-store" });
           if (hr.ok) break;
         } catch (_) {}
-        await new Promise((r) => setTimeout(r, 350));
+        await new Promise((r) => setTimeout(r, 300));
       }
       location.reload();
-    }, 650);
+    }, 550);
   };
-  const poll = setInterval(async () => {
+  const stepPoll = async () => {
+    if (stopped) return;
     tries++;
     try {
-      const res = await fetch(`${BASE}/status`, { cache: "no-store" });
+      const res = await fetch(`${BASE}/update/status`, { cache: "no-store" });
       if (!res.ok) throw new Error("not ok");
-      const st = await res.json();
-      state = st;
-      const u = st?.update || {};
+      const data = await res.json();
+      const u = data?.update || {};
       if (u.applying) {
-        updateLocalStage = u;
-        renderUpdate(u);
+        const prevP = Number(updateLocalStage?.progress || 0);
+        updateLocalStage = { ...u, progress: Math.max(prevP, Number(u.progress || 0)) };
+        renderUpdate(updateLocalStage);
       } else if (updateRestartingDown) {
-        clearInterval(poll);
         return finishAndReload();
       } else if (u.phase === "error" || u.error) {
-        clearInterval(poll);
+        stopPoll();
         updatingNow = false;
         updateLocalStage = u;
         toast("Gagal update: " + (u.error || "error"));
         renderUpdate(u);
+        return;
       } else if (tries > 4 && !u.applying) {
-        clearInterval(poll);
         return finishAndReload();
       }
     } catch (_) {
@@ -1234,18 +1238,21 @@ async function doApplyUpdate() {
         ...(updateLocalStage || state?.update || {}),
         applying: true,
         phase: "restarting",
-        progress: 96,
+        progress: Math.max(96, Number(updateLocalStage?.progress || 0)),
         stage: "Menyalin berkas & menyambung kembali ke bridge…",
       };
       setConnPill("memulai ulang…", "warn", "Sedang memasang pembaruan & memulai ulang");
       renderUpdate(updateLocalStage);
     }
-    if (tries > 120) {
-      clearInterval(poll);
+    if (tries > 180) {
+      stopPoll();
       updatingNow = false;
       renderUpdate({ ...(updateLocalStage || {}), phase: "error", error: "Waktu tunggu restart habis, silakan cek ulang." });
+      return;
     }
-  }, 450);
+    pollTimer = setTimeout(stepPoll, 250);
+  };
+  pollTimer = setTimeout(stepPoll, 220);
 }
 
 function setConnPill(text, cls = "", tip = "Klik untuk ganti status atau engine") {
@@ -5070,13 +5077,13 @@ function drawChats() {
     <div class="cs-head">
       <div class="cs-title"><span class="cs-badge">${icon("chat")}</span><div><b>Sesi ${provLabel}</b><small>${esc(name)} · ${loading ? "memuat…" : `${chatSheet.chats.length} chat${nBridge ? ` · ${nBridge} bridge` : ""}${nInUse ? ` · ${nInUse} dipakai` : ""}`}</small></div></div>
       <div class="cs-head-acts">
-        <button class="cs-ghost sm" data-cs="new-chat" data-tip="Buka chat baru ${provLabel}" ${chatSheet.busy ? "disabled" : ""}>+ Baru</button>
+        <button class="cs-pill-btn" data-cs="new-chat" data-tip="Buka chat baru ${provLabel}" ${chatSheet.busy ? "disabled" : ""}>+ Baru</button>
         <button class="cs-x" data-cs="close" data-tip="Tutup">${icon("x")}</button>
       </div>
     </div>
     <div class="cs-tools">
       <input id="csSearch" placeholder="Cari judul chat…" value="${esc(chatSheet.q)}" ${loading ? "disabled" : ""}/>
-      <button class="cs-ghost" data-cs="sort" data-tip="Urutkan: ${chatSheet.sort === "az" ? "A-Z" : "Terbaru"}" ${loading ? "disabled" : ""}>${chatSheet.sort === "az" ? "A-Z" : "Baru"}</button>
+      <button class="cs-pill-btn" data-cs="sort" data-tip="Urutkan: ${chatSheet.sort === "az" ? "A-Z" : "Terbaru"}" ${loading ? "disabled" : ""}>${chatSheet.sort === "az" ? "A–Z" : "Terbaru"}</button>
       <button class="cs-ghost" data-cs="refresh" data-tip="Muat ulang" ${chatSheet.busy ? "disabled" : ""}>${icon("refresh", chatSheet.busy ? "spin" : "")}</button>
     </div>
     <div class="cs-filters">

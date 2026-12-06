@@ -5937,6 +5937,11 @@ async def health():
     }
 
 
+@app.get("/update/status")
+async def update_status_fast():
+    return {"ok": True, "update": updater.get_status()}
+
+
 @app.get("/ram/stats")
 async def ram_stats_get(req: Request):
     if not _is_ui_or_ext(req):

@@ -2346,8 +2346,15 @@ html:has(body.cs-lock), body.cs-lock { overflow: hidden; }
 
 
 /* delete progress */
-.cs-head-acts { display: flex; align-items: center; gap: 6px; }
-.cs-ghost.sm { padding: 4px 8px; font-size: 11px; border-radius: 9px; }
+.cs-head-acts { display: flex; align-items: center; gap: 6px; flex: none; }
+.cs-pill-btn {
+  height: 30px; padding: 0 10px; border-radius: 99px; border: 1px solid var(--line);
+  background: var(--card2); color: var(--fg); font: 600 11px/1 var(--font);
+  white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  flex: none; cursor: pointer; transition: border-color .15s, background .15s;
+}
+.cs-pill-btn:hover:not(:disabled) { border-color: var(--violet); background: rgba(255,255,255,.08); }
+.cs-pill-btn:disabled { opacity: .45; cursor: default; }
 .cs-filters { display: flex; gap: 5px; margin-bottom: 8px; flex-wrap: wrap; }
 .cs-fchip {
   border: 1px solid rgba(255,255,255,.1); border-radius: 99px; background: rgba(255,255,255,.04);

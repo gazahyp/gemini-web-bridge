@@ -308,31 +308,49 @@ def _run_apply_update():
 
         dl_url = f"https://codeload.github.com/{repo}/zip/refs/heads/{branch}"
         req = urllib.request.Request(dl_url, headers={"User-Agent": "GeminiWebBridge-Updater/1.0"})
-        t0 = time.monotonic()
         dl_bytes = 0
-        with urllib.request.urlopen(req, timeout=45) as resp, open(zip_path, "wb") as fh:
+        last_t = time.monotonic()
+        last_b = 0
+        ema_speed = 0.0
+        for dl_try in range(2):
             try:
-                dl_total = int(resp.headers.get("Content-Length") or 0)
+                dl_bytes = 0
+                last_t = time.monotonic()
+                last_b = 0
+                ema_speed = 0.0
+                with urllib.request.urlopen(req, timeout=45) as resp, open(zip_path, "wb") as fh:
+                    try:
+                        dl_total = int(resp.headers.get("Content-Length") or 0)
+                    except Exception:
+                        dl_total = 0
+                    with _LOCK:
+                        _STATE["dl_total"] = dl_total
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        dl_bytes += len(chunk)
+                        now_m = time.monotonic()
+                        dt_m = now_m - last_t
+                        if dt_m >= 0.2 or dl_bytes == dl_total:
+                            inst = (dl_bytes - last_b) / max(0.05, dt_m)
+                            ema_speed = inst if ema_speed <= 0 else (0.35 * inst + 0.65 * ema_speed)
+                            last_t = now_m
+                            last_b = dl_bytes
+                        if dl_total > 0:
+                            pct = min(68, int(5 + 63 * dl_bytes / dl_total))
+                        else:
+                            pct = min(65, int(5 + 60 * (dl_bytes / (dl_bytes + 900_000))))
+                        with _LOCK:
+                            _STATE["dl_bytes"] = dl_bytes
+                            _STATE["dl_speed"] = int(ema_speed)
+                            _STATE["progress"] = max(int(_STATE.get("progress") or 0), pct)
+                break
             except Exception:
-                dl_total = 0
-            with _LOCK:
-                _STATE["dl_total"] = dl_total
-            while True:
-                chunk = resp.read(32768)
-                if not chunk:
-                    break
-                fh.write(chunk)
-                dl_bytes += len(chunk)
-                elapsed = max(0.05, time.monotonic() - t0)
-                speed = int(dl_bytes / elapsed)
-                if dl_total > 0:
-                    pct = min(68, int(5 + 63 * dl_bytes / dl_total))
-                else:
-                    pct = min(65, int(5 + 60 * (dl_bytes / (dl_bytes + 900_000))))
-                with _LOCK:
-                    _STATE["dl_bytes"] = dl_bytes
-                    _STATE["dl_speed"] = speed
-                    _STATE["progress"] = pct
+                if dl_try == 1:
+                    raise
+                time.sleep(0.8)
 
         with _LOCK:
             _STATE["phase"] = "verifying"
@@ -352,9 +370,9 @@ def _run_apply_update():
                 _STATE["progress"] = 74
             for idx, member in enumerate(members, 1):
                 zf.extract(member, extract_dir)
-                if idx == total_m or idx % 10 == 0:
+                if idx == total_m or idx % 3 == 0:
                     with _LOCK:
-                        _STATE["progress"] = 74 + int(14 * idx / total_m)
+                        _STATE["progress"] = max(int(_STATE.get("progress") or 0), 74 + int(16 * idx / total_m))
 
         roots = [p for p in extract_dir.iterdir() if p.is_dir()]
         if not roots:
