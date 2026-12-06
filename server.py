@@ -806,9 +806,9 @@ def forget_bridge_chats(acct: int, cids: list[str]):
 def save_convs():
     try:
         cutoff = time.time() - 7 * 86400
-        if len(S.convs) > 50:
-            S.convs = [c for c in S.convs if float(c.get("ts") or 0) >= cutoff][-50:]
-        crashguard.atomic_write_json(CONVS_FILE, S.convs[-50:], indent=None)
+        if len(S.convs) > 200:
+            S.convs = [c for c in S.convs if float(c.get("ts") or 0) >= cutoff][-200:]
+        crashguard.atomic_write_json(CONVS_FILE, S.convs[-200:], indent=None)
     except Exception:
         pass
 
@@ -4152,6 +4152,14 @@ def _loads_loose(s: str):
             return json.loads(cand)
         except Exception:
             pass
+    if (s.startswith("{") and s.endswith("}")) or (s.startswith("[") and s.endswith("]")):
+        try:
+            import ast
+            val = ast.literal_eval(s)
+            if isinstance(val, (dict, list)):
+                return val
+        except Exception:
+            pass
     return None
 
 
@@ -5943,6 +5951,7 @@ async def generate_resilient(
                 for fb_prov in ("gemini", other_web):
                     if _provider_ready_for_fallback(fb_prov):
                         fb_model = _fallback_model_for(fb_prov, model)
+                        S.fallback_count = int(getattr(S, "fallback_count", 0)) + 1
                         log(f"auto-fallback: {web_prov} gagal ({str(exc)[:90]}) -> pindah ke {fb_prov} ({fb_model})")
                         _push_stream_reasoning(_REQ_STREAM_SINK.get(), f"Beralih otomatis ke {fb_prov}…\n", "fallback")
                         try:
@@ -5982,6 +5991,7 @@ async def generate_resilient(
                     for fb_prov in ("chatgpt", "claude"):
                         if _provider_ready_for_fallback(fb_prov):
                             fb_model = _fallback_model_for(fb_prov, model)
+                            S.fallback_count = int(getattr(S, "fallback_count", 0)) + 1
                             log(f"auto-fallback: gemini habis percobaan -> pindah ke {fb_prov} ({fb_model})")
                             _push_stream_reasoning(_REQ_STREAM_SINK.get(), f"Beralih otomatis ke {fb_prov}…\n", "fallback")
                             try:
@@ -6061,6 +6071,8 @@ async def health():
         "ok": True,
         "extension_online": ext_online(),
         "memory_mb": eng.memory_mb() if eng is not None else 0,
+        "engine_health": eng.health_snapshot() if eng is not None and hasattr(eng, "health_snapshot") else {},
+        "fallback_count": int(getattr(S, "fallback_count", 0)),
         "crash_summary": crashguard.get_crash_summary(),
         "skills": skills_bridge.get_status(),
         "providers": {
@@ -6326,6 +6338,19 @@ def _request_reasoning_effort(body: dict) -> str | None:
     return _EFFORT_ALIASES.get(str(raw).strip().lower())
 
 
+def _apply_stop_sequences(text: str, stop_cfg) -> str:
+    if not text or not stop_cfg:
+        return text
+    stops = [stop_cfg] if isinstance(stop_cfg, str) else (list(stop_cfg) if isinstance(stop_cfg, (list, tuple)) else [])
+    cut_at = None
+    for s in stops:
+        if isinstance(s, str) and s:
+            idx = text.find(s)
+            if idx >= 0 and (cut_at is None or idx < cut_at):
+                cut_at = idx
+    return text[:cut_at] if cut_at is not None else text
+
+
 async def _chat(body: dict, model: str, req: Request | None = None):
     model = str(model or "").strip() or DEFAULT_ALIAS
     stream = bool(body.get("stream"))
@@ -6406,8 +6431,11 @@ async def _chat(body: dict, model: str, req: Request | None = None):
         finally:
             if disc_task is not None and not disc_task.done():
                 disc_task.cancel()
+        if not calls and body.get("stop"):
+            text = _apply_stop_sequences(text, body.get("stop"))
         finish = "tool_calls" if calls else "stop"
-        usage = {"prompt_tokens": 0, "completion_tokens": max(1, len(text) // 4), "total_tokens": max(1, len(text) // 4)}
+        tok_chars = len(text or "") + (len(json.dumps(calls, ensure_ascii=False)) if calls else 0)
+        usage = {"prompt_tokens": 0, "completion_tokens": max(1, tok_chars // 4), "total_tokens": max(1, tok_chars // 4)}
         msg = {"role": "assistant", "content": text if (text or not calls) else None}
         if calls:
             msg["tool_calls"] = calls
@@ -6497,6 +6525,8 @@ async def _chat(body: dict, model: str, req: Request | None = None):
                 task.cancel()
             _REQ_STREAM_SINK.reset(tok)
 
+        if not calls and body.get("stop"):
+            text = _apply_stop_sequences(text, body.get("stop"))
         finish = "tool_calls" if calls else "stop"
         tok_chars = len(text or "") + (len(json.dumps(calls, ensure_ascii=False)) if calls else 0)
         usage = {"prompt_tokens": 0, "completion_tokens": max(1, tok_chars // 4), "total_tokens": max(1, tok_chars // 4)}

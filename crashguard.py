@@ -107,6 +107,13 @@ def _valid_json(p: Path) -> bool:
 def repair_json_files(names=GUARDED) -> list[dict]:
     """Cek file JSON penting; pulihkan dari .bak / .tmp kalau rusak. Return daftar perbaikan."""
     fixed = []
+    now = time.time()
+    for stale_tmp in HERE.glob("*.tmp"):
+        try:
+            if now - stale_tmp.stat().st_mtime > 60.0 and stale_tmp.stem not in names:
+                stale_tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
     for n in names:
         p = HERE / n
         tmp = p.with_name(p.name + ".tmp")
@@ -165,7 +172,7 @@ def _load_history() -> dict:
 
 
 def _save_history(h: dict) -> None:
-    h["events"] = h.get("events", [])[-30:]
+    h["events"] = h.get("events", [])[-50:]
     atomic_write_json(HISTORY, h)
 
 
@@ -278,7 +285,18 @@ def mark_clean_exit(why: str = "keluar normal") -> None:
     """Tandai keluar normal (menu Keluar, shutdown Windows normal, setup/uninstall)."""
     if not _started:
         return
-    _write_state(state="stopped", clean=True, exit_reason=why, stopped=time.time())
+    with _lock:
+        _state.update(state="stopped", clean=True, exit_reason=why, stopped=time.time())
+        try:
+            atomic_write_json(RUNSTATE, dict(_state), indent=1, keep_bak=False)
+        except Exception:
+            pass
+    try:
+        h = _load_history()
+        h["clean_exits"] = int(h.get("clean_exits") or 0) + 1
+        _save_history(h)
+    except Exception:
+        pass
 
 
 def ack() -> None:

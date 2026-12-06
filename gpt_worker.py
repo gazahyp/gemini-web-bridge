@@ -150,6 +150,11 @@ class GptSlotWorker:
         self._pending: dict[str, tuple[threading.Event, dict]] = {}
         self._pending_lock = threading.Lock()
         self._run_lock = threading.Lock()
+        self._eval_sem = threading.Semaphore(4)
+        self.started_at = time.time()
+        self.jobs_ok = 0
+        self.jobs_fail = 0
+        self.last_error = ""
         self._api = _WorkerApi(self)
 
     def complete_pending(self, job_id: str, payload_json: str):
@@ -220,12 +225,14 @@ class GptSlotWorker:
         with self._pending_lock:
             self._pending[jid] = (ev, box)
         try:
-            self._inject()
-            payload = json.dumps(msg, ensure_ascii=False)
-            try:
-                ok = self.win.evaluate_js(f"window.__gwbWvHandle && window.__gwbWvHandle({payload})")
-            except Exception as e:
-                return {"ok": False, "error": f"gagal panggil script {PROV['label']}: {e}"}
+            with self._eval_sem:
+                self._inject()
+                payload = json.dumps(msg, ensure_ascii=False)
+                try:
+                    ok = self.win.evaluate_js(f"window.__gwbWvHandle && window.__gwbWvHandle({payload})")
+                except Exception as e:
+                    self.last_error = str(e)[:120]
+                    return {"ok": False, "error": f"gagal panggil script {PROV['label']}: {e}"}
             if not ok:
                 return {"ok": False, "error": f"script {PROV['label']} tidak aktif"}
             if not ev.wait(timeout=timeout):
@@ -233,14 +240,40 @@ class GptSlotWorker:
                     self.win.evaluate_js("window.__gwbWvHandle && window.__gwbWvHandle({type:'GWB_STOP'})")
                 except Exception:
                     pass
-                return {"ok": False, "error": f"timeout menunggu {PROV['label']}"}
-            return box.get("data") or {"ok": False, "error": "hasil kosong"}
+                self.jobs_fail += 1
+                self.last_error = f"timeout menunggu {PROV['label']}"
+                return {"ok": False, "error": self.last_error}
+            res = box.get("data") or {"ok": False, "error": "hasil kosong"}
+            if res.get("ok"):
+                self.jobs_ok += 1
+            else:
+                self.jobs_fail += 1
+                self.last_error = str(res.get("error") or "")[:120]
+            return res
         finally:
             with self._pending_lock:
                 self._pending.pop(jid, None)
 
     def handle_cmd(self, body: dict) -> dict:
         cmd = body.get("cmd")
+        if cmd == "ping":
+            return {
+                "ok": True,
+                "ready": self.loaded.is_set() and self.started.is_set(),
+                "shown": self.want_show,
+                "uptime_s": round(time.time() - self.started_at, 1),
+                "jobs_ok": self.jobs_ok,
+                "jobs_fail": self.jobs_fail,
+                "last_error": self.last_error,
+            }
+        if cmd == "reload":
+            try:
+                self.loaded.clear()
+                if self.win is not None:
+                    self.win.load_url(PROV["url"])
+                return {"ok": True}
+            except Exception as e:
+                return {"ok": False, "error": str(e)}
         if cmd == "show":
             self.want_show = True
             self.started.wait(timeout=15)
@@ -388,7 +421,11 @@ class GptSlotWorker:
                         "slot": worker.slot,
                         "provider": PROV["label"].lower(),
                         "shown": worker.want_show,
-                        "ready": worker.ready_ev.is_set(),
+                        "ready": worker.loaded.is_set() and worker.started.is_set(),
+                        "uptime_s": round(time.time() - worker.started_at, 1),
+                        "jobs_ok": worker.jobs_ok,
+                        "jobs_fail": worker.jobs_fail,
+                        "last_error": worker.last_error,
                     }, ensure_ascii=False).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
@@ -481,6 +518,7 @@ def main():
                             ("AreDefaultScriptDialogsEnabled", False),
                             ("IsBuiltInErrorPageEnabled", False),
                             ("IsPinchZoomEnabled", False),
+                            ("AreBrowserAcceleratorKeysEnabled", False),
                         ):
                             try:
                                 setattr(st, prop, val)

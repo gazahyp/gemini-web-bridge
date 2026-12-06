@@ -976,6 +976,7 @@ class WebViewEngine:
                 if cmd_name != "quit":
                     self.drop_gpt_slot(acct, provider=provider)
                 if attempt == 0 and cmd_name not in ("quit", "trim") and isinstance(e, (ConnectionRefusedError, ConnectionResetError, OSError)) and "timed out" not in str(e).lower():
+                    self.worker_respawns = int(getattr(self, "worker_respawns", 0)) + 1
                     continue
                 return {"ok": False, "error": str(e)}
         return {"ok": False, "error": "worker tidak merespons"}
@@ -1390,6 +1391,18 @@ class WebViewEngine:
         if acct is not None and "authuser=" not in url:
             out.append(url + ("&" if "?" in url else "?") + f"authuser={acct}")
         return out
+
+    def health_snapshot(self) -> dict:
+        return {
+            "gemini_workers": len(self.workers),
+            "gpt_workers": len(self.gpt_procs),
+            "claude_workers": len(self.claude_procs),
+            "busy_gemini": len(self.busy_accts),
+            "busy_gpt": len(self.gpt_busy_accts),
+            "busy_claude": len(self.claude_busy_accts),
+            "respawns": int(getattr(self, "worker_respawns", 0)),
+            "memory_mb": self.memory_mb(),
+        }
 
     def memory_mb(self) -> float:
         now = time.time()
@@ -1849,6 +1862,8 @@ class WebViewEngine:
 
     def refresh_expired_quotas(self):
         """Background check: refresh quotas for any slot whose reset time has passed or is missing."""
+        if getattr(self, "_quota_refreshing", False):
+            return
         if (
             self.sleeping
             or self.quitting
@@ -1860,6 +1875,13 @@ class WebViewEngine:
             or not self.server.S.google_accounts
         ):
             return
+        self._quota_refreshing = True
+        try:
+            self._refresh_expired_quotas_inner()
+        finally:
+            self._quota_refreshing = False
+
+    def _refresh_expired_quotas_inner(self):
         now = time.time()
         slots = [int(a) for a in (self.server.slots() or [])]
         need: list[int] = []
@@ -2152,7 +2174,9 @@ class WebViewEngine:
                                 self._trim_idle_workers(None)
                                 freed = trim_process_ws(include_wv2=True)
                                 self.server._record_ram_trim(cur_mb, max(0.0, cur_mb - freed))
-                                self.log(f"wvengine: watchdog hemat RAM aktif ({cur_mb:.0f} MB, batas {lim_mb} MB / sys_low={sys_low})")
+                                if freed > 1.0 or (now - getattr(self, "_last_watchdog_log_ts", 0.0) > 180.0):
+                                    self._last_watchdog_log_ts = now
+                                    self.log(f"wvengine: watchdog hemat RAM aktif ({cur_mb:.0f} MB, batas {lim_mb} MB / sys_low={sys_low})")
                         except Exception:
                             pass
                 else:

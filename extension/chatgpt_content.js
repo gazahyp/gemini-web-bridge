@@ -732,6 +732,14 @@
           tr(`mengetik (${curText.length} karakter) src=${lastEl ? (lastEl.tagName + "." + String(lastEl.className || "").slice(0, 40)) : "tail"}`);
         }
       } else if ((lastEl || curText.length > 0) && !stopBtn && (curText.length > 0 || sawStreaming)) {
+        const contBtn = Array.from(document.querySelectorAll("button")).find((b) => isVisible(b) && /^(?:Continue generating|Lanjutkan(?: membuat)?)$/i.test((b.innerText || "").trim()));
+        if (contBtn) {
+          realClick(contBtn);
+          stableTicks = 0;
+          lastOutputAt = Date.now();
+          await sleep(300);
+          continue;
+        }
         const isWaitStub = /^(?:analyzing|reading|thinking|membaca)/i.test(curText.trim()) && curText.trim().length < 55;
         stableTicks++;
         if (stableTicks >= (isWaitStub ? 14 : 2)) {
@@ -741,6 +749,9 @@
               await sleep(200);
               finalText = extractAssistantText(lastEl);
             }
+          }
+          if (finalText && finalText.length < 320 && /(?:too many requests|you've reached (?:our|your) (?:usage )?limit|try again later|terlalu banyak permintaan)/i.test(finalText)) {
+            return { ok: false, limited: true, error: finalText.trim() };
           }
           const media = lastEl ? await extractMedia(lastEl) : [];
           return {

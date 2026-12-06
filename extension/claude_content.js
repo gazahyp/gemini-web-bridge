@@ -633,8 +633,8 @@
               finalText = extractAssistantText(lastEl);
             }
           }
-          if (!finalText) {
-            const lim = limitBanner();
+          if (!finalText || (finalText.length < 320 && /(?:message limit|rate limit|usage limit|limit reached|exceeded.*limit)/i.test(finalText))) {
+            const lim = limitBanner() || finalText;
             if (lim) return { ok: false, limited: true, error: `Claude limit: ${lim}` };
           }
           return { ok: true, text: finalText, thinking: sentThought, chatUrl: location.href.split("?")[0], media: extractMedia(lastEl) };

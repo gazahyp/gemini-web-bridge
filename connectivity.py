@@ -27,6 +27,14 @@ def _latency_grade(ms: int | None, ok: bool) -> str | None:
     return "fast" if ms < 250 else ("ok" if ms < 900 else "slow")
 
 
+def dns_resolve_ok(host: str = "gemini.google.com") -> bool:
+    """Fast DNS resolution check without opening a socket."""
+    try:
+        return bool(socket.getaddrinfo(host, 443, socket.AF_INET))
+    except OSError:
+        return False
+
+
 def probe_local_port(port: int, host: str = "127.0.0.1", timeout: float = 0.4) -> bool:
     """Fast TCP loopback check for local services."""
     try:
@@ -158,6 +166,7 @@ def probe_network(force: bool = False, max_age: float = 20.0) -> dict[str, Any]:
     now = time.time()
     res = {
         "checked_at": now,
+        "checked_iso": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now)),
         "internet": _merge_probe_meta("internet", inet, prev_snap.get("internet"), now),
         "gemini": _merge_probe_meta("gemini", gem, prev_snap.get("gemini"), now),
         "chatgpt": _merge_probe_meta("chatgpt", gpt, prev_snap.get("chatgpt"), now),
