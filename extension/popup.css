@@ -17,7 +17,6 @@ html { scroll-behavior: smooth; }
 body {
   margin: 0 auto; width: 100%; min-width: 340px; max-width: 440px; padding: 12px; background: var(--bg); color: var(--fg);
   font: 13px/1.4 "Segoe UI", system-ui, sans-serif;
-  overflow-x: hidden;
 }
 header { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
 .logo { width: 30px; height: 30px; flex: none; }
@@ -2863,20 +2862,22 @@ body { transition: background .45s cubic-bezier(.22, 1, .36, 1); }
   0% { opacity: 0; transform: translateY(10px) scale(.975); filter: blur(2px); }
   100% { opacity: 1; transform: translateY(0) scale(1); filter: blur(0px); }
 }
-@keyframes subSlideNext {
-  0% { opacity: 0; transform: translateX(14px); }
+@keyframes subSlideIn {
+  0% { opacity: 0; transform: translateX(-6px); }
   100% { opacity: 1; transform: translateX(0); }
 }
-@keyframes subSlidePrev {
-  0% { opacity: 0; transform: translateX(-14px); }
-  100% { opacity: 1; transform: translateX(0); }
+body.prov-anim #sub {
+  animation: subSlideIn .32s cubic-bezier(.22, 1, .36, 1) both;
 }
-body.prov-anim.prov-next #sub {
-  animation: subSlideNext .36s cubic-bezier(.22, 1, .36, 1) both;
+body.prov-anim #gptPanel,
+body.prov-anim #claudePanel,
+body.prov-anim #accounts,
+body.prov-anim .toolbar,
+body.prov-anim #clientSetupCard,
+body.prov-anim #modeCard {
+  animation: provSwapIn .38s cubic-bezier(.16, 1.12, .3, 1) both;
 }
-body.prov-anim.prov-prev #sub {
-  animation: subSlidePrev .36s cubic-bezier(.22, 1, .36, 1) both;
-}
+body.prov-anim .toolbar { animation-delay: .02s; }
 .bp-nodes circle {
   animation: bootNodePulse 1.8s ease-in-out infinite;
   transform-origin: center;
@@ -3435,74 +3436,34 @@ body {
 .win-close:hover {
   transform: scale(1.08);
 }
-/* Smooth alternating left/right sequential slide when switching AI providers */
-@keyframes provSlideFromRight {
-  0% { opacity: 0; transform: translateX(64px); }
-  100% { opacity: 1; transform: translateX(0); }
+/* Directional Slide + Bounce when switching AI providers */
+@keyframes provSlideNext {
+  0% { opacity: 0; transform: translateX(38px) scale(.965); filter: blur(2px); }
+  62% { opacity: 1; transform: translateX(-6px) scale(1.012); filter: blur(0); }
+  82% { transform: translateX(2px) scale(.998); }
+  100% { opacity: 1; transform: translateX(0) scale(1); filter: blur(0); }
 }
-@keyframes provSlideFromLeft {
-  0% { opacity: 0; transform: translateX(-64px); }
-  100% { opacity: 1; transform: translateX(0); }
+@keyframes provSlidePrev {
+  0% { opacity: 0; transform: translateX(-38px) scale(.965); filter: blur(2px); }
+  62% { opacity: 1; transform: translateX(6px) scale(1.012); filter: blur(0); }
+  82% { transform: translateX(-2px) scale(.998); }
+  100% { opacity: 1; transform: translateX(0) scale(1); filter: blur(0); }
 }
-body.prov-anim #providerTabs ~ section.card:not([hidden]),
-body.prov-anim #accounts > .card,
-body.prov-anim #gptPanel:not([hidden]) > .card,
-body.prov-anim #gptPanel:not([hidden]) > .gpt-note:not([hidden]),
-body.prov-anim #gptPanel:not([hidden]) #gptAccounts > .card,
-body.prov-anim #claudePanel:not([hidden]) > .card,
-body.prov-anim #claudePanel:not([hidden]) > .claude-note:not([hidden]),
-body.prov-anim #claudePanel:not([hidden]) #claudeAccounts > .card,
-body.prov-anim #providerTabs ~ footer {
-  will-change: transform, opacity;
-  animation-duration: .72s;
-  animation-timing-function: cubic-bezier(.16, 1, .3, 1);
-  animation-fill-mode: both;
-  animation-delay: calc(var(--prov-i, 0) * 95ms);
+body.prov-anim.prov-next #gptPanel,
+body.prov-anim.prov-next #claudePanel,
+body.prov-anim.prov-next #accounts,
+body.prov-anim.prov-next .toolbar,
+body.prov-anim.prov-next #clientSetupCard,
+body.prov-anim.prov-next #modeCard {
+  animation: provSlideNext .5s cubic-bezier(.22, 1.15, .36, 1) both !important;
 }
-body.prov-anim.prov-next #providerTabs ~ section.card:not([hidden]):not(.prov-alt),
-body.prov-anim.prov-next #accounts > .card:not(.prov-alt),
-body.prov-anim.prov-next #gptPanel:not([hidden]) > .card:not(.prov-alt),
-body.prov-anim.prov-next #gptPanel:not([hidden]) > .gpt-note:not([hidden]):not(.prov-alt),
-body.prov-anim.prov-next #gptPanel:not([hidden]) #gptAccounts > .card:not(.prov-alt),
-body.prov-anim.prov-next #claudePanel:not([hidden]) > .card:not(.prov-alt),
-body.prov-anim.prov-next #claudePanel:not([hidden]) > .claude-note:not([hidden]):not(.prov-alt),
-body.prov-anim.prov-next #claudePanel:not([hidden]) #claudeAccounts > .card:not(.prov-alt),
-body.prov-anim.prov-next #providerTabs ~ footer:not(.prov-alt),
-body.prov-anim.prov-prev #providerTabs ~ section.card:not([hidden]).prov-alt,
-body.prov-anim.prov-prev #accounts > .card.prov-alt,
-body.prov-anim.prov-prev #gptPanel:not([hidden]) > .card.prov-alt,
-body.prov-anim.prov-prev #gptPanel:not([hidden]) > .gpt-note:not([hidden]).prov-alt,
-body.prov-anim.prov-prev #gptPanel:not([hidden]) #gptAccounts > .card.prov-alt,
-body.prov-anim.prov-prev #claudePanel:not([hidden]) > .card.prov-alt,
-body.prov-anim.prov-prev #claudePanel:not([hidden]) > .claude-note:not([hidden]).prov-alt,
-body.prov-anim.prov-prev #claudePanel:not([hidden]) #claudeAccounts > .card.prov-alt,
-body.prov-anim.prov-prev #providerTabs ~ footer.prov-alt {
-  animation-name: provSlideFromRight;
-}
-body.prov-anim.prov-next #providerTabs ~ section.card:not([hidden]).prov-alt,
-body.prov-anim.prov-next #accounts > .card.prov-alt,
-body.prov-anim.prov-next #gptPanel:not([hidden]) > .card.prov-alt,
-body.prov-anim.prov-next #gptPanel:not([hidden]) > .gpt-note:not([hidden]).prov-alt,
-body.prov-anim.prov-next #gptPanel:not([hidden]) #gptAccounts > .card.prov-alt,
-body.prov-anim.prov-next #claudePanel:not([hidden]) > .card.prov-alt,
-body.prov-anim.prov-next #claudePanel:not([hidden]) > .claude-note:not([hidden]).prov-alt,
-body.prov-anim.prov-next #claudePanel:not([hidden]) #claudeAccounts > .card.prov-alt,
-body.prov-anim.prov-next #providerTabs ~ footer.prov-alt,
-body.prov-anim.prov-prev #providerTabs ~ section.card:not([hidden]):not(.prov-alt),
-body.prov-anim.prov-prev #accounts > .card:not(.prov-alt),
-body.prov-anim.prov-prev #gptPanel:not([hidden]) > .card:not(.prov-alt),
-body.prov-anim.prov-prev #gptPanel:not([hidden]) > .gpt-note:not([hidden]):not(.prov-alt),
-body.prov-anim.prov-prev #gptPanel:not([hidden]) #gptAccounts > .card:not(.prov-alt),
-body.prov-anim.prov-prev #claudePanel:not([hidden]) > .card:not(.prov-alt),
-body.prov-anim.prov-prev #claudePanel:not([hidden]) > .claude-note:not([hidden]):not(.prov-alt),
-body.prov-anim.prov-prev #claudePanel:not([hidden]) #claudeAccounts > .card:not(.prov-alt),
-body.prov-anim.prov-prev #providerTabs ~ footer:not(.prov-alt) {
-  animation-name: provSlideFromLeft;
-}
-
-/* Scroll-driven reveal: GPU hint while animating */
-body:not(.prov-anim) .scroll-item {
-  will-change: transform, opacity;
+body.prov-anim.prov-prev #gptPanel,
+body.prov-anim.prov-prev #claudePanel,
+body.prov-anim.prov-prev #accounts,
+body.prov-anim.prov-prev .toolbar,
+body.prov-anim.prov-prev #clientSetupCard,
+body.prov-anim.prov-prev #modeCard {
+  animation: provSlidePrev .5s cubic-bezier(.22, 1.15, .36, 1) both !important;
 }
 
 /* UI/UX Polish Pack */

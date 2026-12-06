@@ -5692,30 +5692,18 @@ function applyProviderTab(prov) {
   try { localStorage.setItem("gwb_provider", activeProvider); } catch (_) {}
   document.body.classList.toggle("provider-gpt", activeProvider === "chatgpt");
   document.body.classList.toggle("provider-claude", activeProvider === "claude");
+  if (changed) {
+    const dirCls = order.indexOf(next) >= order.indexOf(prev) ? "prov-next" : "prov-prev";
+    document.body.classList.remove("prov-anim", "prov-next", "prov-prev");
+    void document.body.offsetWidth;
+    document.body.classList.add("prov-anim", dirCls);
+    clearTimeout(window.__provAnimT);
+    window.__provAnimT = setTimeout(() => document.body.classList.remove("prov-anim", "prov-next", "prov-prev"), 520);
+  }
   const panel = $("#gptPanel");
   if (panel) panel.hidden = activeProvider !== "chatgpt";
   const claudePanel = $("#claudePanel");
   if (claudePanel) claudePanel.hidden = activeProvider !== "claude";
-  if (typeof window.__refreshScrollReveal === "function") requestAnimationFrame(window.__refreshScrollReveal);
-  if (changed) {
-    const dirCls = order.indexOf(next) >= order.indexOf(prev) ? "prov-next" : "prov-prev";
-    document.body.classList.remove("prov-anim", "prov-next", "prov-prev");
-    let visIdx = 0;
-    const animSel = "#providerTabs ~ section.card, #accounts > .card, #gptPanel:not([hidden]) > .card, #gptPanel:not([hidden]) > .gpt-note, #gptPanel:not([hidden]) #gptAccounts > .card, #claudePanel:not([hidden]) > .card, #claudePanel:not([hidden]) > .claude-note, #claudePanel:not([hidden]) #claudeAccounts > .card, #providerTabs ~ footer";
-    document.querySelectorAll(animSel).forEach((el) => {
-      if (!el.hidden && getComputedStyle(el).display !== "none") {
-        el.classList.toggle("prov-alt", visIdx % 2 === 1);
-        el.style.setProperty("--prov-i", String(Math.min(visIdx++, 12)));
-      }
-    });
-    void document.body.offsetWidth;
-    document.body.classList.add("prov-anim", dirCls);
-    clearTimeout(window.__provAnimT);
-    window.__provAnimT = setTimeout(() => {
-      document.body.classList.remove("prov-anim", "prov-next", "prov-prev");
-      if (typeof window.__refreshScrollReveal === "function") window.__refreshScrollReveal();
-    }, 1900);
-  }
   if (changed && typeof state === "object" && state) {
     try { render(); } catch (_) {}
   }
@@ -6964,86 +6952,3 @@ document.addEventListener("pointerdown", (ev) => {
     setTimeout(() => btn.classList.remove("btn-pop"), 340);
   }
 });
-
-// Scroll-driven smooth appear / disappear (layout-based, zero flicker)
-(() => {
-  const sel = "#providerTabs ~ section.card, #accounts > .card, #gptPanel:not([hidden]) > .card, #gptPanel:not([hidden]) > .gpt-note, #gptPanel:not([hidden]) #gptAccounts > .card, #claudePanel:not([hidden]) > .card, #claudePanel:not([hidden]) > .claude-note, #claudePanel:not([hidden]) #claudeAccounts > .card, #providerTabs ~ footer";
-  const layoutTop = (el) => {
-    let y = 0, cur = el;
-    while (cur && cur !== document.body) { y += cur.offsetTop; cur = cur.offsetParent; }
-    return y;
-  };
-  let rafId = 0;
-  let bootReady = false;
-  setTimeout(() => { bootReady = true; schedule(); }, 950);
-  const tick = () => {
-    rafId = 0;
-    const items = document.querySelectorAll(sel);
-    if (!bootReady || document.body.classList.contains("prov-anim")) {
-      items.forEach((el) => {
-        el.style.opacity = "";
-        el.style.transform = "";
-        el.__srVal = 1;
-      });
-      return;
-    }
-    const vTop = window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
-    const vH = window.innerHeight || document.documentElement.clientHeight || 650;
-    const vBot = vTop + vH;
-    let docH = vBot;
-    const metrics = [];
-    items.forEach((el) => {
-      el.classList.add("scroll-item");
-      const h = el.offsetHeight;
-      if (el.hidden || h <= 0) {
-        el.style.opacity = "";
-        el.style.transform = "";
-        return;
-      }
-      const top = layoutTop(el);
-      const bot = top + h;
-      if (bot + 16 > docH) docH = bot + 16;
-      metrics.push({ el, h, top, bot });
-    });
-    const pad = Math.min(84, vH * 0.13);
-    const topPad = pad * Math.min(1, vTop / 60);
-    const botPad = pad * Math.min(1, Math.max(0, docH - vBot) / 90);
-    const effTop = vTop + topPad;
-    const effBot = vBot - botPad;
-    let needMore = false;
-    metrics.forEach(({ el, h, top, bot }, idx) => {
-      const visPx = Math.min(bot - effTop, effBot - top, h);
-      const span = Math.min(200, Math.max(110, h * 0.5));
-      const target = Math.max(0, Math.min(1, visPx / span));
-      if (typeof el.__srVal !== "number") el.__srVal = target;
-      const diff = target - el.__srVal;
-      if (Math.abs(diff) > 0.002) {
-        el.__srVal += diff * 0.045;
-        needMore = true;
-      } else {
-        el.__srVal = target;
-      }
-      const p = el.__srVal;
-      if (p >= 0.998) {
-        el.style.opacity = "";
-        el.style.transform = "";
-      } else {
-        const ease = 1 - Math.pow(1 - p, 2.5);
-        const xDir = (idx % 2 === 0) ? -1 : 1;
-        const xOff = (1 - ease) * 68 * xDir;
-        const sc = 0.92 + 0.08 * ease;
-        el.style.opacity = ease.toFixed(3);
-        el.style.transform = `translate3d(${xOff.toFixed(2)}px, 0, 0) scale(${sc.toFixed(4)})`;
-      }
-    });
-    if (needMore) rafId = requestAnimationFrame(tick);
-  };
-  const schedule = () => {
-    if (!rafId) rafId = requestAnimationFrame(tick);
-  };
-  window.addEventListener("scroll", schedule, { passive: true });
-  document.addEventListener("scroll", schedule, { passive: true, capture: true });
-  window.addEventListener("resize", schedule, { passive: true });
-  window.__refreshScrollReveal = schedule;
-  schedule();
-})();
