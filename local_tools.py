@@ -1034,7 +1034,7 @@ def _run_clipboard(action: str, text: str = "") -> dict[str, Any]:
             ["powershell.exe", "-NoProfile", "-Command", "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-Clipboard -Raw"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8, creationflags=NO_WINDOW,
         )
-        val = (proc.stdout or "").rstrip("\r\n")
+        val = (proc.stdout or "").lstrip("\ufeff").rstrip("\r\n")
         return {"ok": proc.returncode == 0, "text": val[:16000], "length": len(val)}
     if act == "set":
         proc = subprocess.run(
@@ -1050,6 +1050,13 @@ def _run_screenshot(filename: str = "") -> dict[str, Any]:
         from PIL import ImageGrab
         media_dir = HERE / "media"
         media_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            cutoff = time.time() - 86400
+            for old_s in media_dir.glob("screen_*.png"):
+                if old_s.is_file() and old_s.stat().st_mtime < cutoff:
+                    old_s.unlink(missing_ok=True)
+        except Exception:
+            pass
         safe = re.sub(r"[^a-zA-Z0-9._-]+", "_", (filename or "").strip()).strip("_") or f"screen_{int(time.time())}.png"
         if not safe.lower().endswith(".png"):
             safe += ".png"
@@ -1108,6 +1115,10 @@ def _run_processes(action: str = "list", name_filter: str = "", pid: int = 0, li
             pname = proc.name()
             proc.terminate()
             return {"ok": True, "killed_pid": p, "name": pname}
+        except psutil.NoSuchProcess:
+            return {"ok": False, "error": f"PID {p} sudah tidak berjalan"}
+        except psutil.AccessDenied:
+            return {"ok": False, "error": f"Akses ditolak untuk menghentikan PID {p} (butuh hak admin)"}
         except Exception as e:
             return {"ok": False, "error": str(e)[:180]}
     filt = (name_filter or "").strip().lower()

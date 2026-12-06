@@ -203,7 +203,7 @@ function toast(msg) {
 
 async function api(path, body, signal = null) {
   const opt = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
-  if (signal) opt.signal = signal;
+  opt.signal = signal || (typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined);
   const r = await fetch(BRIDGE + path, opt);
   return r.json();
 }

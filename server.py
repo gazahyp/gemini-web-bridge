@@ -688,7 +688,10 @@ def load_settings() -> dict:
 
 
 def save_settings():
-    crashguard.atomic_write_json(SETTINGS_FILE, S.settings)
+    try:
+        crashguard.atomic_write_json(SETTINGS_FILE, S.settings)
+    except Exception as e:
+        log("peringatan: gagal simpan settings:", repr(e))
 
 
 CONVS_FILE = HERE / "convs.json"
@@ -696,7 +699,7 @@ CONVS_FILE = HERE / "convs.json"
 
 def load_convs() -> list[dict]:
     data = _read_json_with_bak(CONVS_FILE)
-    return data[-50:] if isinstance(data, list) else []
+    return data[-200:] if isinstance(data, list) else []
 
 
 BRIDGE_CHATS_FILE = HERE / "bridge-chats.json"
@@ -6249,6 +6252,9 @@ def _model_list(ids):
 async def models(full: int = 0):
     # default: rotating models only; per-account models live under /a/<akun>/v1 (one Hermes provider per akun)
     base = (catalog_ids() if full else base_model_ids()) + web_base_model_ids()
+    ready = {p for p in ("gemini", "chatgpt", "claude") if _provider_ready_for_fallback(p)}
+    if ready and len(ready) < 3:
+        base.sort(key=lambda mid: 0 if (web_provider_for_model(mid) or "gemini") in ready else 1)
     return _model_list(base)
 
 

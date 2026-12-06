@@ -77,8 +77,15 @@ def primary_lan_ip() -> str | None:
     return found
 
 
+_ALL_LAN_CACHE: dict[str, Any] = {"ts": 0.0, "ips": []}
+
+
 def all_lan_ips() -> list[str]:
-    """Return non-loopback IPv4 addresses on this machine, primary first."""
+    """Return non-loopback IPv4 addresses on this machine, primary first (10s cached)."""
+    now = time.time()
+    with _CACHE_LOCK:
+        if now - float(_ALL_LAN_CACHE["ts"]) < 10.0 and _ALL_LAN_CACHE["ips"]:
+            return list(_ALL_LAN_CACHE["ips"])
     ips: list[str] = []
     prim = primary_lan_ip()
     if prim:
@@ -86,10 +93,13 @@ def all_lan_ips() -> list[str]:
     try:
         for res in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
             ip = res[4][0]
-            if ip and not ip.startswith("127.") and not ip.startswith("169.254.") and ip not in ips:
+            if ip and not ip.startswith(("127.", "169.254.", "0.")) and ip not in ips:
                 ips.append(ip)
     except Exception:
         pass
+    with _CACHE_LOCK:
+        _ALL_LAN_CACHE["ts"] = now
+        _ALL_LAN_CACHE["ips"] = list(ips)
     return ips
 
 
