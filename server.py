@@ -3498,15 +3498,15 @@ def _humanize_tool_summary(delta: list[dict]) -> tuple[str, bool]:
                     v_str = ", ".join(f"{sk}={sv}" for sk, sv in v.items() if sv not in (None, ""))
                 else:
                     v_str = str(v)
-                cap_v = 8000 if k in ("content", "stdout", "text") else 900
+                cap_v = 3800 if k in ("content", "stdout", "text") else 700
                 lines.append(f"- {k}: {v_str[:cap_v]}")
             if lines:
                 sections.append("\n".join(lines))
             elif obj.get("error"):
                 sections.append(f"- error: {obj['error']}")
         else:
-            sections.append(str(obj)[:3000])
-    return "\n\n".join(sections)[:14000].strip(), has_err
+            sections.append(str(obj)[:2500])
+    return "\n\n".join(sections)[:8500].strip(), has_err
 
 
 async def _run_internal_tool_loop(
@@ -3589,21 +3589,23 @@ async def _run_internal_tool_loop(
                 + f"Catatan data:\n{human_summary or followup}"
             )
         req_mode = effective_mode(model, acct)
+        fast_mode = gemini_mode("gemini-web-auto") if (req_mode and req_mode.get("model") != "auto") else req_mode
         hop_plans: list[tuple[str | None, bool, str, dict | None]] = [
             (res.get("chatUrl"), False, followup, req_mode),
-            (None, True, fresh_followup, req_mode),
+            (None, True, fresh_followup, fast_mode),
         ]
         if req_mode and req_mode.get("model") != "auto" and not ext_calls:
-            hop_plans.append((None, True, fresh_followup, gemini_mode("gemini-web-auto")))
+            hop_plans.append((None, True, fresh_followup, req_mode))
         res2 = None
+        hop_acct = acct
         for _retry_i, (_curl, _newc, _fp, _hmode) in enumerate(hop_plans):
-            async with acct_lock(acct):
-                S.running[acct] = time.time()
-                set_progress(acct, "Mengirim hasil tool ke Gemini", "Melanjutkan penyusunan jawaban setelah tool selesai…", "tool")
+            async with acct_lock(hop_acct):
+                S.running[hop_acct] = time.time()
+                set_progress(hop_acct, "Mengirim hasil tool ke Gemini", "Melanjutkan penyusunan jawaban setelah tool selesai…", "tool")
                 try:
-                    res2 = await run_job(acct, _fp, _curl, _newc, mode=_hmode)
+                    res2 = await run_job(hop_acct, _fp, _curl, _newc, mode=_hmode)
                 finally:
-                    clear_progress(acct)
+                    clear_progress(hop_acct)
                     S.last_activity = time.time()
             _r2_txt = (res2 or {}).get("text") or ""
             _r2_media = (res2 or {}).get("media") or []
@@ -3614,9 +3616,14 @@ async def _run_internal_tool_loop(
                 or _is_any_refusal(_r2_txt, _r2_calls, _r2_media)
             )
             if not _r2_bad:
+                acct = hop_acct
                 break
             if _retry_i + 1 < len(hop_plans):
-                log(f"u{acct} hop tool ulang bersih ({_retry_i + 1})...")
+                if not S.settings.get("strict_account", False) and "@" not in (model or ""):
+                    alt_list = [a for a in pick_account(model, None) if a != hop_acct and S.cooldown.get(a, 0) <= time.time()]
+                    if alt_list:
+                        hop_acct = alt_list[0]
+                log(f"u{acct} hop tool ulang bersih ({_retry_i + 1}) -> u{hop_acct}...")
                 await asyncio.sleep(0.35)
         dt = time.time() - t0
         if (
