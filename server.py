@@ -3567,11 +3567,20 @@ async def _run_internal_tool_loop(
             })
         followup = build_delta_prompt(delta, tools, include_local=use_local)
         human_summary, human_has_err = _humanize_tool_summary(delta)
-        fresh_followup = (
-            "Tolong rapikan dan jawab pertanyaan berikut secara langsung, akurat, dan ramah dalam bahasa Indonesia hanya berdasarkan catatan data di bawah ini.\n\n"
-            + (f"Pertanyaan: {last_user_text}\n\n" if last_user_text else "")
-            + f"Catatan data:\n{human_summary or followup}"
-        )
+        is_action_req = bool(re.search(r"\b(?:buat|bikin|edit|ubah|perbaiki|fix|tingkatkan|hapus|tulis|pasang|install|jalankan|test|uji)\b", last_user_text or "", re.I))
+        if use_local and is_action_req:
+            fresh_followup = (
+                "Kamu memiliki akses penuh ke tool lokal PC (`gwb_read_file`, `gwb_edit_file`, `gwb_write_file`, `gwb_run_cmd`) lewat blok ```tool_call``` JSON.\n"
+                "Jangan berhenti hanya dengan membaca file atau memberi saran. Lanjutkan eksekusi langkah berikutnya (edit/tulis/uji) sekarang sampai tuntas.\n\n"
+                + (f"Tugas: {last_user_text}\n\n" if last_user_text else "")
+                + f"Hasil tool sebelumnya:\n{human_summary or followup}"
+            )
+        else:
+            fresh_followup = (
+                "Tolong rapikan dan jawab pertanyaan berikut secara langsung, akurat, dan ramah dalam bahasa Indonesia hanya berdasarkan catatan data di bawah ini.\n\n"
+                + (f"Pertanyaan: {last_user_text}\n\n" if last_user_text else "")
+                + f"Catatan data:\n{human_summary or followup}"
+            )
         req_mode = effective_mode(model, acct)
         hop_plans: list[tuple[str | None, bool, str, dict | None]] = [
             (res.get("chatUrl"), False, followup, req_mode),
@@ -3608,6 +3617,7 @@ async def _run_internal_tool_loop(
             and human_summary
             and not human_has_err
             and not ext_calls
+            and not (use_local and is_action_req)
         ):
             log(f"u{acct} hop tool fallback ke ringkasan data langsung")
             res = {"ok": True, "text": human_summary, "media": media_items, "chatUrl": res.get("chatUrl")}
