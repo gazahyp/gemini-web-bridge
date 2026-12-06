@@ -443,7 +443,7 @@ Get-ChildItem -LiteralPath $SrcDir -Force | ForEach-Object {{
 }}
 "[$(Get-Date -Format 'HH:mm:ss')] files copied" | Out-File -FilePath $LogFile -Append -Encoding utf8
 
-$pyw = Join-Path $AppDir '.venv\Scripts\pythonw.exe'
+$pyw = Join-Path $AppDir '.venv\\Scripts\\pythonw.exe'
 $trayPy = Join-Path $AppDir 'tray_app.py'
 $restarted = $false
 if ((Test-Path $pyw) -and (Test-Path $trayPy)) {{

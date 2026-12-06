@@ -956,10 +956,22 @@ def _run_web_fetch(url: str, max_chars: int = 12000) -> dict[str, Any]:
         return {"ok": False, "error": "URL harus diawali http:// atau https://"}
     cap = max(500, min(40000, int(max_chars or 12000)))
     try:
-        req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) GeminiWebBridge/1.0"})
+        import gzip
+        req = urllib.request.Request(u, headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) GeminiWebBridge/1.0",
+            "Accept-Encoding": "gzip",
+            "Connection": "close",
+        })
         with urllib.request.urlopen(req, timeout=20) as resp:
             ctype = (resp.headers.get("Content-Type") or "").lower()
-            raw = resp.read(1_500_000).decode("utf-8", errors="replace")
+            enc = (resp.headers.get("Content-Encoding") or "").lower()
+            raw_bytes = resp.read(1_500_000)
+            if "gzip" in enc:
+                try:
+                    raw_bytes = gzip.decompress(raw_bytes)
+                except Exception:
+                    pass
+            raw = raw_bytes.decode("utf-8", errors="replace")
             final_url = resp.geturl()
         if "json" in ctype:
             return {"ok": True, "url": final_url, "content_type": ctype, "text": raw[:cap]}
@@ -1135,7 +1147,11 @@ def _load_todos() -> list[dict[str, Any]]:
 
 
 def _save_todos(items: list[dict[str, Any]]) -> None:
-    _TODOS_FILE.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        import crashguard
+        crashguard.atomic_write_json(_TODOS_FILE, items, indent=2)
+    except Exception:
+        _TODOS_FILE.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _run_todo(action: str = "list", items: list | None = None, text: str = "", index: int = 0) -> dict[str, Any]:
@@ -1233,6 +1249,13 @@ def _run_voice_note(text: str, voice: str = "", rate: str = "+0%", filename: str
 
     media_dir = HERE / "media"
     media_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        cutoff = time.time() - 86400
+        for old_v in media_dir.glob("voice_*.mp3"):
+            if old_v.is_file() and old_v.stat().st_mtime < cutoff:
+                old_v.unlink(missing_ok=True)
+    except Exception:
+        pass
     safe = re.sub(r"[^a-zA-Z0-9._-]+", "_", (filename or "").strip()).strip("_") or f"voice_{int(time.time())}.mp3"
     if not safe.lower().endswith((".mp3", ".wav")):
         safe += ".mp3"

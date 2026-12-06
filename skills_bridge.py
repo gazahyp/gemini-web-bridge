@@ -4,9 +4,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 from pathlib import Path
 
+_LOCK = threading.Lock()
 _CACHE_LOCK_TS = 0.0
 _SKILLS: list[dict] = []
 _BY_KEY: dict[str, dict] = {}

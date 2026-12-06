@@ -37,6 +37,11 @@ _PARA_MAP = {
 }
 
 
+def redact_secrets(text: str) -> str:
+    """Mask accidental raw API keys/tokens before persisting memory or notes."""
+    return _SECRET_PAT.sub("[REDACTED_SECRET]", str(text or ""))
+
+
 def _atomic_write(path: Path, data: Any) -> None:
     try:
         import crashguard
@@ -302,7 +307,7 @@ def list_entries(scope: str = "all", query: str = "", limit: int = 80) -> list[d
 
 
 def add_entry(text: str, target: str = "bridge", tag: str = "", sync_hermes: bool = True, auto: bool = False, title: str = "") -> dict[str, Any]:
-    clean = _clean_memory_text(text)
+    clean = redact_secrets(_clean_memory_text(text))
     if not clean:
         return {"ok": False, "error": "isi memori kosong"}
     tgt = (target or "bridge").strip().lower()
