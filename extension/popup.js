@@ -1775,7 +1775,9 @@ function render() {
               <button type="button" class="amd-scan" data-act="probe-modes" data-i="${a.index}" ${isProbing || !s.extension_online ? "disabled" : ""} data-tip="Scan ulang model langsung dari tab Gemini akun ini">${isProbing ? icon("loader", "spin") : icon("refresh")}<span>${isProbing ? "Scan…" : "Scan"}</span></button>
             </div>
             <div class="amd-grid">
-              ${mItems.map((m, idx) => `<button type="button" class="amd-chip ${m.ok ? "ok" : "locked"}" style="--i:${idx}" data-act="copy-model" data-model="${esc(m.id)}@${esc(handle)}" data-tip="${m.ok ? `Klik salin: ${esc(m.id)}@${esc(handle)}` : `${esc(m.raw || m.label)} — terkunci di akun ini`}"><i></i><span>${esc(m.label)}</span></button>`).join("")}
+              ${mItems.length && mItems.some((m) => m.ok)
+                ? mItems.map((m, idx) => `<button type="button" class="amd-chip ${m.ok ? "ok" : "locked"}" style="--i:${idx}" data-act="copy-model" data-model="${esc(m.id)}@${esc(handle)}" data-tip="${m.ok ? `Klik salin: ${esc(m.id)}@${esc(handle)}` : "Model tidak tersedia di akun Anda"}"><i></i><span>${esc(m.label)}</span></button>`).join("")
+                : `<div class="hint">Model tidak tersedia di akun Anda</div>`}
             </div>
             <div class="amd-foot">
               <code class="amd-ep">${esc(epUrl)}</code>
@@ -2560,6 +2562,10 @@ document.addEventListener("click", async (ev) => {
       return refresh();
     }
     case "copy-model": {
+      if (b.classList.contains("locked")) {
+        toast("Model tidak tersedia di akun Anda", true);
+        return;
+      }
       const mid = b.dataset.model || "";
       if (mid) {
         await navigator.clipboard.writeText(mid).catch(() => {});
@@ -5871,9 +5877,11 @@ function renderGptPanel() {
     const efMeta = effortMeta(efVal);
     const mOpen = openGptModelsAcct === idx;
     const tr = gptTestResults[idx];
-    const rawModels = Array.isArray(a.models) && a.models.length
-      ? a.models.filter((m) => !String(m).includes("reserved_gate"))
-      : ["auto", "gpt-5", "gpt-5-thinking", "gpt-4o", "o3", "o4-mini"];
+    const rawModels = !a.logged_in
+      ? []
+      : (Array.isArray(a.models) && a.models.length
+        ? a.models.filter((m) => !String(m).includes("reserved_gate"))
+        : (a.last_seen ? [] : ["auto", "gpt-5", "gpt-5-thinking", "gpt-4o", "o3", "o4-mini"]));
     const chipIds = rawModels.map((m) => (m === "auto" ? "gpt-web-auto" : String(m).startsWith("gpt-web-") ? m : `gpt-web-${m}`));
     const cls = `card acct-card gpt-card st-${st}${tier ? ` tier-${tier.id}` : ""}${locked ? " locked" : ""}${effortMenuAcct === `gpt:${idx}` ? " menu-open" : ""}`;
 
@@ -5945,7 +5953,9 @@ function renderGptPanel() {
           <button type="button" class="amd-scan" data-gpt-scan="${idx}" ${gptProbing[idx] ? "disabled" : ""} data-tip="Cek ulang login &amp; model akun ini">${gptProbing[idx] ? icon("loader", "spin") : icon("refresh")}<span>${gptProbing[idx] ? "Scan…" : "Scan"}</span></button>
         </div>
         <div class="amd-grid">
-          ${chipIds.map((id, i) => `<button type="button" class="amd-chip ok" style="--i:${i}" data-gpt-copy="${esc(id)}" data-tip="Klik salin: ${esc(id)}"><i></i><span>${esc(id)}</span></button>`).join("")}
+          ${chipIds.length
+            ? chipIds.map((id, i) => `<button type="button" class="amd-chip ok" style="--i:${i}" data-gpt-copy="${esc(id)}" data-tip="Klik salin: ${esc(id)}"><i></i><span>${esc(id)}</span></button>`).join("")
+            : `<div class="hint">Model tidak tersedia di akun Anda</div>`}
         </div>
         <div class="amd-foot">
           <code class="amd-ep">http://127.0.0.1:38480/v1</code>
@@ -6420,10 +6430,12 @@ function renderClaudePanel() {
     const efMeta = effortMeta(efVal);
     const mOpen = openClaudeModelsAcct === idx;
     const tr = claudeTestResults[idx];
-    const rawModels = Array.isArray(a.models) && a.models.length
-      ? a.models.filter((m) => !String(m).includes("reserved_gate"))
-      : ["auto", "claude-web-opus", "claude-web-sonnet", "claude-web-haiku"];
-    const chipIds = ["claude-web-auto", "claude-web-opus", "claude-web-sonnet", "claude-web-haiku"];
+    const rawModels = !a.logged_in
+      ? []
+      : (Array.isArray(a.models) && a.models.length
+        ? a.models.filter((m) => !String(m).includes("reserved_gate"))
+        : (a.last_seen ? [] : ["auto", "claude-web-opus", "claude-web-sonnet", "claude-web-haiku"]));
+    const chipIds = rawModels.length ? ["claude-web-auto", "claude-web-opus", "claude-web-sonnet", "claude-web-haiku"] : [];
     const cls = `card acct-card claude-card st-${st}${tier ? ` tier-${tier.id}` : ""}${locked ? " locked" : ""}${effortMenuAcct === `claude:${idx}` ? " menu-open" : ""}`;
 
     const procBox = st === "busy" && a.busy ? (() => {
@@ -6494,7 +6506,9 @@ function renderClaudePanel() {
           <button type="button" class="amd-scan" data-claude-scan="${idx}" ${claudeProbing[idx] ? "disabled" : ""} data-tip="Cek ulang login &amp; model akun ini">${claudeProbing[idx] ? icon("loader", "spin") : icon("refresh")}<span>${claudeProbing[idx] ? "Scan…" : "Scan"}</span></button>
         </div>
         <div class="amd-grid">
-          ${chipIds.map((id, i) => `<button type="button" class="amd-chip ok" style="--i:${i}" data-claude-copy="${esc(id)}" data-tip="Klik salin: ${esc(id)}"><i></i><span>${esc(id)}</span></button>`).join("")}
+          ${chipIds.length
+            ? chipIds.map((id, i) => `<button type="button" class="amd-chip ok" style="--i:${i}" data-claude-copy="${esc(id)}" data-tip="Klik salin: ${esc(id)}"><i></i><span>${esc(id)}</span></button>`).join("")
+            : `<div class="hint">Model tidak tersedia di akun Anda</div>`}
         </div>
         <div class="amd-foot">
           <code class="amd-ep">http://127.0.0.1:38480/v1</code>
