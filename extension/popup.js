@@ -7011,15 +7011,14 @@ document.addEventListener("pointerdown", (ev) => {
     const effTop = vTop + topPad;
     const effBot = vBot - botPad;
     let needMore = false;
-    for (const { el, h, top, bot } of metrics) {
+    metrics.forEach(({ el, h, top, bot }, idx) => {
       const visPx = Math.min(bot - effTop, effBot - top, h);
-      const span = Math.min(220, Math.max(120, h * 0.55));
+      const span = Math.min(200, Math.max(110, h * 0.5));
       const target = Math.max(0, Math.min(1, visPx / span));
-      const edgeDir = (top + h * 0.5) < (vTop + vH * 0.5) ? -1 : 1;
       if (typeof el.__srVal !== "number") el.__srVal = target;
       const diff = target - el.__srVal;
       if (Math.abs(diff) > 0.002) {
-        el.__srVal += diff * 0.032;
+        el.__srVal += diff * 0.045;
         needMore = true;
       } else {
         el.__srVal = target;
@@ -7029,17 +7028,14 @@ document.addEventListener("pointerdown", (ev) => {
         el.style.opacity = "";
         el.style.transform = "";
       } else {
-        const ease = 1 - Math.pow(1 - p, 2.6);
-        let yOff = (1 - ease) * 44 * edgeDir;
-        if (edgeDir > 0) {
-          const maxDown = Math.max(0, docH - bot - 18);
-          if (yOff > maxDown) yOff = maxDown;
-        }
-        const sc = 0.84 + 0.16 * ease;
+        const ease = 1 - Math.pow(1 - p, 2.5);
+        const xDir = (idx % 2 === 0) ? -1 : 1;
+        const xOff = (1 - ease) * 68 * xDir;
+        const sc = 0.92 + 0.08 * ease;
         el.style.opacity = ease.toFixed(3);
-        el.style.transform = `translate3d(0, ${yOff.toFixed(2)}px, 0) scale(${sc.toFixed(4)})`;
+        el.style.transform = `translate3d(${xOff.toFixed(2)}px, 0, 0) scale(${sc.toFixed(4)})`;
       }
-    }
+    });
     if (needMore) rafId = requestAnimationFrame(tick);
   };
   const schedule = () => {
