@@ -1,15 +1,15 @@
 <div align="center">
 
-<img src="extension/icons/icon-128.png" alt="Gemini Web Bridge Icon" width="96" />
+<img src="extension/icons/icon-128.png" alt="AI Web Bridge Icon" width="96" />
 
-# Gemini Web Bridge
+# AI Web Bridge
 
 **Aplikasi Desktop Windows + Bridge API Lokal OpenAI-Compatible (`http://127.0.0.1:38480/v1`)**  
-Gunakan akun **Google Gemini Web** langsung dari **Hermes Agent**, CLI, atau klien OpenAI apa pun via **Microsoft Edge WebView2** maupun **Brave CDP** — lengkap dengan rotasi multi-akun, live thinking streaming, 41 tool lokal Windows, memori Obsidian, dan auto-update 1-klik.
+Gunakan akun **Google Gemini**, **ChatGPT**, dan **Claude Web** langsung dari **Hermes Agent**, **OpenBot**, CLI, atau klien OpenAI apa pun via **Microsoft Edge WebView2** maupun **Brave CDP** — lengkap dengan rotasi multi-akun, live thinking streaming, 41 tool lokal Windows, memori Obsidian, dan auto-update 1-klik.
 
 <p>
   <a href="https://github.com/gazahyp/gemini-web-bridge/releases/latest">
-    <img src="https://img.shields.io/badge/Rilis_Terbaru-v2.9.7-6d7cff?style=for-the-badge&logo=github" alt="Latest Release v2.9.7" />
+    <img src="https://img.shields.io/badge/Rilis_Terbaru-v3.0.4-6d7cff?style=for-the-badge&logo=github" alt="Latest Release v3.0.4" />
   </a>
   <img src="https://img.shields.io/badge/Platform-Windows_10_%2F_11-0078D4?style=for-the-badge&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.11+" />
@@ -18,8 +18,8 @@ Gunakan akun **Google Gemini Web** langsung dari **Hermes Agent**, CLI, atau kli
 </p>
 
 <p>
-  <a href="https://github.com/gazahyp/gemini-web-bridge/releases/download/v2.9.7/Gemini-Web-Bridge-Installer.exe">⬇️ Download Installer (.exe)</a> •
-  <a href="https://github.com/gazahyp/gemini-web-bridge/releases/download/v2.9.7/Gemini-Web-Bridge.zip">📦 Download Portable (.zip)</a> •
+  <a href="https://github.com/gazahyp/gemini-web-bridge/releases/download/v3.0.4/Gemini-Web-Bridge-Installer.exe">⬇️ Download Installer (.exe)</a> •
+  <a href="https://github.com/gazahyp/gemini-web-bridge/releases/download/v3.0.4/Gemini-Web-Bridge.zip">📦 Download Portable (.zip)</a> •
   <a href="#-galeri-tampilan-aplikasi">🖼️ Screenshot</a> •
   <a href="#-tutorial-lengkap-dari-nol">📖 Tutorial Lengkap</a> •
   <a href="#-referensi-api--perintah-cli">⚙️ Referensi API & CLI</a>
@@ -27,7 +27,7 @@ Gunakan akun **Google Gemini Web** langsung dari **Hermes Agent**, CLI, atau kli
 
 <br />
 
-<img src="docs/hero-showcase.png" alt="Gemini Web Bridge v2.9.7 Showcase" width="100%" />
+<img src="docs/hero-showcase.png" alt="AI Web Bridge v3.0.4 Showcase" width="100%" />
 
 </div>
 
