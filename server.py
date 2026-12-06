@@ -3529,10 +3529,11 @@ async def _run_internal_tool_loop(
     ran_count = 0
     tool_media_lines: list[str] = []
     dt = time.time() - t0
-    for _hop in range(8 if use_local else 3):
+    for _hop in range(14 if use_local else 3):
         if not skill_calls or not res.get("chatUrl"):
             break
         delta = [{"role": "assistant", "content": clean, "tool_calls": skill_calls}]
+        all_readonly_hop = all(c["function"]["name"] in ("gwb_read_file", "gwb_list_dir", "gwb_search_files") for c in skill_calls)
         for sc in skill_calls:
             sname = sc["function"]["name"]
             try:
@@ -3566,13 +3567,18 @@ async def _run_internal_tool_loop(
                 "role": "user",
                 "content": "Gunakan hasil tool di atas untuk melanjutkan (kirim ulang tool_call eksternal yang diperlukan atau jawab langsung).",
             })
+        elif use_local and all_readonly_hop and re.search(r"\b(?:buat|bikin|edit|ubah|perbaiki|fix|tingkatkan|tulis)\b", last_user_text or "", re.I):
+            delta.append({
+                "role": "user",
+                "content": "File sudah dibaca. Sekarang langsung terapkan edit dengan `gwb_edit_file` (format ```tool_call JSON {\"name\":...,\"arguments\":{...}}) dan verifikasi dengan `gwb_run_cmd`. Jangan ubah DEFAULT_REPO, PORT, atau URL server.",
+            })
         followup = build_delta_prompt(delta, tools, include_local=use_local)
         human_summary, human_has_err = _humanize_tool_summary(delta)
         is_action_req = bool(re.search(r"\b(?:buat|bikin|edit|ubah|perbaiki|fix|tingkatkan|hapus|tulis|pasang|install|jalankan|test|uji)\b", last_user_text or "", re.I))
         if use_local and is_action_req:
             fresh_followup = (
-                "Kamu memiliki akses penuh ke tool lokal PC (`gwb_read_file`, `gwb_edit_file`, `gwb_write_file`, `gwb_run_cmd`) lewat blok ```tool_call``` JSON.\n"
-                "Jangan berhenti hanya dengan membaca file atau memberi saran. Lanjutkan eksekusi langkah berikutnya (edit/tulis/uji) sekarang sampai tuntas.\n\n"
+                "Kamu memiliki akses penuh ke tool lokal PC (`gwb_read_file`, `gwb_edit_file`, `gwb_write_file`, `gwb_run_cmd`) lewat blok ```tool_call``` JSON (`{\"name\":\"...\",\"arguments\":{...}}`).\n"
+                "Jangan berhenti hanya dengan membaca file atau memberi saran, dan JANGAN ubah DEFAULT_REPO, PORT, atau URL server. Lanjutkan eksekusi langkah berikutnya (edit/tulis/uji) sekarang sampai tuntas.\n\n"
                 + (f"Tugas: {last_user_text}\n\n" if last_user_text else "")
                 + f"Hasil tool sebelumnya:\n{human_summary or followup}"
             )
@@ -4281,12 +4287,13 @@ def parse_tool_calls(text: str, tool_names: set[str]):
         items = _decode_items(body)
         got = False
         for it in items:
-            if not isinstance(it, dict) or not isinstance(it.get("name"), str):
+            raw_tname = it.get("name") or it.get("tool") if isinstance(it, dict) else None
+            if not isinstance(it, dict) or not isinstance(raw_tname, str):
                 continue
-            rname = _resolve_tool_name(it["name"], tool_names)
+            rname = _resolve_tool_name(raw_tname, tool_names)
             if not rname:
                 continue
-            args = it.get("arguments", it.get("parameters", {}))
+            args = it.get("arguments", it.get("args", it.get("parameters", {})))
             if isinstance(args, str):
                 args = _loads_loose(args) or {}
             if not isinstance(args, dict):

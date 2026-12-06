@@ -277,7 +277,7 @@ def _run_read_file(path: str, start_line: int = 1, end_line: int = 200) -> dict[
         return {"path": str(p), "error": str(e)}
     lines = text.splitlines()
     s = max(1, int(start_line or 1))
-    e = max(s, min(len(lines), int(end_line or (s + 199))))
+    e = max(s, min(len(lines), s + 249, int(end_line or (s + 199))))
     snippet = "\n".join(f"{i}: {lines[i - 1]}" for i in range(s, e + 1))
     if len(snippet) > 16000:
         snippet = snippet[:16000] + "\n...(truncated)"
@@ -342,9 +342,19 @@ def _run_edit_file(path: str, target: str, replacement: str, replace_all: bool =
 
     pos = raw.find(use_target)
     new_text = raw.replace(use_target, use_repl) if replace_all else raw.replace(use_target, use_repl, 1)
+    if p.suffix.lower() == ".py":
+        try:
+            compile(new_text, str(p), "exec")
+        except SyntaxError as se:
+            return {"ok": False, "path": str(p), "error": f"Edit dibatalkan (SyntaxError baris {se.lineno}): {se.msg}"}
+    if p.name == "updater.py" and "gazahyp/gemini-web-bridge" in raw and "gazahyp/gemini-web-bridge" not in new_text:
+        return {"ok": False, "path": str(p), "error": "Edit dibatalkan: DEFAULT_REPO updater tidak boleh diubah"}
     try:
-        with open(p, "w", encoding="utf-8", newline="") as fh:
+        tmp_p = p.with_name(p.name + ".gwb_tmp")
+        with open(tmp_p, "w", encoding="utf-8", newline="") as fh:
             fh.write(new_text)
+            fh.flush()
+        os.replace(tmp_p, p)
         line_no = new_text[:pos].count("\n") + 1
         return {
             "ok": True,
