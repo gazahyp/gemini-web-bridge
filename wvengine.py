@@ -962,19 +962,6 @@ class WebViewEngine:
             info["shown"] = True
         elif cmd_name == "hide":
             info["shown"] = False
-        elif not show and info.get("shown"):
-            try:
-                h_req = urllib.request.Request(
-                    f"http://127.0.0.1:{info['port']}/",
-                    data=b'{"cmd":"hide"}',
-                    headers={"Content-Type": "application/json", "X-Gwb-Token": info["token"]},
-                    method="POST",
-                )
-                with urllib.request.urlopen(h_req, timeout=5.0):
-                    pass
-                info["shown"] = False
-            except Exception:
-                pass
         req = urllib.request.Request(
             f"http://127.0.0.1:{info['port']}/",
             data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -1440,12 +1427,16 @@ class WebViewEngine:
             for a in list(pool.keys()):
                 if a in busy:
                     continue
+                if not force and pool.get(a, {}).get("shown"):
+                    continue
                 if prof == "ultra" or force:
                     self.drop_gpt_slot(a, provider=prov)
                     removed = True
                 else:
                     try:
-                        self._call_gpt_proc(a, {"cmd": "trim"}, timeout=4.0, provider=prov)
+                        r_trim = self._call_gpt_proc(a, {"cmd": "trim"}, timeout=4.0, provider=prov)
+                        if isinstance(r_trim, dict) and r_trim.get("shown") is False:
+                            pool[a]["shown"] = False
                     except Exception:
                         pass
         if removed or force:
@@ -2092,7 +2083,7 @@ class WebViewEngine:
                     for prov, pool, busy in (("chatgpt", self.gpt_procs, self.gpt_busy_accts), ("claude", self.claude_procs, self.claude_busy_accts)):
                         if self.server.S.settings.get("low_ram", True):
                             for a, rec in list(pool.items()):
-                                if a not in busy and (now - float(rec.get("last_used") or now) > park_s):
+                                if a not in busy and not rec.get("shown") and (now - float(rec.get("last_used") or now) > park_s):
                                     self.drop_gpt_slot(a, provider=prov)
                                     self.log(f"wvengine: worker {prov} #{a + 1} dilepas otomatis (idle >{park_s}d)")
                     if self.workers and not self.busy_accts and (now - self.last_worker_use > park_s):

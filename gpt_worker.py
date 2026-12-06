@@ -283,6 +283,8 @@ class GptSlotWorker:
                 pass
             return {"ok": True}
         if cmd == "trim":
+            if self.want_show:
+                return {"ok": True, "skipped": "shown", "shown": True}
             self.want_show = False
             try:
                 park_offscreen(self.win)
