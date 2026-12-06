@@ -160,6 +160,8 @@ def _http_json(url: str, etag: str = "", timeout: float = 8.0) -> tuple[int, Any
     hdrs = {
         "Accept": "application/vnd.github+json",
         "User-Agent": "GeminiWebBridge-Updater/1.0",
+        "Cache-Control": "no-cache",
+        "Connection": "close",
     }
     if etag:
         hdrs["If-None-Match"] = etag

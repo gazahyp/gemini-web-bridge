@@ -132,6 +132,10 @@ def _save() -> None:
     try:
         import crashguard
         with _lock:
+            _mem["events"] = (_mem.get("events") or [])[-100:]
+            if isinstance(_mem.get("learned"), dict) and len(_mem["learned"]) > 200:
+                keys = list(_mem["learned"].keys())[-200:]
+                _mem["learned"] = {k: _mem["learned"][k] for k in keys}
             snap = json.loads(json.dumps(_mem))
         crashguard.atomic_write_json(BRAIN_FILE, snap, indent=1)
     except Exception as e:  # pragma: no cover
@@ -176,7 +180,7 @@ def observe(line: str) -> None:
             return
         if IGNORE.search(line) or not TRIGGER.search(line):
             return
-        if _loop is not None and _queue is not None:
+        if _loop is not None and _queue is not None and _queue.qsize() < 64:
             _loop.call_soon_threadsafe(_queue.put_nowait, line)
     except Exception:
         pass
@@ -542,7 +546,7 @@ def _hang_guard(port: int) -> None:
 
 
 async def _periodic_probe() -> None:
-    """Pemeriksaan ringan tiap 2 mnt: RAM sistem & file JSON."""
+    """Pemeriksaan ringan tiap 2 mnt: RAM sistem, integritas JSON, & bersihkan media lama."""
     while True:
         await asyncio.sleep(120)
         if not _enabled():
@@ -552,6 +556,20 @@ async def _periodic_probe() -> None:
             vm = psutil.virtual_memory()
             if vm.percent >= 95 and not _busy(None):
                 observe(f"RAM kritis {vm.percent:.0f}% (tersisa {vm.available // 2**20} MB)")
+        except Exception:
+            pass
+        try:
+            import crashguard
+            crashguard.repair_json_files()
+        except Exception:
+            pass
+        try:
+            media_dir = getattr(_srv, "MEDIA_DIR", None)
+            if media_dir and media_dir.exists():
+                cutoff = time.time() - 86400
+                for f in media_dir.iterdir():
+                    if f.is_file() and f.stat().st_mtime < cutoff:
+                        f.unlink(missing_ok=True)
         except Exception:
             pass
 

@@ -4274,6 +4274,8 @@ def parse_tool_calls(text: str, tool_names: set[str]):
             args = it.get("arguments", it.get("parameters", {}))
             if isinstance(args, str):
                 args = _loads_loose(args) or {}
+            if not isinstance(args, dict):
+                args = {}
             if rname in ("clarify", "ask_question") and isinstance(args, dict):
                 args = _normalize_clarify_args(args)
             args_json = json.dumps(args, ensure_ascii=False)
@@ -6073,6 +6075,7 @@ async def health():
         "memory_mb": eng.memory_mb() if eng is not None else 0,
         "engine_health": eng.health_snapshot() if eng is not None and hasattr(eng, "health_snapshot") else {},
         "fallback_count": int(getattr(S, "fallback_count", 0)),
+        "total_requests": int(getattr(S, "total_requests", 0)),
         "crash_summary": crashguard.get_crash_summary(),
         "skills": skills_bridge.get_status(),
         "providers": {
@@ -6352,6 +6355,7 @@ def _apply_stop_sequences(text: str, stop_cfg) -> str:
 
 
 async def _chat(body: dict, model: str, req: Request | None = None):
+    S.total_requests = int(getattr(S, "total_requests", 0)) + 1
     model = str(model or "").strip() or DEFAULT_ALIAS
     stream = bool(body.get("stream"))
     msgs = body.get("messages") or []

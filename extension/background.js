@@ -128,7 +128,8 @@ async function prepareTab(account, chatUrl, newChat, pinTabs = true, activate = 
 
 function trace(id, step) { postJSON("/ext/trace", { id, step, boot: BOOT.slice(0, 6) }).catch(() => {}); }
 async function postJSON(path, body) {
-  return fetch(BRIDGE + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const sig = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(12000) : undefined;
+  return fetch(BRIDGE + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: sig });
 }
 
 function abToBase64(buf) {
@@ -148,27 +149,30 @@ async function resolveOutboundMedia(items) {
     if (!it) continue;
     if (it.data) { out.push(it); continue; }
     if (it.url) {
-      try {
-        const r = await fetch(it.url, { credentials: "include" });
-        if (r.ok) {
-          const buf = await r.arrayBuffer();
-          if (buf.byteLength > 0 && buf.byteLength <= 40 * 1024 * 1024) {
-            const ct = (r.headers.get("content-type") || "").split(";")[0].trim();
-            const cd = r.headers.get("content-disposition") || "";
-            const mFn = /filename\*?=(?:UTF-8''|"?)([^";\n]+)/i.exec(cd);
-            out.push({
-              ...it,
-              mime: ct || it.mime || "",
-              name: mFn ? decodeURIComponent(mFn[1].replace(/"/g, "")) : it.name,
-              data: abToBase64(buf),
-            });
-            continue;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const sig = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(25000) : undefined;
+          const r = await fetch(it.url, { credentials: "include", signal: sig });
+          if (r.ok) {
+            const buf = await r.arrayBuffer();
+            if (buf.byteLength > 0 && buf.byteLength <= 40 * 1024 * 1024) {
+              const ct = (r.headers.get("content-type") || "").split(";")[0].trim();
+              const cd = r.headers.get("content-disposition") || "";
+              const mFn = /filename\*?=(?:UTF-8''|"?)([^";\n]+)/i.exec(cd);
+              out.push({
+                ...it,
+                mime: ct || it.mime || "",
+                name: mFn ? decodeURIComponent(mFn[1].replace(/"/g, "")) : it.name,
+                data: abToBase64(buf),
+              });
+              break;
+            }
           }
+        } catch (e) {
+          if (attempt === 1) console.log("[bridge] fetch media gagal:", it.url.slice(0, 80), e?.message);
         }
-      } catch (e) {
-        console.log("[bridge] fetch media gagal:", it.url.slice(0, 80), e?.message);
+        if (attempt === 1) out.push(it);
       }
-      out.push(it);
     }
   }
   return out;

@@ -792,6 +792,9 @@
           .replace(/^(?:Thinking Process|Proses berpikir)\s*:?\s*/i, "")
           .trim();
         if (!raw || /^(?:Thinking|Berpikir|Memproses|Loading)\.{0,3}$/i.test(raw)) return "";
+        const normRaw = raw.replace(/\s+/g, " ").trim();
+        if (normRaw && normRaw === window.__gwbLastThoughtNorm && !force) return "";
+        window.__gwbLastThoughtNorm = normRaw;
         if (!sentThoughtPhase) {
           if (force || raw.length >= 12 || Date.now() - lastThoughtEmit > 450) {
             sentThoughtPhase = raw;
