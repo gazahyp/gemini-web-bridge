@@ -871,6 +871,7 @@
     // wait until streaming finished and text/media stable
     let last = "", lastMediaSig = "", lastFullSig = "", stableSince = Date.now(), lastLog = 0, notStreamingSince = 0;
     let emptySince = Date.now();
+    window.__gwbVidWaitSince = 0;
     while (true) {
       if (window.__gwbStopFlag) {
         window.__gwbStopFlag = false;
@@ -885,9 +886,17 @@
       if (strm) notStreamingSince = 0;
       else if (!notStreamingSince) notStreamingSince = Date.now();
       const mLoad = mediaStillLoading(lrNow);
-      const mediaTimedOut = notStreamingSince && (Date.now() - notStreamingSince > 25000);
-      const busy = strm || (mLoad && !mediaTimedOut);
       const hasMedia = responseHasMedia(lrNow);
+      const videoPending = !hasMedia && /(?:sedang\s+membuat\s+video|membuat\s+video\s+anda|periksa\s+kembali\s+untuk\s+melihat\s+apakah\s+video|creating\s+your\s+video|generating\s+(?:your\s+)?video|check\s+back\s+(?:soon\s+)?to\s+see\s+if\s+your\s+video\s+is\s+ready)/i.test(cur);
+      if (videoPending && !window.__gwbVidWaitSince) {
+        window.__gwbVidWaitSince = Date.now();
+        tr("videoPending detected -> tunggu video selesai dirender");
+      } else if (!videoPending) {
+        window.__gwbVidWaitSince = 0;
+      }
+      const videoTimedOut = !!(window.__gwbVidWaitSince && (Date.now() - window.__gwbVidWaitSince > 6 * 60 * 1000));
+      const mediaTimedOut = !videoPending && notStreamingSince && (Date.now() - notStreamingSince > 25000);
+      const busy = strm || (mLoad && !mediaTimedOut) || (videoPending && !videoTimedOut);
       const mSig = lrNow ? String(deepAll(lrNow, 'img[src], video[src], audio[src], a[download], a[href^="blob:"]').length) : "0";
       const fullSig = `${(lrNow?.innerText || "").length}:${mSig}`;
       if (cur !== last || fullSig !== lastFullSig) {
@@ -945,8 +954,8 @@
         if (!cur) return { ok: false, error: "stream Gemini macet (60s)" };
         break;
       }
-      const minStable = cur.length < 35 ? 140 : 90;
-      if (!busy && (cur || hasMedia || mediaTimedOut) && Date.now() - stableSince > minStable) break;
+      const minStable = hasMedia ? 500 : (cur.length < 35 ? 140 : 90);
+      if (!busy && (cur || hasMedia || mediaTimedOut || videoTimedOut) && Date.now() - stableSince > minStable) break;
       if (Date.now() - t0 > 13 * 60 * 1000) return { ok: false, error: "timeout menunggu jawaban (13 menit)" };
     }
     await sleep(15);
