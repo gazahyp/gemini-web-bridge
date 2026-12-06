@@ -9,7 +9,7 @@ Gunakan akun **Google Gemini**, **ChatGPT**, dan **Claude Web** langsung dari **
 
 <p>
   <a href="https://github.com/gazahyp/gemini-web-bridge/releases/latest">
-    <img src="https://img.shields.io/badge/Rilis_Terbaru-v3.0.4-6d7cff?style=for-the-badge&logo=github" alt="Latest Release v3.0.4" />
+    <img src="https://img.shields.io/badge/Rilis_Terbaru-v3.0.5-6d7cff?style=for-the-badge&logo=github" alt="Latest Release v3.0.5" />
   </a>
   <img src="https://img.shields.io/badge/Platform-Windows_10_%2F_11-0078D4?style=for-the-badge&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.11+" />
@@ -18,8 +18,8 @@ Gunakan akun **Google Gemini**, **ChatGPT**, dan **Claude Web** langsung dari **
 </p>
 
 <p>
-  <a href="https://github.com/gazahyp/gemini-web-bridge/releases/download/v3.0.4/Gemini-Web-Bridge-Installer.exe">⬇️ Download Installer (.exe)</a> •
-  <a href="https://github.com/gazahyp/gemini-web-bridge/releases/download/v3.0.4/Gemini-Web-Bridge.zip">📦 Download Portable (.zip)</a> •
+  <a href="https://github.com/gazahyp/gemini-web-bridge/releases/download/v3.0.5/Gemini-Web-Bridge-Installer.exe">⬇️ Download Installer (.exe)</a> •
+  <a href="https://github.com/gazahyp/gemini-web-bridge/releases/download/v3.0.5/Gemini-Web-Bridge.zip">📦 Download Portable (.zip)</a> •
   <a href="#-galeri-tampilan-aplikasi">🖼️ Screenshot</a> •
   <a href="#-tutorial-lengkap-dari-nol">📖 Tutorial Lengkap</a> •
   <a href="#-referensi-api--perintah-cli">⚙️ Referensi API & CLI</a>
