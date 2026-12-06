@@ -5696,6 +5696,7 @@ function applyProviderTab(prov) {
   if (panel) panel.hidden = activeProvider !== "chatgpt";
   const claudePanel = $("#claudePanel");
   if (claudePanel) claudePanel.hidden = activeProvider !== "claude";
+  if (typeof window.__refreshScrollReveal === "function") requestAnimationFrame(window.__refreshScrollReveal);
   if (changed) {
     const dirCls = order.indexOf(next) >= order.indexOf(prev) ? "prov-next" : "prov-prev";
     document.body.classList.remove("prov-anim", "prov-next", "prov-prev");
@@ -6960,3 +6961,27 @@ document.addEventListener("pointerdown", (ev) => {
     setTimeout(() => btn.classList.remove("btn-pop"), 340);
   }
 });
+
+// Scroll appear / disappear animation for menu sections
+(() => {
+  const sel = "#providerTabs ~ section:not(#gptPanel):not(#claudePanel), #gptPanel > *, #claudePanel > *, #providerTabs ~ footer";
+  const io = new IntersectionObserver((entries) => {
+    for (const ent of entries) {
+      ent.target.classList.toggle("scroll-in", ent.isIntersecting);
+    }
+  }, { rootMargin: "-14px 0px -14px 0px", threshold: 0.01 });
+  const attach = () => {
+    document.querySelectorAll(sel).forEach((el) => {
+      if (!el.classList.contains("scroll-item")) {
+        el.classList.add("scroll-item");
+        io.observe(el);
+      }
+      const r = el.getBoundingClientRect();
+      if (!el.hidden && r.height > 0 && r.bottom > 14 && r.top < window.innerHeight - 14) {
+        el.classList.add("scroll-in");
+      }
+    });
+  };
+  window.__refreshScrollReveal = attach;
+  attach();
+})();

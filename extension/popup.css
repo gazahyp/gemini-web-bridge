@@ -3475,6 +3475,18 @@ body.prov-anim.prov-prev #providerTabs ~ footer:not(.prov-alt) {
   animation-name: provSlideFromLeft;
 }
 
+/* Smooth appear/disappear on scroll */
+body:not(.prov-anim) .scroll-item {
+  opacity: 0;
+  transform: translateY(18px) scale(.975);
+  transition: opacity .42s cubic-bezier(.22, 1, .36, 1), transform .42s cubic-bezier(.22, 1, .36, 1);
+  will-change: transform, opacity;
+}
+body:not(.prov-anim) .scroll-item.scroll-in {
+  opacity: 1;
+  transform: none;
+}
+
 /* UI/UX Polish Pack */
 button:focus-visible,
 input:focus-visible,
