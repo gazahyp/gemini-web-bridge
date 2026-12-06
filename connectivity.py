@@ -22,15 +22,18 @@ _LAST_PROBE: dict[str, Any] = {
 
 
 def _latency_grade(ms: int | None, ok: bool) -> str | None:
-    if not ok or ms is None:
+    if not ok or ms is None or ms < 0:
         return None
     return "fast" if ms < 250 else ("ok" if ms < 900 else "slow")
 
 
 def dns_resolve_ok(host: str = "gemini.google.com") -> bool:
     """Fast DNS resolution check without opening a socket."""
+    clean_host = (host or "").strip()
+    if not clean_host:
+        return False
     try:
-        return bool(socket.getaddrinfo(host, 443, socket.AF_INET))
+        return bool(socket.getaddrinfo(clean_host, 443, socket.AF_INET))
     except OSError:
         return False
 
@@ -38,9 +41,13 @@ def dns_resolve_ok(host: str = "gemini.google.com") -> bool:
 def probe_local_port(port: int, host: str = "127.0.0.1", timeout: float = 0.4) -> bool:
     """Fast TCP loopback check for local services."""
     try:
-        with socket.create_connection((host, int(port)), timeout=max(0.1, min(3.0, float(timeout)))):
+        port_num = int(port)
+        if port_num < 1 or port_num > 65535:
+            return False
+        target_host = (host or "127.0.0.1").strip() or "127.0.0.1"
+        with socket.create_connection((target_host, port_num), timeout=max(0.1, min(3.0, float(timeout)))):
             return True
-    except OSError:
+    except (OSError, TypeError, ValueError):
         return False
 
 
