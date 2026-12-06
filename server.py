@@ -1376,7 +1376,6 @@ def _infer_tier(acct_info: dict | None, g_info: dict | None) -> str:
     return ""
 
 
-@app.get("/status")
 _WV_METRICS_CACHE: dict[str, Any] = {"ts": 0.0, "ram_mb": 0.0}
 
 
@@ -1434,6 +1433,7 @@ def _wv_runtime_metrics(eng: Any) -> tuple[int, float]:
     return wv_workers, ram_mb
 
 
+@app.get("/status")
 async def status():
     now = time.time()
     accts = []
