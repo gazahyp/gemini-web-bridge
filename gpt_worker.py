@@ -388,16 +388,67 @@ def main():
     )
     worker.win = win
 
+    def _init_webview_safety():
+        try:
+            nat = getattr(win, "native", None)
+            if nat is None:
+                return
+            def _apply():
+                cw = getattr(getattr(nat, "webview", None), "CoreWebView2", None)
+                if cw is None:
+                    return
+                try:
+                    cw.IsMuted = True
+                    st = getattr(cw, "Settings", None)
+                    if st is not None:
+                        for prop, val in (
+                            ("IsStatusBarEnabled", False),
+                            ("IsSwipeNavigationEnabled", False),
+                            ("AreDefaultScriptDialogsEnabled", False),
+                        ):
+                            try:
+                                setattr(st, prop, val)
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+                if not getattr(nat, "_gwb_safe_hooked", False):
+                    try:
+                        def _on_new_win(_s, args):
+                            try: args.Handled = True
+                            except Exception: pass
+                        def _on_pf(_s, _args):
+                            worker.quitting = True
+                            try: win.destroy()
+                            except Exception: pass
+                        cw.NewWindowRequested += _on_new_win
+                        cw.ProcessFailed += _on_pf
+                        nat._gwb_safe_hooked = True
+                    except Exception:
+                        pass
+            if getattr(nat, "InvokeRequired", False):
+                from System import Action
+                nat.Invoke(Action(_apply))
+            else:
+                _apply()
+        except Exception:
+            pass
+
     def _on_loaded():
         apply_dark_chrome(win, GPT_ICO)
+        _init_webview_safety()
+        if not worker.want_show:
+            park_offscreen(win)
         worker._inject()
         worker.loaded.set()
 
     def _on_closing():
         if worker.quitting:
             return True
+        worker.want_show = False
         try:
             win.hide()
+            park_offscreen(win)
         except Exception:
             pass
         return False

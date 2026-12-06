@@ -38,7 +38,7 @@ def trim_process_ws(include_wv2: bool = False):
                 if (p.info.get("name") or "").lower() != "msedgewebview2.exe":
                     continue
                 cl = " ".join(p.info.get("cmdline") or []).lower()
-                if "webview-data" not in cl:
+                if not any(k in cl for k in ("webview-data", "gpt-worker-", "claude-worker-")):
                     continue
                 h = k32.OpenProcess(0x0100 | 0x0400, False, int(p.info["pid"]))
                 if h:
@@ -210,7 +210,11 @@ def restore_wv_onscreen(win: webview.Window | None, x: int = 100, y: int = 100):
             hwnd = int(native.Handle.ToInt64())
             u32 = ctypes.WinDLL("user32", use_last_error=True)
             ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)
-            u32.SetWindowLongW(wt.HWND(hwnd), -20, ex & ~0x08000000)
+            u32.SetWindowLongW(wt.HWND(hwnd), -20, (ex & ~(0x08000000 | 0x00000020 | 0x00000080)) | 0x00040000)
+            try:
+                native.ShowInTaskbar = True
+            except Exception:
+                pass
             native.Opacity = 1.0
             u32.SetWindowPos(wt.HWND(hwnd), None, int(x), int(y), 0, 0, 0x0001 | 0x0004 | 0x0040)
 
@@ -529,13 +533,20 @@ class WebViewEngine:
             else:
                 self._inject(win)
             payload = json.dumps(msg, ensure_ascii=False)
-            ok = win.evaluate_js(f"window.__gwbWvHandle && window.__gwbWvHandle({payload})")
+            try:
+                ok = win.evaluate_js(f"window.__gwbWvHandle && window.__gwbWvHandle({payload})")
+            except Exception as e:
+                return {"ok": False, "error": f"gagal evaluasi script WebView2: {e}"}
             if not ok:
                 return {"ok": False, "error": "worker script tidak aktif"}
             # Wait in short slices so a worker that died mid-call is noticed quickly.
             deadline = time.time() + timeout
             while not ev.wait(timeout=1.0):
                 if time.time() >= deadline:
+                    try:
+                        win.evaluate_js("window.__gwbWvHandle && window.__gwbWvHandle({type:'GWB_STOP'})")
+                    except Exception:
+                        pass
                     return {"ok": False, "error": "timeout menunggu WebView2 worker"}
                 if not self._worker_alive(win) and not ev.is_set():
                     return {"ok": False, "error": "worker WebView2 mati di tengah proses"}
@@ -584,10 +595,38 @@ class WebViewEngine:
                     return
                 try:
                     cw.IsMuted = True
-                    if getattr(cw, "Settings", None) is not None:
-                        cw.Settings.IsStatusBarEnabled = False
+                    st = getattr(cw, "Settings", None)
+                    if st is not None:
+                        for prop, val in (
+                            ("IsStatusBarEnabled", False),
+                            ("IsSwipeNavigationEnabled", False),
+                            ("IsPinchZoomEnabled", False),
+                            ("AreDefaultScriptDialogsEnabled", False),
+                        ):
+                            try:
+                                setattr(st, prop, val)
+                            except Exception:
+                                pass
                 except Exception:
                     pass
+                if not getattr(nat, "_gwb_popup_hooked", False):
+                    try:
+                        def _on_new_win(_sender, args):
+                            try:
+                                args.Handled = True
+                            except Exception:
+                                pass
+                        def _on_perm(_sender, args):
+                            try:
+                                # Deny permission prompts (mic/cam/geo/notif) silently on hidden workers
+                                args.Handled = True
+                            except Exception:
+                                pass
+                        cw.NewWindowRequested += _on_new_win
+                        cw.PermissionRequested += _on_perm
+                        nat._gwb_popup_hooked = True
+                    except Exception:
+                        pass
                 if not getattr(nat, "_gwb_pf_hooked", False):
                     def _on_pf(_sender, args):
                         try:
@@ -816,16 +855,27 @@ class WebViewEngine:
             if proc.poll() is not None:
                 raise RuntimeError(f"worker {label} #{acct + 1} gagal dijalankan")
             line = proc.stdout.readline() if proc.stdout else ""
-            if line:
+            if not line:
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.05)
+                continue
+            try:
+                msg = json.loads(line.strip())
+                if msg.get("ready") and msg.get("port"):
+                    port = int(msg["port"])
+                    break
+            except Exception:
+                pass
+        if not port:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:
                 try:
-                    msg = json.loads(line.strip())
-                    if msg.get("ready") and msg.get("port"):
-                        port = int(msg["port"])
-                        break
+                    proc.kill()
                 except Exception:
                     pass
-        if not port:
-            proc.terminate()
             raise RuntimeError(f"worker {label} #{acct + 1} tidak merespons")
         info = {"proc": proc, "port": port, "token": tok, "shown": bool(show)}
         procs[acct] = info
