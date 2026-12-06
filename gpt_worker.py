@@ -406,9 +406,8 @@ def main():
     os.environ.setdefault(
         "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
         "--disable-features=msWebOOUI,msPdfOOUI,Translate,OptimizationHints,MediaRouter "
-        "--disable-gpu-shader-disk-cache --renderer-process-limit=2 "
-        "--disable-background-networking --disable-component-update --disable-breakpad "
-        "--js-flags=--max-old-space-size=384",
+        "--disable-gpu-shader-disk-cache "
+        "--disable-background-networking --disable-component-update --disable-breakpad",
     )
 
     worker = GptSlotWorker(args.slot, args.token, show=args.show)
