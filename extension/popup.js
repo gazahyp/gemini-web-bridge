@@ -1926,6 +1926,18 @@ async function refresh() {
   clearTimeout(fastPollTimer);
   fastPollTimer = 0;
   try { state = await api("/status"); } catch (_) { state = null; }
+  if (state) {
+    const mtE = $("#mtEngine"), mtJ = $("#mtJobs"), mtR = $("#mtRam");
+    if (mtE) mtE.textContent = state.engine === "webview2" ? "WebView2" : "Brave CDP";
+    const jobsN = (state.active_jobs || []).length;
+    if (mtJ) {
+      mtJ.textContent = jobsN ? `${jobsN} aktif` : "0 aktif";
+      mtJ.classList.toggle("is-busy", jobsN > 0);
+    }
+    if (mtR) {
+      mtR.textContent = state.browser_sleeping ? "0 MB tidur" : (state.ram_mb ? `${Math.round(state.ram_mb)} MB` : "Aktif");
+    }
+  }
   render();
   maybeResumeAskSession(state);
   if (hermesBusy && $("#hermesAnsBox")?.classList.contains("is-loading")) {
@@ -4477,11 +4489,13 @@ async function sendAskHermes(contMessages = null, voiceAttach = null) {
       dur_sec: Number(voiceAttach.dur_sec || 0),
     } : {};
     const baseFiles = hasFiles ? { attachments: filesToSend } : {};
+    const selModel = ($("#hermesModelSel")?.value || "").trim();
+    const modelExtra = selModel ? { model: selModel } : {};
     const payload = isCont
-      ? { action: "ask_hermes", via_gemini: true, req_id: hermesReqId, messages: contMessages }
+      ? { action: "ask_hermes", via_gemini: true, req_id: hermesReqId, messages: contMessages, ...modelExtra }
       : followMsgs
-        ? { action: "ask_hermes", via_gemini: true, req_id: hermesReqId, messages: followMsgs, ...baseAudio, ...baseFiles }
-        : { action: "ask_hermes", question: q, via_gemini: true, req_id: hermesReqId, ...baseAudio, ...baseFiles };
+        ? { action: "ask_hermes", via_gemini: true, req_id: hermesReqId, messages: followMsgs, ...baseAudio, ...baseFiles, ...modelExtra }
+        : { action: "ask_hermes", question: q, via_gemini: true, req_id: hermesReqId, ...baseAudio, ...baseFiles, ...modelExtra };
     const r = await api("/ext/action", payload, hermesAbort.signal);
     if (windowReloading) return;
     applyAskResult(r, { isCont, hasAudio, voiceMeta });
@@ -5141,6 +5155,98 @@ document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && chatSh
     });
     askCard.addEventListener("drop", () => askCard.classList.remove("drag-over"));
   }
+
+  // 1. Theme toggle (dark -> light -> system)
+  const themeBtn = $("#themeBtn");
+  const applyTheme = (mode) => {
+    let eff = mode;
+    if (mode === "system") {
+      eff = window.matchMedia?.("(prefers-color-scheme: light)")?.matches ? "light" : "dark";
+    }
+    document.documentElement.setAttribute("data-theme", eff === "light" ? "light" : "dark");
+    if (themeBtn) {
+      themeBtn.textContent = mode === "light" ? "☀️" : mode === "system" ? "🖥️" : "🌙";
+      themeBtn.dataset.tip = `Tema: ${mode === "light" ? "Terang" : mode === "system" ? "Sistem" : "Gelap"} (klik untuk ganti)`;
+    }
+  };
+  let savedTheme = "dark";
+  try { savedTheme = localStorage.getItem("gwb_theme") || "dark"; } catch (_) {}
+  if (!["dark", "light", "system"].includes(savedTheme)) savedTheme = "dark";
+  applyTheme(savedTheme);
+  themeBtn?.addEventListener("click", () => {
+    const order = ["dark", "light", "system"];
+    savedTheme = order[(order.indexOf(savedTheme) + 1) % order.length];
+    try { localStorage.setItem("gwb_theme", savedTheme); } catch (_) {}
+    applyTheme(savedTheme);
+    toast(`Tema: ${savedTheme === "light" ? "Terang" : savedTheme === "system" ? "Ikuti Sistem" : "Gelap"}`);
+  });
+
+  // 2. Collapsible settings groups
+  let collapsedSet = {};
+  try { collapsedSet = JSON.parse(localStorage.getItem("gwb_set_collapsed") || "{}") || {}; } catch (_) {}
+  document.querySelectorAll(".settings-card .set-group").forEach((grp, idx) => {
+    const panel = grp.nextElementSibling;
+    if (!panel || !panel.classList.contains("set-panel")) return;
+    grp.classList.add("is-collapsible");
+    const chev = document.createElement("span");
+    chev.className = "set-chev";
+    chev.textContent = "▾";
+    grp.appendChild(chev);
+    const key = String(idx);
+    const setOpen = (closed) => {
+      grp.classList.toggle("is-collapsed", closed);
+      panel.classList.toggle("is-collapsed", closed);
+    };
+    if (collapsedSet[key]) setOpen(true);
+    grp.addEventListener("click", () => {
+      const next = !grp.classList.contains("is-collapsed");
+      setOpen(next);
+      collapsedSet[key] = next;
+      try { localStorage.setItem("gwb_set_collapsed", JSON.stringify(collapsedSet)); } catch (_) {}
+    });
+  });
+
+  // 3. Activity log filter + search
+  let logFilter = "all";
+  const applyLogFilter = () => {
+    const q = ($("#logSearch")?.value || "").trim().toLowerCase();
+    const list = $("#log");
+    if (!list) return;
+    list.querySelectorAll("li").forEach((li) => {
+      if (li.classList.contains("empty")) return;
+      const txt = (li.innerText || li.textContent || "").toLowerCase();
+      let okKind = true;
+      if (logFilter === "err") okKind = /err|gagal|timeout|limit|fail|blokir/i.test(txt);
+      else if (logFilter === "tool") okKind = /tool|hermes-mcp|gwb_/i.test(txt);
+      else if (logFilter === "chat") okKind = /\bok\b|baru|lanjut|chat/i.test(txt) && !/hermes-mcp/i.test(txt);
+      const okSearch = !q || txt.includes(q);
+      li.style.display = (okKind && okSearch) ? "" : "none";
+    });
+  };
+  document.querySelectorAll("#logFilterBar .log-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      logFilter = btn.dataset.lflt || "all";
+      document.querySelectorAll("#logFilterBar .log-pill").forEach((b) => b.classList.toggle("on", b === btn));
+      applyLogFilter();
+    });
+  });
+  $("#logSearch")?.addEventListener("input", applyLogFilter);
+  const logEl = $("#log");
+  if (logEl && typeof MutationObserver === "function") {
+    new MutationObserver(() => applyLogFilter()).observe(logEl, { childList: true });
+  }
+
+  // 4. Copy Diagnostics button
+  $("#copyDiagBtn")?.addEventListener("click", async () => {
+    try {
+      const diag = await api("/diagnostics");
+      const txt = JSON.stringify(diag, null, 2);
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(txt);
+      toast("Diagnostik JSON disalin ke clipboard");
+    } catch (e) {
+      toast(`Gagal ambil diagnostik: ${e?.message || e}`);
+    }
+  });
 })();
 
 

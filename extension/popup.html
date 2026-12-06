@@ -2,7 +2,7 @@
 <html lang="id">
 <head>
   <meta charset="utf-8" />
-  <link rel="stylesheet" href="popup.css?v=20261206i" />
+  <link rel="stylesheet" href="popup.css?v=20261206j" />
 </head>
 <body>
   <div class="boot-splash" id="bootSplash" aria-hidden="true">
@@ -39,10 +39,19 @@
     </div>
     <button type="button" class="pill pill-btn" id="conn" data-tip="Klik untuk ganti status atau engine" aria-haspopup="menu" aria-expanded="false"><span id="connLbl">â€¦</span></button>
     <div class="win-actions">
+      <button type="button" class="win-btn theme-btn" id="themeBtn" data-tip="Ganti tema (Gelap / Terang / Sistem)" aria-label="Ganti tema">🌙</button>
       <button class="win-btn" id="winReload" data-tip="Reload" aria-label="Reload"></button>
       <button class="win-close" id="winClose" data-tip="Tutup" aria-label="Tutup"></button>
     </div>
   </header>
+
+  <div class="mini-telemetry" id="miniTelemetry">
+    <span class="mt-item" id="mtEngine">WebView2</span>
+    <span class="mt-sep">·</span>
+    <span class="mt-item" id="mtJobs">0 aktif</span>
+    <span class="mt-sep">·</span>
+    <span class="mt-item" id="mtRam">0 MB idle</span>
+  </div>
 
   <nav class="provider-tabs" id="providerTabs" aria-label="Provider AI">
     <span class="ptab-thumb" id="ptabThumb" aria-hidden="true"></span>
@@ -199,6 +208,16 @@
     <div class="row head">
       <div class="label">Tanya Hermes</div>
       <div class="ask-head-right">
+        <select id="hermesModelSel" class="ask-model-sel" aria-label="Pilih model cepat" data-tip="Pilih model untuk Tanya Hermes">
+          <option value="">Auto</option>
+          <option value="gemini-auto">Gemini Auto</option>
+          <option value="gemini-hydrogen">Hydrogen</option>
+          <option value="gemini-neon">Neon</option>
+          <option value="gpt-5">GPT-5</option>
+          <option value="gpt-4o">GPT-4o</option>
+          <option value="claude-sonnet">Claude Sonnet</option>
+          <option value="claude-opus">Claude Opus</option>
+        </select>
         <span class="ask-char-count" id="hermesCharCount" hidden>0</span>
         <div class="ask-switch" id="askInputSwitch" role="group" aria-label="Switch mode mikrofon atau lampiran">
         <span class="ask-switch-thumb" aria-hidden="true"></span>
@@ -276,6 +295,15 @@
       <div class="label">Aktivitas</div>
       <button class="link" id="clearLog"></button>
     </div>
+    <div class="log-filter-bar" id="logFilterBar">
+      <div class="log-pills" role="group" aria-label="Filter aktivitas">
+        <button type="button" class="log-pill on" data-lflt="all">Semua</button>
+        <button type="button" class="log-pill" data-lflt="err">Error</button>
+        <button type="button" class="log-pill" data-lflt="tool">Tool</button>
+        <button type="button" class="log-pill" data-lflt="chat">Chat</button>
+      </div>
+      <input type="text" id="logSearch" class="log-search" placeholder="Cari log…" autocomplete="off" />
+    </div>
     <ul id="log"><li class="empty">Belum ada aktivitas</li></ul>
   </section>
 
@@ -283,6 +311,7 @@
     <div class="row head">
       <div class="label">Konektivitas</div>
       <div class="conn-acts">
+        <button type="button" class="mini-pill" id="copyDiagBtn" data-tip="Salin JSON diagnostik (/diagnostics)">Diagnostik</button>
         <button class="mini-pill" id="checkConn" data-tip="Cek koneksi Internet, Gemini, Hermes & MCP"></button>
         <button class="mini-pill" id="reconnectBtn" data-tip="Hubungkan ulang browser, ekstensi & sinkronisasi"></button>
       </div>

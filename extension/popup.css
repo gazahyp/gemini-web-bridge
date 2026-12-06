@@ -3526,3 +3526,80 @@ textarea:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
 }
+
+/* Light Theme + Theme Button */
+:root[data-theme="light"] {
+  --bg: #f3f5fa;
+  --card: #ffffff;
+  --card2: #e9edf5;
+  --line: #d4dce9;
+  --fg: #141824;
+  --muted: #5a637a;
+}
+:root[data-theme="light"] header {
+  background: rgba(243, 245, 250, .86);
+  border-bottom-color: rgba(20, 24, 36, .08);
+}
+:root[data-theme="light"] .ask-ans-body code {
+  background: rgba(20, 24, 36, .07);
+}
+:root[data-theme="light"] .ask-ans-body pre {
+  background: #edf1f8;
+}
+.theme-btn {
+  font-size: 13px;
+  line-height: 1;
+}
+
+/* Mini Telemetry Bar */
+.mini-telemetry {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 5px 10px; margin-bottom: 8px; border-radius: 9px;
+  background: var(--card); border: 1px solid var(--line);
+  font-size: 11px; color: var(--muted); font-weight: 500;
+}
+.mt-item.is-busy { color: var(--blue); font-weight: 600; }
+.mt-sep { opacity: .45; }
+
+/* Quick Model Selector */
+.ask-model-sel {
+  max-width: 108px; padding: 2px 6px; border-radius: 99px; font: inherit; font-size: 10.5px; font-weight: 600;
+  background: var(--card2); color: var(--fg); border: 1px solid var(--line); cursor: pointer;
+}
+
+/* Activity Filter Bar */
+.log-filter-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 7px;
+}
+.log-pills {
+  display: inline-flex; gap: 3px; background: var(--card2); padding: 2px; border-radius: 8px;
+}
+.log-pill {
+  border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 10.5px; font-weight: 600;
+  padding: 2px 7px; border-radius: 6px; cursor: pointer;
+}
+.log-pill.on {
+  background: var(--grad); color: #fff;
+}
+.log-search {
+  flex: 1; min-width: 70px; padding: 3px 8px; border-radius: 8px; font: inherit; font-size: 11px;
+  background: var(--card2); color: var(--fg); border: 1px solid var(--line);
+}
+
+/* Collapsible Settings Groups */
+.set-group.is-collapsible {
+  display: flex; align-items: center; justify-content: space-between; cursor: pointer; user-select: none;
+  padding: 4px 2px; border-radius: 6px; transition: color .15s ease, background .15s ease;
+}
+.set-group.is-collapsible:hover {
+  color: var(--fg); background: rgba(124, 140, 255, .07);
+}
+.set-chev {
+  font-size: 10px; opacity: .75; transition: transform .2s ease;
+}
+.set-group.is-collapsed .set-chev {
+  transform: rotate(-90deg);
+}
+.set-panel.is-collapsed {
+  display: none;
+}
