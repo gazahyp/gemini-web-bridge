@@ -3074,20 +3074,45 @@ function encodeWavBase64(audioBuf, targetRate = 16000) {
   const srcRate = audioBuf.sampleRate || 48000;
   const chCount = Math.max(1, audioBuf.numberOfChannels || 1);
   const srcLen = audioBuf.length;
-  const mono = new Float32Array(srcLen);
+  const rawMono = new Float32Array(srcLen);
   for (let c = 0; c < chCount; c++) {
     const data = audioBuf.getChannelData(c);
-    for (let i = 0; i < srcLen; i++) mono[i] += data[i] / chCount;
+    for (let i = 0; i < srcLen; i++) rawMono[i] += data[i] / chCount;
+  }
+  // 1-pole high-pass (~80Hz) to remove DC offset & low-frequency fan/AC rumble
+  const mono = new Float32Array(srcLen);
+  const hpAlpha = Math.exp(-2 * Math.PI * 80 / srcRate);
+  let prevX = 0, prevY = 0;
+  for (let i = 0; i < srcLen; i++) {
+    const x = rawMono[i];
+    const y = hpAlpha * (prevY + x - prevX);
+    prevX = x;
+    prevY = y;
+    mono[i] = y;
   }
   let peakAmp = 0;
   for (let i = 0; i < srcLen; i++) {
     const a = Math.abs(mono[i]);
     if (a > peakAmp) peakAmp = a;
   }
-  const boost = (peakAmp > 0.004 && peakAmp < 0.28) ? Math.min(4.0, 0.72 / peakAmp) : 1.0;
+  // Auto-trim leading & trailing silence while preserving 160ms padding
+  const silThresh = Math.max(0.008, peakAmp * 0.045);
+  let startIdx = 0, endIdx = srcLen - 1;
+  while (startIdx < srcLen && Math.abs(mono[startIdx]) < silThresh) startIdx++;
+  while (endIdx > startIdx && Math.abs(mono[endIdx]) < silThresh) endIdx--;
+  const padSamples = Math.floor(srcRate * 0.16);
+  if (startIdx < endIdx) {
+    startIdx = Math.max(0, startIdx - padSamples);
+    endIdx = Math.min(srcLen - 1, endIdx + padSamples);
+  } else {
+    startIdx = 0;
+    endIdx = srcLen - 1;
+  }
+  const trimmedLen = Math.max(1, endIdx - startIdx + 1);
+  const boost = (peakAmp > 0.004 && peakAmp < 0.35) ? Math.min(4.5, 0.78 / peakAmp) : 1.0;
   const rate = srcRate > targetRate ? targetRate : srcRate;
   const ratio = srcRate / rate;
-  const outLen = Math.max(1, Math.floor(srcLen / ratio));
+  const outLen = Math.max(1, Math.floor(trimmedLen / ratio));
   const buf = new ArrayBuffer(44 + outLen * 2);
   const view = new DataView(buf);
   const wStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
@@ -3106,9 +3131,16 @@ function encodeWavBase64(audioBuf, targetRate = 16000) {
   view.setUint32(40, outLen * 2, true);
   let pos = 44;
   for (let i = 0; i < outLen; i++) {
-    const idx = Math.min(srcLen - 1, Math.floor(i * ratio));
-    const s = Math.max(-1, Math.min(1, mono[idx] * boost));
-    view.setInt16(pos, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    // Box-filter averaging across [w0..w1) prevents downsampling aliasing
+    const w0 = startIdx + Math.floor(i * ratio);
+    const w1 = Math.min(endIdx + 1, Math.max(w0 + 1, startIdx + Math.floor((i + 1) * ratio)));
+    let acc = 0;
+    for (let k = w0; k < w1; k++) acc += mono[k];
+    const avg = acc / Math.max(1, w1 - w0);
+    const boosted = avg * boost;
+    const s = Math.abs(boosted) > 0.85 ? Math.tanh(boosted) : boosted;
+    const clamped = Math.max(-1, Math.min(1, s));
+    view.setInt16(pos, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
     pos += 2;
   }
   const bytes = new Uint8Array(buf);
@@ -3337,28 +3369,42 @@ async function toggleVoiceRecord(forcedDeviceId = "") {
       }
     } catch (_) {}
 
-    // Optional browser SpeechRecognition after mic stream is established
+    // Optional browser SpeechRecognition after mic stream is established (auto-restarts if it stops mid-recording)
     setTimeout(() => {
       if (!recState || recState !== st || st.cancelled) return;
       try {
         const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
         if (SR) {
-          const recog = new SR();
-          recog.lang = "id-ID";
-          recog.continuous = true;
-          recog.interimResults = true;
-          recog.onresult = (ev) => {
+          let committed = "";
+          const startRecog = () => {
             if (!recState || recState !== st || st.cancelled) return;
-            let txt = "";
-            for (let i = 0; i < ev.results.length; i++) {
-              txt += (ev.results[i][0]?.transcript || "") + " ";
-            }
-            st.liveText = txt.replace(/\s+/g, " ").trim();
-            setRecUi(true, st.sec, st.isVoice, st.liveText);
+            const recog = new SR();
+            recog.lang = "id-ID";
+            recog.continuous = true;
+            recog.interimResults = true;
+            recog.onresult = (ev) => {
+              if (!recState || recState !== st || st.cancelled) return;
+              let finals = "", interim = "";
+              for (let i = 0; i < ev.results.length; i++) {
+                const seg = ev.results[i][0]?.transcript || "";
+                if (ev.results[i].isFinal) finals += seg + " ";
+                else interim += seg + " ";
+              }
+              const joined = (committed + " " + finals + " " + interim).replace(/\s+/g, " ").trim();
+              if (finals) committed = (committed + " " + finals).replace(/\s+/g, " ").trim();
+              st.liveText = joined;
+              setRecUi(true, st.sec, st.isVoice, st.liveText);
+            };
+            recog.onerror = () => {};
+            recog.onend = () => {
+              if (recState && recState === st && !st.cancelled && st.sec < 88) {
+                setTimeout(startRecog, 180);
+              }
+            };
+            recog.start();
+            st.recog = recog;
           };
-          recog.onerror = () => {};
-          recog.start();
-          st.recog = recog;
+          startRecog();
         }
       } catch (_) {}
     }, 140);
@@ -3392,9 +3438,16 @@ async function toggleVoiceRecord(forcedDeviceId = "") {
       if (!recState) return;
       recState.sec++;
       setRecUi(true, recState.sec, recState.isVoice, recState.liveText);
+      const stEl = $("#hermesRecStatus");
       if (recState.sec >= 3 && recState.maxSignal < 0.005) {
-        const stEl = $("#hermesRecStatus");
         if (stEl && !recState.isVoice) stEl.textContent = "Mic senyap — cek pilihan Mic";
+      } else if (recState.sec >= 82 && stEl) {
+        stEl.textContent = `Hampir batas 90s (${90 - recState.sec}d)…`;
+      }
+      // Smart VAD auto-send: after user clearly spoke, auto-send after 2.6s continuous silence
+      if (recState.sec >= 2 && recState.maxSignal >= 0.035 && recState.lastVoiceAt > 0 && (Date.now() - recState.lastVoiceAt) >= 2600) {
+        toggleVoiceRecord();
+        return;
       }
       if (recState.sec >= 90) toggleVoiceRecord();
     }, 1000);
@@ -3403,6 +3456,17 @@ async function toggleVoiceRecord(forcedDeviceId = "") {
     toast("Izin mikrofon ditolak / tidak ada mic");
   }
 }
+
+document.addEventListener("keydown", (ev) => {
+  if (!recState) return;
+  if (ev.key === "Escape") {
+    ev.preventDefault();
+    cancelVoiceRecord();
+  } else if (ev.key === "Enter" && !ev.shiftKey && ev.target?.id !== "hermesQ") {
+    ev.preventDefault();
+    toggleVoiceRecord();
+  }
+});
 
 document.addEventListener("change", (ev) => {
   if (ev.target?.id === "hermesRecDev") {

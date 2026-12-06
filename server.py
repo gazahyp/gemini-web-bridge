@@ -2419,6 +2419,7 @@ async def ext_action(req: Request):
                 if audio_data or attach_parts or att_txt_ctx:
                     parts = []
                     if audio_data:
+                        live_hint = str(data.get("live_text") or "").strip()
                         txt_instr = (
                             f"{q}\n\n" if q else ""
                         ) + (
@@ -2426,7 +2427,7 @@ async def ext_action(req: Request):
                             "Pada BARIS PERTAMA balasanmu, WAJIB tuliskan transkrip ucapan suara pengguna dengan format persis:\n"
                             "[TRANSKRIP]: \"<kata-kata yang diucapkan di audio>\"\n"
                             "Lalu di baris baru setelahnya tuliskan tanggapanmu secara jelas."
-                        )
+                        ) + (f"\n(Petunjuk transkrip awal browser, koreksi jika ada salah dengar: \"{live_hint[:300]}\")" if live_hint else "")
                         parts.append({"type": "text", "text": txt_instr})
                         parts.append({"type": "audio", "filename": audio_name, "file_data": audio_data})
                     else:
