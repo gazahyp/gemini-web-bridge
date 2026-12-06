@@ -94,17 +94,20 @@ def park_offscreen(win: webview.Window):
         def _apply():
             try:
                 from System.Drawing import Point
-                hwnd = int(native.Handle.ToInt64())
                 u32 = ctypes.WinDLL("user32", use_last_error=True)
+                hwnd = int(native.Handle.ToInt64())
+                u32.ShowWindow(wt.HWND(hwnd), 0)  # SW_HIDE before style change so taskbar button never sticks
+                native.Opacity = 0.0
+                native.Location = Point(-32000, -32000)
                 try:
-                    native.ShowInTaskbar = False
-                    native.Opacity = 0.0
-                    native.Location = Point(-32000, -32000)
+                    native.ShowInTaskbar = False  # may recreate WinForms Handle
                 except Exception:
                     pass
+                hwnd = int(native.Handle.ToInt64())
                 ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)
                 u32.SetWindowLongW(wt.HWND(hwnd), -20, (ex & ~0x00040000) | 0x00000080 | 0x08000000 | 0x00000020)
-                u32.SetWindowPos(wt.HWND(hwnd), None, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010)
+                u32.SetWindowPos(wt.HWND(hwnd), None, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0020)
+                u32.ShowWindow(wt.HWND(hwnd), 8)  # SW_SHOWNA (compositor active, no focus, no taskbar)
             except Exception:
                 pass
 
@@ -244,14 +247,18 @@ class GptSlotWorker:
                 if native is not None:
                     def _do():
                         try:
-                            hwnd = int(native.Handle.ToInt64())
                             u32 = ctypes.WinDLL("user32", use_last_error=True)
+                            try:
+                                native.ShowInTaskbar = True
+                            except Exception:
+                                pass
+                            hwnd = int(native.Handle.ToInt64())
                             ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)
                             u32.SetWindowLongW(wt.HWND(hwnd), -20, (ex & ~(0x00000080 | 0x08000000 | 0x00000020)) | 0x00040000)
-                            native.ShowInTaskbar = True
                             native.Opacity = 1.0
                             native.Left = 140 + (self.slot % 4) * 30
                             native.Top = 100 + (self.slot % 4) * 25
+                            u32.SetWindowPos(wt.HWND(hwnd), None, int(native.Left), int(native.Top), 0, 0, 0x0001 | 0x0004 | 0x0020)
                             native.Show()
                             native.BringToFront()
                             native.Activate()

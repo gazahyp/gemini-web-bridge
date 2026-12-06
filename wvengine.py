@@ -160,33 +160,36 @@ def set_wv_stealth(win: webview.Window | None, active: bool):
 
         def _apply():
             from System.Drawing import Point
-            hwnd = int(native.Handle.ToInt64())
             u32 = ctypes.WinDLL("user32", use_last_error=True)
-            ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)
-            # Strip WS_EX_APPWINDOW (0x40000); ensure WS_EX_TOOLWINDOW (0x80)
-            ex_tool = (ex & ~0x00040000) | 0x00000080
+            hwnd = int(native.Handle.ToInt64())
             if active:
-                try:
-                    native.ShowInTaskbar = False
-                except Exception:
-                    pass
-                u32.SetWindowLongW(wt.HWND(hwnd), -20, ex_tool | 0x08000000 | 0x00000020)  # + WS_EX_NOACTIVATE + WS_EX_TRANSPARENT
+                # Hide first so ShowInTaskbar/GWL_EXSTYLE changes never register a taskbar button
+                u32.ShowWindow(wt.HWND(hwnd), 0)  # SW_HIDE
                 native.Opacity = 0.0
                 native.Location = Point(-32000, -32000)
-                # Keep parked offscreen with SWP_NOACTIVATE before showing
-                u32.SetWindowPos(wt.HWND(hwnd), None, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010)
-                native.Visible = True
-                u32.SetWindowPos(wt.HWND(hwnd), None, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010)
+                try:
+                    native.ShowInTaskbar = False  # may recreate WinForms Handle
+                except Exception:
+                    pass
+                hwnd = int(native.Handle.ToInt64())
+                ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)
+                ex_tool = (ex & ~0x00040000) | 0x00000080
+                u32.SetWindowLongW(wt.HWND(hwnd), -20, ex_tool | 0x08000000 | 0x00000020)  # + WS_EX_NOACTIVATE + WS_EX_TRANSPARENT
+                u32.SetWindowPos(wt.HWND(hwnd), None, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0020)
+                u32.ShowWindow(wt.HWND(hwnd), 8)  # SW_SHOWNA (compositor active, no focus, no taskbar)
             else:
+                u32.ShowWindow(wt.HWND(hwnd), 0)  # SW_HIDE
                 native.Visible = False
                 native.Hide()
-                # Park offscreen without SWP_SHOWWINDOW (0x01 | 0x04 | 0x10 | SWP_HIDEWINDOW 0x80)
-                u32.SetWindowPos(wt.HWND(hwnd), None, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0080)
-                u32.SetWindowLongW(wt.HWND(hwnd), -20, ex_tool & ~(0x08000000 | 0x00000020))
                 try:
                     native.ShowInTaskbar = False
                 except Exception:
                     pass
+                hwnd = int(native.Handle.ToInt64())
+                ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)
+                ex_tool = (ex & ~0x00040000) | 0x00000080
+                u32.SetWindowLongW(wt.HWND(hwnd), -20, ex_tool & ~(0x08000000 | 0x00000020))
+                u32.SetWindowPos(wt.HWND(hwnd), None, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0020 | 0x0080)
 
         if getattr(native, "InvokeRequired", False):
             from System import Action
@@ -207,16 +210,16 @@ def restore_wv_onscreen(win: webview.Window | None, x: int = 100, y: int = 100):
             return
 
         def _apply():
-            hwnd = int(native.Handle.ToInt64())
             u32 = ctypes.WinDLL("user32", use_last_error=True)
-            ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)
-            u32.SetWindowLongW(wt.HWND(hwnd), -20, (ex & ~(0x08000000 | 0x00000020 | 0x00000080)) | 0x00040000)
             try:
                 native.ShowInTaskbar = True
             except Exception:
                 pass
+            hwnd = int(native.Handle.ToInt64())
+            ex = u32.GetWindowLongW(wt.HWND(hwnd), -20)
+            u32.SetWindowLongW(wt.HWND(hwnd), -20, (ex & ~(0x08000000 | 0x00000020 | 0x00000080)) | 0x00040000)
             native.Opacity = 1.0
-            u32.SetWindowPos(wt.HWND(hwnd), None, int(x), int(y), 0, 0, 0x0001 | 0x0004 | 0x0040)
+            u32.SetWindowPos(wt.HWND(hwnd), None, int(x), int(y), 0, 0, 0x0001 | 0x0004 | 0x0020 | 0x0040)
 
         if getattr(native, "InvokeRequired", False):
             from System import Action
@@ -527,6 +530,7 @@ class WebViewEngine:
         with self._pending_lock:
             self._pending[jid] = (ev, box)
         try:
+            set_wv_mem_state(win, low=False, suspend=False)
             is_gpt = (provider == "chatgpt") or any(w is win for w in list(self.gpt_workers.values()))
             if is_gpt:
                 self._inject_gpt(win)

@@ -1943,7 +1943,9 @@ async function refresh() {
   if (state) {
     const mtE = $("#mtEngine"), mtJ = $("#mtJobs"), mtR = $("#mtRam");
     if (mtE) mtE.textContent = state.engine === "webview2" ? "WebView2" : "Brave CDP";
-    const jobsN = (state.active_jobs || []).length;
+    const gptBusy = (state.gpt?.accounts || []).filter((a) => a.busy).length;
+    const claudeBusy = (state.claude?.accounts || []).filter((a) => a.busy).length;
+    const jobsN = (state.active_jobs || []).length + gptBusy + claudeBusy;
     if (mtJ) {
       mtJ.textContent = jobsN ? `${jobsN} aktif` : "0 aktif";
       mtJ.classList.toggle("is-busy", jobsN > 0);
