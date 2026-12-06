@@ -4660,7 +4660,7 @@ def _clean_error_note(err: str) -> str:
     if s.startswith("{"):
         obj = _loads_loose(s)
         if isinstance(obj, dict):
-            msg = obj.get("why") or obj.get("message") or obj.get("detail") or (obj.get("error") or {}).get("message") if isinstance(obj.get("error"), dict) else obj.get("error")
+            msg = obj.get("why") or obj.get("message") or obj.get("detail") or ((obj.get("error") or {}).get("message") if isinstance(obj.get("error"), dict) else obj.get("error"))
             if isinstance(msg, str) and msg.strip():
                 s = msg.strip()
     return " ".join(s.split())[:140]
