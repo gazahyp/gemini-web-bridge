@@ -5851,6 +5851,39 @@ RESILIENT_BUDGET_S = 540          # tidak memulai percobaan baru setelah ini (jo
 RESILIENT_BACKOFF = (0, 0, 0, 8, 15, 25, 40)
 NONRETRY_PAT = re.compile(r"CAPTCHA|belum login|di-pause|dinonaktifkan|Dibatalkan manual", re.I)
 
+_WEB_LIMIT_PAT = re.compile(
+    r"(?:reached|hit|used up) (?:your|the) (?:\w+ )?(?:message|usage|rate) limit|out of (?:free )?messages|"
+    r"(?:message|usage) limit (?:reached|resets|will reset)|limit (?:resets|will reset) (?:at|in)|"
+    r"mencapai batas (?:pesan|penggunaan|harian)|batas pesan \w+[^\n]{0,40}direset|direset pada \d",
+    re.I,
+)
+
+
+def _reset_cooldown_secs(text: str, default_s: int = 1800) -> int:
+    """Seconds until the reset time named in a web-provider limit message (e.g. 'Direset pada 15.00', 'resets at 3 PM')."""
+    t = text or ""
+    now = time.localtime()
+    m = re.search(r"(?:direset pada|reset(?:s)? (?:at|pada))\s*(\d{1,2})(?:[.:](\d{2}))?\s*([ap]\.?m\.?)?", t, re.I)
+    if m:
+        hh, mm = int(m.group(1)), int(m.group(2) or 0)
+        ap = (m.group(3) or "").lower().replace(".", "")
+        if ap == "pm" and hh < 12:
+            hh += 12
+        elif ap == "am" and hh == 12:
+            hh = 0
+        if 0 <= hh <= 23 and 0 <= mm <= 59:
+            target = time.mktime((now.tm_year, now.tm_mon, now.tm_mday, hh, mm, 0, 0, 0, -1))
+            if target <= time.time():
+                target += 86400
+            return int(max(300, min(24 * 3600, target - time.time() + 60)))
+    m = re.search(r"(\d+)\s*(?:jam|hours?|hrs?)\b", t, re.I)
+    if m:
+        return int(max(300, min(24 * 3600, int(m.group(1)) * 3600)))
+    m = re.search(r"(\d+)\s*(?:menit|minutes?|mins?)\b", t, re.I)
+    if m:
+        return int(max(120, min(24 * 3600, int(m.group(1)) * 60 + 30)))
+    return default_s
+
 
 def _strip_acct(model: str) -> str:
     return (model or DEFAULT_ALIAS).split("@", 1)[0]
@@ -6030,6 +6063,17 @@ async def _generate_web(
 
     text = _strip_gpt_upsell(res.get("text") or "")
     chat_url = res.get("chatUrl")
+    if not (res.get("media") or []) and len(text) < 400 and _WEB_LIMIT_PAT.search(text):
+        # "You've reached your message limit / Anda telah mencapai batas pesan" arrives as a normal reply:
+        # pause this account until the stated reset time and let generate_resilient fall back to another provider
+        cd_s = _reset_cooldown_secs(text)
+        cooldown[used_acct] = time.time() + cd_s
+        if used_acct in accounts:
+            accounts[used_acct]["error"] = f"Batas pesan {label} — jeda {cd_s // 60} mnt"
+        web_record(pfx, used_acct, False, time.time() - t0, len(prompt), len(text), note=f"batas pesan: {text[:120]}")
+        _forget_conv(messages)
+        log(f"{pfx}{used_acct} kena batas pesan {label} -> jeda {cd_s // 60} mnt: {text[:100]}")
+        raise RuntimeError(f"{label} kena batas pesan (jeda {cd_s // 60} mnt): {text[:120]}")
     if chat_url and len(text) < 220 and _FILE_ACK_STUB_PAT.search(text.strip()):
         log(f"{pfx}{used_acct} hanya membalas meta-stub file ('{text[:60]}') -> kirim dorongan jawab langsung")
         res_stub = await run_job(used_acct, "Do NOT describe or acknowledge the uploaded file. Answer the user's latest message directly now.", chat_url, False, mode=web_mode_for(provider, model, used_acct), images=[], provider=provider)

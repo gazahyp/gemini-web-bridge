@@ -50,14 +50,14 @@ _STATE: dict[str, Any] = {
 
 
 def _ver_tuple(v: str) -> tuple[int, ...]:
-    nums = [int(x) for x in re.findall(r"\d+", str(v or ""))]
+    nums = [int(x) for x in re.findall(r"\d+", str(v or "")[:64])]
     return tuple(nums) if nums else (0,)
 
 
 def _read_local_version(app_dir: Path) -> str:
     try:
         m = json.loads((app_dir / "extension" / "manifest.json").read_text(encoding="utf-8"))
-        return str(m.get("version") or "0.0.0")
+        return str(m.get("version") or "0.0.0") if isinstance(m, dict) else "0.0.0"
     except Exception:
         return "0.0.0"
 
@@ -67,7 +67,7 @@ def _read_local_sha(app_dir: Path) -> str:
     if vf.is_file():
         try:
             d = json.loads(vf.read_text(encoding="utf-8"))
-            if d.get("sha"):
+            if isinstance(d, dict) and d.get("sha"):
                 return str(d["sha"])
         except Exception:
             pass
@@ -106,7 +106,10 @@ def _save_meta():
             k: _STATE.get(k)
             for k in ("etag", "last_check", "remote_sha", "remote_version", "commit_message", "commit_date", "notified_key")
         }
-        (_APP_DIR / "update_state.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        sf = _APP_DIR / "update_state.json"
+        tmp = sf.with_name(sf.name + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, sf)
     except Exception:
         pass
 
@@ -168,7 +171,7 @@ def _http_json(url: str, etag: str = "", timeout: float = 8.0) -> tuple[int, Any
     req = urllib.request.Request(url, headers=hdrs)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            raw = r.read().decode("utf-8", errors="replace")
+            raw = r.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
             return getattr(r, "status", 200), json.loads(raw), str(r.headers.get("ETag") or "")
     except urllib.error.HTTPError as he:
         if he.code == 304:
@@ -194,7 +197,7 @@ def _fetch_remote_meta(repo: str, branch: str, etag: str = "") -> tuple[str, str
         )
         if code == 200 and isinstance(data, dict):
             remote_sha = str(data.get("sha") or "")
-            cinfo = data.get("commit") or {}
+            cinfo = data.get("commit") if isinstance(data.get("commit"), dict) else {}
             msg = str(cinfo.get("message") or "").splitlines()[0].strip()[:120]
             cdate = str((cinfo.get("author") or {}).get("date") or "")
     except urllib.error.HTTPError as he:
@@ -267,7 +270,7 @@ def check_update(force: bool = False) -> dict[str, Any]:
         elif force:
             _LOG(f"updater: sudah versi terbaru (v{cur_ver} {cur_sha[:7]})")
     except Exception as e:
-        err_s = str(e)[:140]
+        err_s = f"{type(e).__name__}: {e}"[:140]
         with _LOCK:
             _STATE["error"] = err_s
             _STATE["last_check"] = time.time()
@@ -371,6 +374,10 @@ def _run_apply_update():
                 _STATE["stage"] = f"Mengekstrak berkas ({len(members)} item)…"
                 _STATE["progress"] = 74
             for idx, member in enumerate(members, 1):
+                _dest = (extract_dir / member.filename).resolve()
+                _base = extract_dir.resolve()
+                if _dest != _base and _base not in _dest.parents:
+                    raise RuntimeError(f"entri arsip tidak aman: {member.filename[:80]}")
                 zf.extract(member, extract_dir)
                 if idx == total_m or idx % 3 == 0:
                     with _LOCK:
@@ -495,7 +502,7 @@ Remove-Item -LiteralPath $WorkDir -Recurse -Force
 
         threading.Thread(target=_watchdog, daemon=True, name="gwb-upd-watchdog").start()
     except Exception as e:
-        err_s = str(e)[:150]
+        err_s = f"{type(e).__name__}: {e}"[:150]
         with _LOCK:
             _STATE["applying"] = False
             _STATE["phase"] = "error"
@@ -535,8 +542,11 @@ def start_loop():
                 auto_on = True if _SETTINGS_FN is None else bool(_SETTINGS_FN().get("auto_update", True))
                 if auto_on:
                     check_update(force=False)
-            except Exception:
-                pass
+            except Exception as e:
+                try:
+                    _LOG("updater: loop cek otomatis gagal:", f"{type(e).__name__}: {e}"[:140])
+                except Exception:
+                    pass
             time.sleep(6 * 3600)
 
     threading.Thread(target=_loop, daemon=True, name="gwb-updater").start()

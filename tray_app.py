@@ -24,7 +24,7 @@ except Exception:
 def _crash_log(msg: str):
     try:
         if _CRASH_F:
-            _CRASH_F.write(msg)
+            _CRASH_F.write(str(msg)[:20000])
             _CRASH_F.flush()
     except Exception:
         pass
@@ -77,7 +77,10 @@ if str(HERE) not in sys.path:
 
 LOG_FILE = HERE / "bridge.log"
 if sys.stdout is None or sys.stderr is None or "pythonw" in Path(sys.executable).name.lower():
-    _log_fh = open(LOG_FILE, "a", encoding="utf-8", buffering=1)
+    try:
+        _log_fh = open(LOG_FILE, "a", encoding="utf-8", buffering=1)
+    except OSError:
+        _log_fh = open(os.devnull, "w", encoding="utf-8")
     sys.stdout = _log_fh
     sys.stderr = _log_fh
 
@@ -139,7 +142,7 @@ def _single_instance_or_signal(start_hidden: bool) -> tuple[int, int] | None:
 def _health_ok() -> bool:
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{server.PORT}/health", timeout=0.6) as r:
-            return r.status == 200
+            return getattr(r, "status", 0) == 200
     except Exception:
         return False
 
@@ -173,10 +176,15 @@ def _cleanup_on_exit():
 
 
 def _server_host() -> str:
-    return "0.0.0.0" if server.S.settings.get("lan_access", False) else "127.0.0.1"
+    try:
+        return "0.0.0.0" if server.S.settings.get("lan_access", False) else "127.0.0.1"
+    except Exception:
+        return "127.0.0.1"
 
 
 def _start_uvicorn(host: str):
+    if host not in ("0.0.0.0", "127.0.0.1"):
+        host = "127.0.0.1"
     cfg = uvicorn.Config(server.app, host=host, port=server.PORT, log_level="warning")
     srv = uvicorn.Server(cfg)
     _uvicorn_srv[0] = srv
@@ -194,11 +202,16 @@ def _rebind_server():
         if th is not None and th.is_alive():
             th.join(timeout=3.5)
         time.sleep(0.15)
-        _start_uvicorn(_server_host())
+        try:
+            _start_uvicorn(_server_host())
+        except Exception as e:
+            print(f"tray: rebind server gagal: {type(e).__name__}: {e}", flush=True)
+            return
         for _ in range(30):
             if _health_ok():
                 return
             time.sleep(0.15)
+        print("tray: server belum sehat setelah rebind", flush=True)
 
 
 server._rebind_callback = lambda: threading.Thread(target=_rebind_server, daemon=True, name="gwb-rebind").start()
@@ -212,6 +225,7 @@ def _ensure_server():
         if _health_ok():
             return
         time.sleep(0.15)
+    print("tray: server belum sehat setelah dijalankan", flush=True)
 
 
 def _popup_pos() -> tuple[int, int]:
@@ -260,6 +274,8 @@ _ICON_HANDLE_CACHE: dict[int, int] = {}
 
 def _get_icon_handle(size: int) -> int:
     """Load and cache HICON handles for ICON_ICO so repeated styling never leaks GDI handles."""
+    if not isinstance(size, int) or size <= 0:
+        return 0
     h = _ICON_HANDLE_CACHE.get(size)
     if h:
         return h
@@ -282,7 +298,10 @@ def _run_on_ui(win, fn):
         return
     if getattr(native, "InvokeRequired", False):
         from System import Action
-        native.Invoke(Action(fn))
+        try:
+            native.Invoke(Action(fn))
+        except Exception as e:
+            _crash_log(f"[{time.strftime('%H:%M:%S')}] _run_on_ui Invoke gagal: {type(e).__name__}: {e}\n")
     else:
         fn()
 
@@ -1178,6 +1197,9 @@ def main():
     def do_open_folder(_icon=None, _item=None):
         subprocess.Popen(["explorer", str(HERE)])
 
+    # set once the pystray icon exists; update menu items use it for balloon notifications
+    tray_holder: list = [None]
+
     def do_check_update(_icon=None, _item=None):
         def _run():
             try:
@@ -1314,7 +1336,9 @@ def main():
 
             def _do_trim_ram():
                 try:
-                    req = urllib.request.Request(f"{BASE_URL}/ram/trim", data=b"{}", headers={"Content-Type": "application/json"}, method="POST")
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{server.PORT}/ram/trim", data=b"{}",
+                        headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{server.PORT}"}, method="POST")
                     with urllib.request.urlopen(req, timeout=15):
                         pass
                 except Exception:
@@ -1377,6 +1401,7 @@ def main():
     tray = pystray.Icon("gemini-web-bridge", img, "AI Web Bridge", pystray.Menu(
         pystray.MenuItem("Buka Popup", toggle_popup, default=True),
     ))
+    tray_holder[0] = tray
 
     def _setup_tray(ic):
         import pystray._win32 as w32
