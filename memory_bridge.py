@@ -14,7 +14,7 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 MEMORY_FILE = HERE / "bridge_memory.json"
-HERMES_MEM_DIR = Path.home() / ".hermes" / "memories"
+HERMES_MEM_DIR = Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes")) / "memories"
 _LOCK = threading.Lock()
 _OBS_CACHE: dict[str, Any] = {"ts": 0.0, "vault": "", "notes": [], "backlinks": {}}
 
@@ -47,9 +47,16 @@ def _atomic_write(path: Path, data: Any) -> None:
         import crashguard
         crashguard.atomic_write_json(path, data, indent=2)
     except Exception:
-        tmp = path.with_suffix(".json.tmp")
+        tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if attempt >= 4:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
 
 
 def _obsidian_vault() -> Path | None:
@@ -103,7 +110,7 @@ def _read_hermes_file(fname: str) -> list[str]:
     if not fp.is_file():
         return []
     try:
-        raw = fp.read_text(encoding="utf-8", errors="replace")
+        raw = fp.read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
         return []
     if "\n§\n" in raw or "\r\n§\r\n" in raw:
@@ -115,8 +122,17 @@ def _read_hermes_file(fname: str) -> list[str]:
 def _write_hermes_file(fname: str, items: list[str]) -> Path:
     HERMES_MEM_DIR.mkdir(parents=True, exist_ok=True)
     fp = HERMES_MEM_DIR / fname
-    fp.write_text("\n§\n".join(items) + ("\n" if items else ""), encoding="utf-8")
+    tmp = fp.with_name(fp.name + ".tmp")
+    tmp.write_text("\n§\n".join(items) + ("\n" if items else ""), encoding="utf-8")
+    os.replace(tmp, fp)
     return fp
+
+
+def _safe_mtime(p: Path) -> float:
+    try:
+        return p.stat().st_mtime
+    except OSError:
+        return 0.0
 
 
 def _scan_obsidian_notes(force: bool = False) -> tuple[str, list[dict[str, Any]], dict[str, list[str]]]:
@@ -134,12 +150,12 @@ def _scan_obsidian_notes(force: bool = False) -> tuple[str, list[dict[str, Any]]
             rel = p.relative_to(vp).as_posix()
         except ValueError:
             continue
-        if rel.startswith(".obsidian/") or rel.startswith("Templates/") or p.name.lower() == "readme.md":
+        if rel.startswith(".obsidian/") or rel.startswith(".trash/") or rel.startswith(".git/") or rel.startswith("Templates/") or p.name.lower() == "readme.md":
             continue
         if "/Claude Memory/" in rel or "/External Skills/" in rel or "/Hermes Skills/" in rel or "/Otak Stubs" in rel or "/Vault Merge" in rel:
             continue
         raw_files.append(p)
-    raw_files.sort(key=lambda x: x.stat().st_mtime, reverse=True)
+    raw_files.sort(key=_safe_mtime, reverse=True)
 
     notes: list[dict[str, Any]] = []
     backlinks: dict[str, list[str]] = {}

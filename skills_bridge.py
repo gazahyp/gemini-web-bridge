@@ -27,6 +27,7 @@ _STOPWORDS = {
     "used", "how", "can", "are", "you", "all", "any", "not", "but", "via", "also", "more",
     "dan", "yang", "untuk", "dari", "pada", "atau", "dengan", "bisa", "akan", "jika", "saat",
     "skill", "skills", "plugin", "guide", "helper", "tool", "tools", "work", "make", "create",
+    "ini", "itu", "ke", "di", "ada", "juga",
 }
 
 
@@ -40,10 +41,12 @@ def _candidate_vaults() -> list[Path]:
     obs_cfg = Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming"))) / "obsidian" / "obsidian.json"
     if obs_cfg.is_file():
         try:
-            data = json.loads(obs_cfg.read_text(encoding="utf-8"))
-            vaults = data.get("vaults") or {}
+            data = json.loads(obs_cfg.read_text(encoding="utf-8-sig"))
+            vaults = data.get("vaults") if isinstance(data, dict) else None
+            if not isinstance(vaults, dict):
+                vaults = {}
             # Open vaults first
-            ordered = sorted(vaults.values(), key=lambda v: (not v.get("open"), -(v.get("ts") or 0)))
+            ordered = sorted((v for v in vaults.values() if isinstance(v, dict)), key=lambda v: (not v.get("open"), -(v.get("ts") if isinstance(v.get("ts"), (int, float)) else 0)))
             for v in ordered:
                 p = v.get("path")
                 if p:
