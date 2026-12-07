@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="id">
 <head>
   <meta charset="utf-8" />
@@ -24,7 +24,7 @@
       </div>
       <div class="boot-brand">
         <div class="boot-title">AI Web Bridge</div>
-        <div class="boot-sub" id="bootSub">Menghubungkan sistemâ€¦</div>
+        <div class="boot-sub" id="bootSub">Menghubungkan sistem…</div>
       </div>
       <div class="boot-prog" id="bootProg" aria-hidden="true"><span></span></div>
       <div class="boot-steps" id="bootSteps"></div>
@@ -37,7 +37,7 @@
       <h1>AI Web Bridge</h1>
       <div class="sub" id="sub">Hermes &harr; Gemini</div>
     </div>
-    <button type="button" class="pill pill-btn" id="conn" data-tip="Klik untuk ganti status atau engine" aria-haspopup="menu" aria-expanded="false"><span id="connLbl">â€¦</span></button>
+    <button type="button" class="pill pill-btn" id="conn" data-tip="Klik untuk ganti status atau engine" aria-haspopup="menu" aria-expanded="false"><span id="connLbl">…</span></button>
     <div class="win-actions">
       <button class="win-btn" id="winReload" data-tip="Reload" aria-label="Reload"></button>
       <button class="win-close" id="winClose" data-tip="Tutup" aria-label="Tutup"></button>
@@ -63,7 +63,7 @@
     <div class="bridge-info">
       <div class="label">Bridge</div>
       <div class="hint" id="pauseHint">Hermes boleh kirim job</div>
-      <div class="hint hermes-hint" id="hermesHint">Mendeteksi Hermesâ€¦</div>
+      <div class="hint hermes-hint" id="hermesHint">Mendeteksi Hermes…</div>
     </div>
     <div class="bridge-right">
       <button class="sync-btn" id="syncHermes" data-tip="Sinkronkan ke Hermes" aria-label="Sinkronkan ke Hermes"></button>
@@ -88,6 +88,7 @@
           <button type="button" data-gpreset="research" data-tip="Riset: konteks lebih lebar untuk analisa mendalam">Riset</button>
         </div>
       </div>
+      <div class="edittest-row"><span class="preset-lbl">Uji</span><button type="button" class="edittest-btn" data-edittest="gpt-auto" data-tip="Suruh AI ini mengedit file contoh lewat tool, lalu cek hasilnya">Tes edit file</button><span class="edittest-res" data-edittest-res="gpt-auto"></span></div>
     </section>
     <div class="gpt-note" id="gptNote" hidden></div>
     <div id="gptAccounts"></div>
@@ -110,6 +111,7 @@
           <button type="button" data-gpreset="research" data-tip="Riset: konteks lebih lebar untuk analisa mendalam">Riset</button>
         </div>
       </div>
+      <div class="edittest-row"><span class="preset-lbl">Uji</span><button type="button" class="edittest-btn" data-edittest="claude-auto" data-tip="Suruh AI ini mengedit file contoh lewat tool, lalu cek hasilnya">Tes edit file</button><span class="edittest-res" data-edittest-res="claude-auto"></span></div>
     </section>
     <div class="claude-note" id="claudeNote" hidden></div>
     <div id="claudeAccounts"></div>
@@ -144,16 +146,16 @@
         <div class="update-ic" id="updLiveIc"></div>
         <div class="upd-head-txt">
           <div class="upd-title-line">
-            <div class="label" id="updLiveTitle">Mengunduh pembaruanâ€¦</div>
+            <div class="label" id="updLiveTitle">Mengunduh pembaruan…</div>
             <span class="upd-ver-pill" id="updLiveVer" hidden></span>
           </div>
-          <div class="hint" id="updStageTxt">Menghubungi GitHubâ€¦</div>
+          <div class="hint" id="updStageTxt">Menghubungi GitHub…</div>
         </div>
         <span class="upd-pct-pill" id="updPctPill">0%</span>
       </div>
       <div class="upd-prog-track"><div class="upd-prog-fill" id="updProgFill" style="width:0%"></div></div>
       <div class="upd-live-meta">
-        <span id="updStatsTxt">Menyiapkan unduhanâ€¦</span>
+        <span id="updStatsTxt">Menyiapkan unduhan…</span>
         <span id="updSpeedTxt"></span>
       </div>
       <div class="upd-steps" id="updSteps">
@@ -197,6 +199,7 @@
         <button type="button" data-preset="research" data-tip="Riset: konteks lebih lebar untuk analisa mendalam">Riset</button>
       </div>
     </div>
+      <div class="edittest-row"><span class="preset-lbl">Uji</span><button type="button" class="edittest-btn" data-edittest="gemini-auto" data-tip="Suruh AI ini mengedit file contoh lewat tool, lalu cek hasilnya">Tes edit file</button><span class="edittest-res" data-edittest-res="gemini-auto"></span></div>
   </section>
 
   <section id="accounts"></section>
@@ -226,7 +229,7 @@
       </div>
     </div>
     <div class="ask-row">
-      <textarea id="hermesQ" rows="2" placeholder="Tanya Gemini (bisa ke Hermes)â€¦"></textarea>
+      <textarea id="hermesQ" rows="2" placeholder="Tanya Gemini (bisa ke Hermes)…"></textarea>
       <input type="file" id="hermesImageInput" multiple accept="image/*" hidden />
       <input type="file" id="hermesVideoInput" multiple accept="video/*" hidden />
       <input type="file" id="hermesFileInput" multiple accept="image/*,video/*,audio/*,.pdf,.txt,.md,.csv,.tsv,.doc,.docx,.xls,.xlsx,.pptx,.json,.yaml,.yml,.xml,.html,.py,.js,.ts,.zip" hidden />
@@ -240,7 +243,7 @@
         <i class="rec-dot" aria-hidden="true"></i>
         <div class="rec-wave" id="hermesRecWave" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
         <div class="rec-info">
-          <span class="rec-txt"><span id="hermesRecStatus">Menunggu suaraâ€¦</span> <b id="hermesRecSec">0:00</b></span>
+          <span class="rec-txt"><span id="hermesRecStatus">Menunggu suara…</span> <b id="hermesRecSec">0:00</b></span>
           <span class="rec-voice-pill" id="hermesRecBadge">Senyap</span>
         </div>
         <button type="button" class="mini-pill" id="hermesRecCancel">Batal</button>
@@ -258,15 +261,15 @@
         <span class="clarify-q" id="clarifyTitle"></span>
         <span class="clarify-badge" id="clarifyMultiBadge" hidden>Multi-select</span>
         <div class="clarify-nav" id="clarifyNav" hidden>
-          <button type="button" class="clarify-nav-btn" id="clarifyPrev" aria-label="Pertanyaan sebelumnya">â†</button>
+          <button type="button" class="clarify-nav-btn" id="clarifyPrev" aria-label="Pertanyaan sebelumnya">←</button>
           <span class="clarify-idx" id="clarifyIdx">1/1</span>
-          <button type="button" class="clarify-nav-btn" id="clarifyNext" aria-label="Pertanyaan berikutnya">â†’</button>
+          <button type="button" class="clarify-nav-btn" id="clarifyNext" aria-label="Pertanyaan berikutnya">→</button>
         </div>
       </div>
       <div class="clarify-list" id="clarifyChoices"></div>
       <div class="clarify-foot">
         <button type="button" class="clarify-skip" id="clarifySkip">Skip</button>
-        <button type="button" class="mini-btn primary clarify-cont" id="clarifyContinue">Continue â†µ</button>
+        <button type="button" class="mini-btn primary clarify-cont" id="clarifyContinue">Continue ↵</button>
       </div>
     </div>
     <div class="ask-ans" id="hermesAnsBox" hidden>
@@ -339,7 +342,7 @@
     </div>
     <div class="qr-drawer" id="qrDrawer" hidden>
       <div class="qr-box" id="qrBox"></div>
-      <div class="qr-cap">Scan dari HP / klien lain Â· wajib Bearer API Key</div>
+      <div class="qr-cap">Scan dari HP / klien lain · wajib Bearer API Key</div>
     </div>
     <div class="cfg-preset-wrap">
       <span class="cfg-preset-lbl">Setup 1-Klik</span>
@@ -436,14 +439,14 @@
       <div class="row set">
         <div class="set-lbl">
           <span>Tool lokal langsung</span>
-          <small class="set-sub" id="toolsSub">File Â· CMD Â· Obsidian Â· MCP</small>
+          <small class="set-sub" id="toolsSub">File · CMD · Obsidian · MCP</small>
         </div>
         <label class="switch sm"><input type="checkbox" id="localTools" /><span></span></label>
       </div>
       <div class="row set">
         <div class="set-lbl">
           <span>Skill Obsidian</span>
-          <small class="set-sub" id="skillsCount">memuatâ€¦</small>
+          <small class="set-sub" id="skillsCount">memuat…</small>
         </div>
         <div class="set-right">
           <button class="sync-btn" id="syncSkills" data-tip="Muat ulang skill Obsidian" aria-label="Muat ulang skill Obsidian"></button>
@@ -453,7 +456,7 @@
       <div class="row set mem-row">
         <div class="set-lbl">
           <span>Memori jangka panjang</span>
-          <small class="set-sub" id="memSub">memuatâ€¦</small>
+          <small class="set-sub" id="memSub">memuat…</small>
         </div>
         <div class="set-right">
           <button class="mini-pill" id="memPanelBtn" data-tip="Lihat, tambah, atau hapus memori persisten"></button>
@@ -463,7 +466,7 @@
       <div class="brain-panel mem-panel" id="memPanel" aria-hidden="true">
         <div class="brain-panel-inner">
           <div class="mem-editor">
-            <input type="text" id="memInput" placeholder="Tulis memori, [[Wikilink]], atau Judul: isiâ€¦" autocomplete="off" />
+            <input type="text" id="memInput" placeholder="Tulis memori, [[Wikilink]], atau Judul: isi…" autocomplete="off" />
             <div class="mem-toolbar">
               <div class="mem-pills" role="group" aria-label="Target memori">
                 <button type="button" class="mem-pill on" data-memtgt="bridge" data-tip="Simpan ke Obsidian 00 Inbox + Hermes">Inbox</button>
@@ -477,7 +480,7 @@
             </div>
           </div>
           <div class="mem-filter-row">
-            <input type="text" id="memSearch" placeholder="Cari catatan Obsidian / #tag / memoriâ€¦" autocomplete="off" />
+            <input type="text" id="memSearch" placeholder="Cari catatan Obsidian / #tag / memori…" autocomplete="off" />
             <div class="mem-pills">
               <button type="button" class="mem-pill on" data-memflt="all">Semua</button>
               <button type="button" class="mem-pill" data-memflt="obsidian">Obsidian</button>
@@ -491,14 +494,14 @@
       <div class="row set">
         <div class="set-lbl">
           <span>Penjaga mati mendadak</span>
-          <small class="set-sub" id="crashSub">memuatâ€¦</small>
+          <small class="set-sub" id="crashSub">memuat…</small>
         </div>
         <button class="mini-pill" id="crashReset" data-tip="Reset penghitung" aria-label="Reset penghitung"></button>
       </div>
       <div class="row set brain-row">
         <div class="set-lbl">
           <span class="brain-title">Otak perbaikan otomatis</span>
-          <small class="set-sub" id="brainSub">memuatâ€¦</small>
+          <small class="set-sub" id="brainSub">memuat…</small>
         </div>
         <div class="set-right">
           <button class="mini-pill" id="brainLogBtn" data-tip="Riwayat perbaikan" aria-label="Riwayat perbaikan"></button>
@@ -521,7 +524,7 @@
       <div class="row set set-update">
         <div class="set-lbl">
           <span>Pembaruan (GitHub)</span>
-          <small class="set-sub" id="updateRowTxt">memuatâ€¦</small>
+          <small class="set-sub" id="updateRowTxt">memuat…</small>
         </div>
         <div class="set-right update-right">
           <button class="mini-pill" id="applyUpdateBtn" hidden data-tip="Unduh &amp; pasang update"></button>

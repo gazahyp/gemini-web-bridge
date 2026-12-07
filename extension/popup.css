@@ -272,7 +272,7 @@ html { scrollbar-color: #3a3f52 var(--bg); scrollbar-width: thin; }
   will-change: background-position;
   animation: tierFlow 4s linear infinite;
 }
-/* Rank 4: ULTRA â€” Luxury Obsidian & Liquid Gold (crown glow + fast metallic sweep) */
+/* Rank 4: ULTRA — Luxury Obsidian & Liquid Gold (crown glow + fast metallic sweep) */
 .acct-name-fx.t-ultra {
   text-shadow: 0 0 5px rgba(250,204,21,.88), 0 0 12px rgba(217,119,6,.62);
 }
@@ -281,7 +281,7 @@ html { scrollbar-color: #3a3f52 var(--bg); scrollbar-width: thin; }
   background-size: 200% 100%;
   animation: tierFlow 2.8s linear infinite;
 }
-/* Rank 3: PRO â€” Electric Indigo / Violet / Neon Cyan (vibrant plasma sweep) */
+/* Rank 3: PRO — Electric Indigo / Violet / Neon Cyan (vibrant plasma sweep) */
 .acct-name-fx.t-pro {
   text-shadow: 0 0 4px rgba(129,140,248,.75), 0 0 10px rgba(34,211,238,.45);
 }
@@ -290,7 +290,7 @@ html { scrollbar-color: #3a3f52 var(--bg); scrollbar-width: thin; }
   background-size: 200% 100%;
   animation: tierFlow 3.3s linear infinite;
 }
-/* Rank 2: PLUS â€” Cool Emerald / Mint-Teal (calm aurora sheen) */
+/* Rank 2: PLUS — Cool Emerald / Mint-Teal (calm aurora sheen) */
 .acct-name-fx.t-plus {
   text-shadow: 0 0 4px rgba(52,211,153,.58), 0 0 8px rgba(45,212,191,.32);
 }
@@ -299,7 +299,7 @@ html { scrollbar-color: #3a3f52 var(--bg); scrollbar-width: thin; }
   background-size: 200% 100%;
   animation: tierFlow 4.4s linear infinite;
 }
-/* Rank 1: FREE â€” Pure crisp white (clean baseline, no animation) */
+/* Rank 1: FREE — Pure crisp white (clean baseline, no animation) */
 .acct-name-fx.t-free {
   color: #ffffff;
   -webkit-text-fill-color: #ffffff;
@@ -2002,7 +2002,7 @@ body.app-reloading { animation: winReloadOut .20s cubic-bezier(.4, 0, .2, 1) for
   user-select: text !important; -webkit-user-select: text !important;
 }
 .ask-ans-body.typing::after {
-  content: "â–"; margin-left: 2px; color: #8fa8ff; font-size: 10.5px;
+  content: "▍"; margin-left: 2px; color: #8fa8ff; font-size: 10.5px;
   animation: askTypingCaret .65s infinite;
 }
 .ask-think-skel { display: flex; flex-direction: column; gap: 6px; padding: 2px 0; }
@@ -3828,3 +3828,15 @@ textarea:focus-visible {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* "Tes edit file" row in the mode cards */
+.edittest-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; min-width: 0; }
+.edittest-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(255,255,255,.14);
+  background: rgba(255,255,255,.05); color: inherit; font: inherit; font-size: 11.5px; cursor: pointer; transition: background .18s ease, border-color .18s ease; }
+.edittest-btn:hover:not(:disabled) { background: rgba(255,255,255,.1); border-color: rgba(255,255,255,.24); }
+.edittest-btn:disabled { opacity: .7; cursor: default; }
+.edittest-btn svg { width: 12px; height: 12px; }
+.edittest-res { font-size: 11px; opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.edittest-res.run { color: #9fb4ff; }
+.edittest-res.ok { color: #45d38a; opacity: 1; }
+.edittest-res.fail { color: #ff7a7a; opacity: 1; }

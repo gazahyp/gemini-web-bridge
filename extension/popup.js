@@ -7088,3 +7088,38 @@ document.addEventListener("pointerdown", (ev) => {
     setTimeout(() => btn.classList.remove("btn-pop"), 340);
   }
 });
+
+// ---- "Tes edit file": make this provider's AI edit a sample file through tools, then verify (server edit_test)
+const editTesting = {};
+document.addEventListener("click", async (ev) => {
+  const btn = ev.target.closest?.("[data-edittest]");
+  if (!btn || btn.disabled) return;
+  const model = btn.dataset.edittest;
+  if (editTesting[model]) return;
+  editTesting[model] = true;
+  const resEl = document.querySelector(`[data-edittest-res="${model}"]`);
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.innerHTML = icon("loader", "spin") + "Menguji…";
+  if (resEl) { resEl.className = "edittest-res run"; resEl.textContent = "AI sedang mengedit file contoh…"; }
+  try {
+    const signal = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(480000) : null;
+    const r = await api("/ext/action", { action: "edit_test", model }, signal);
+    const who = (r?.providers || []).map((p) => ({ gemini: "Gemini", chatgpt: "ChatGPT", claude: "Claude" }[p] || p)).join(" + ") || "-";
+    const tools = (r?.tools || []).join(", ") || "tanpa tool";
+    if (r?.ok) {
+      if (resEl) { resEl.className = "edittest-res ok"; resEl.textContent = `Berhasil · ${r.secs} dtk · ${who}`; resEl.dataset.tip = `Tool dipakai: ${tools}\n${r.final || ""}`; }
+      toast(`Tes edit ${model}: berhasil (${who}, ${r.secs} dtk)`);
+    } else {
+      const why = r?.error || r?.verify || "file tidak berubah sesuai tugas";
+      if (resEl) { resEl.className = "edittest-res fail"; resEl.textContent = `Gagal · ${why}`.slice(0, 90); resEl.dataset.tip = `Tool dipakai: ${tools}\n${why}\n${r?.final || ""}`; }
+      toast(`Tes edit ${model}: gagal`);
+    }
+  } catch (e) {
+    if (resEl) { resEl.className = "edittest-res fail"; resEl.textContent = "Gagal · " + String(e?.message || e).slice(0, 70); }
+  } finally {
+    delete editTesting[model];
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+});

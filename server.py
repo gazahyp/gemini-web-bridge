@@ -694,6 +694,106 @@ def save_settings():
         log("peringatan: gagal simpan settings:", repr(e))
 
 
+EDIT_TEST_DIR = HERE / "edit_test"
+_EDIT_TEST_SAMPLE = 'def greet(name):\n    return "Hello " + name\n'
+_EDIT_TEST_TOOLS = [
+    {"type": "function", "function": {"name": "read", "description": "Read a file", "parameters": {"type": "object", "properties": {"filePath": {"type": "string"}}, "required": ["filePath"]}}},
+    {"type": "function", "function": {"name": "edit", "description": "Replace oldString with newString in a file", "parameters": {"type": "object", "properties": {"filePath": {"type": "string"}, "oldString": {"type": "string"}, "newString": {"type": "string"}}, "required": ["filePath", "oldString", "newString"]}}},
+    {"type": "function", "function": {"name": "write", "description": "Write the whole file content", "parameters": {"type": "object", "properties": {"filePath": {"type": "string"}, "content": {"type": "string"}}, "required": ["filePath", "content"]}}},
+    {"type": "function", "function": {"name": "bash", "description": "Run a shell command", "parameters": {"type": "object", "properties": {"command": {"type": "string"}, "description": {"type": "string"}}, "required": ["command", "description"]}}},
+]
+
+
+def _run_edit_test(model: str) -> dict:
+    """Panel "Tes edit": act like a coding agent (OpenCode) against this bridge — give the model read/edit/write/bash
+    tools, let it change a sample file in a sandbox folder, run every tool call for real (bash limited to py_compile
+    of that file), then import the file and check the result. Proves end to end that the model can edit files."""
+    import subprocess
+    safe = re.sub(r"[^\w.-]", "_", model)
+    d = EDIT_TEST_DIR / safe
+    d.mkdir(parents=True, exist_ok=True)
+    target = d / "sample.py"
+    target.write_text(_EDIT_TEST_SAMPLE, encoding="utf-8")
+    py = sys.executable
+    if py.lower().endswith("pythonw.exe") and os.path.exists(py[:-5] + ".exe"):
+        py = py[:-5] + ".exe"
+    msgs: list[dict] = [
+        {"role": "system", "content": "You are a coding agent. Use the provided tools to act on the user's files directly."},
+        {"role": "user", "content": (f"Edit file {target}: ubah greet(name) agar mengembalikan f\"Halo, {{name}}!\" dan tambahkan fungsi "
+                                     f"add(a, b) yang mengembalikan a + b. Lalu jalankan `python -m py_compile {target}` lewat bash untuk verifikasi.")},
+    ]
+
+    def _tool(name: str, args: dict) -> str:
+        p = Path(str(args.get("filePath") or args.get("file_path") or target))
+        if name in ("read", "edit", "write"):
+            try:
+                if p.resolve() != target.resolve():
+                    return f"Error: in this test only {target} may be used"
+            except Exception:
+                return "Error: invalid path"
+        if name == "read":
+            return target.read_text(encoding="utf-8")
+        if name == "edit":
+            s = target.read_text(encoding="utf-8")
+            old = str(args.get("oldString") or "")
+            if not old or old not in s:
+                return "Error: oldString not found in file"
+            target.write_text(s.replace(old, str(args.get("newString") or ""), 1), encoding="utf-8")
+            return "Edit applied successfully."
+        if name == "write":
+            target.write_text(str(args.get("content") or ""), encoding="utf-8")
+            return "File written."
+        if name == "bash":
+            if "py_compile" not in str(args.get("command") or ""):
+                return "Error: in this test bash only runs py_compile on the sample file"
+            r = subprocess.run([py, "-m", "py_compile", str(target)], capture_output=True, text=True, timeout=60, creationflags=0x08000000)
+            return f"exit {r.returncode}\n{r.stdout}{r.stderr}"
+        return f"Error: unknown tool {name}"
+
+    t0 = time.time()
+    used: list[str] = []
+    final, err = "", ""
+    try:
+        for _ in range(10):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{PORT}/v1/chat/completions",
+                data=json.dumps({"model": model, "messages": msgs, "tools": _EDIT_TEST_TOOLS}).encode("utf-8"),
+                headers={"Content-Type": "application/json"}, method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=420) as r:
+                body = json.loads(r.read().decode("utf-8"))
+            m = ((body.get("choices") or [{}])[0].get("message") or {})
+            calls = m.get("tool_calls") or []
+            msgs.append({"role": "assistant", "content": m.get("content") or "", **({"tool_calls": calls} if calls else {})})
+            if not calls:
+                final = str(m.get("content") or "")[:300]
+                break
+            for c in calls:
+                fn = c.get("function") or {}
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except Exception:
+                    args = {}
+                used.append(str(fn.get("name") or "?"))
+                msgs.append({"role": "tool", "tool_call_id": c.get("id"), "content": _tool(str(fn.get("name") or ""), args if isinstance(args, dict) else {})})
+    except Exception as e:
+        err = str(e)[:200]
+    code = ("import importlib.util,sys;s=importlib.util.spec_from_file_location('m',sys.argv[1]);m=importlib.util.module_from_spec(s);"
+            "s.loader.exec_module(m);assert m.greet('Ana')=='Halo, Ana!',repr(m.greet('Ana'));assert m.add(2,3)==5;print('OK')")
+    try:
+        vr = subprocess.run([py, "-c", code, str(target)], capture_output=True, text=True, timeout=60, creationflags=0x08000000)
+        verify = (vr.stdout + vr.stderr).strip()[-200:]
+    except Exception as e:
+        verify = f"verifikasi gagal: {e}"
+    acts = [a for a in S.activity if float(a.get("ts") or 0) >= t0 - 1]
+    providers = sorted({str(a.get("provider") or "gemini") for a in acts if a.get("ok")})
+    ok = verify.endswith("OK")
+    res = {"ok": ok, "model": model, "secs": round(time.time() - t0), "tools": used, "providers": providers,
+           "verify": verify, "final": final, "error": err}
+    log(f"tes edit {model}: {'BERHASIL' if ok else 'GAGAL'} {res['secs']}s tools={','.join(used) or '-'} oleh={','.join(providers) or '-'}")
+    return res
+
+
 COOLDOWN_FILE = HERE / "cooldowns.json"
 _cooldown_registry: dict[str, "PersistCooldown"] = {}
 _cooldown_save_lock = threading.Lock()
@@ -2755,6 +2855,11 @@ async def ext_action(req: Request):
         S.settings["lan_token"] = "gwb-" + secrets.token_urlsafe(18)
         save_settings()
         return {"ok": True, "lan_token": S.settings["lan_token"]}
+    if act == "edit_test":
+        model = str(data.get("model") or "gemini-auto").strip()
+        if not re.fullmatch(r"(?:gemini|gpt|claude)-[\w.@-]{1,60}", model):
+            return {"ok": False, "error": f"model tidak dikenal: {model}"}
+        return await asyncio.to_thread(_run_edit_test, model)
     if act == "restart_app":
         # clean relaunch (not counted as a crash); waits for running jobs unless force
         hook = globals().get("RESTART_HOOK")

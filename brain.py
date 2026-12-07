@@ -86,7 +86,7 @@ IGNORE = re.compile(r"^\s*(?:\[\d{2}:\d{2}:\d{2}\]\s*)?otak:|anti-gagal: (?:BERH
                     # provider fallbacks / ChatGPT-Claude limits are already handled by the bridge and name no Gemini
                     # worker; reacting to them reset a healthy Gemini worker (u0/u1) and broke running jobs
                     r"auto-fallback:|kena batas pesan|batas pesan:|\b(?:gpt|claude)\d+ |"
-                    r"wvengine: reset worker u\d setelah gagal|dicoba lagi di akun yang sama|pulih setelah worker", re.I)
+                    r"wvengine: reset worker u\d setelah gagal|dicoba lagi di akun yang sama|pulih setelah worker|tes edit ", re.I)
 ACCT_RX = re.compile(r"\bu(\d)\b")
 SUCCESS_RX = re.compile(r"\bu(\d) ok \d+s")
 

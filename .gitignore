@@ -43,3 +43,5 @@ _wvtest/
 _wvtest2/
 _wvmemtest/
 Start-Gemini-Web-Bridge.vbs
+edit_test/
+cooldowns.json
