@@ -454,17 +454,18 @@
           realClick(sw);
           await sleep(400);
           const match = menuItems().find((it) => needles.some((n) => (it.innerText || "").toLowerCase().includes(n)));
-          if (match) {
-            const isDis = match.disabled || match.getAttribute("aria-disabled") === "true" || /upgrade|pro|max|locked|terkunci/i.test(match.innerText || "");
-            if (isDis) {
-              closeMenu();
-              return { ok: false, error: `Model ${want} tidak tersedia di akun Anda` };
-            }
+          // \b-bounded: "pro" must not match words like "problems"/"approach" in a model's description
+          const isDis = match && (match.disabled || match.getAttribute("aria-disabled") === "true"
+            || /\b(?:upgrade|upgrade to|tingkatkan)\b|\bget (?:pro|max)\b|\blocked\b|terkunci/i.test(match.innerText || ""));
+          if (match && !isDis) {
             realClick(match);
             await sleep(300);
           } else {
+            // Model not offered on this plan (e.g. Haiku/Opus on Free): keep the account's current model and still
+            // answer on Claude instead of failing the job over to another provider.
             closeMenu();
-            return { ok: false, error: `Model ${want} tidak tersedia di akun Anda` };
+            if (modeObj?.effort) await ensureExtendedThinking(modeObj.effort);
+            return { ok: true, substituted: true, wanted: want, used: (sw.innerText || "").replace(/\s+/g, " ").trim() };
           }
         }
       }
@@ -604,6 +605,7 @@
       tr("memilih model");
       const mRes = await selectModel(msg.mode);
       if (mRes && mRes.ok === false) return { ok: false, error: mRes.error || "Model tidak tersedia di akun Anda" };
+      if (mRes?.substituted) tr(`model ${mRes.wanted} tidak ada di akun ini, pakai ${mRes.used || "model bawaan"}`);
     }
     if (Array.isArray(msg.images) && msg.images.length) {
       tr("mengunggah lampiran");
