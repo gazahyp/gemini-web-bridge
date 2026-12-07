@@ -4116,7 +4116,8 @@ def build_full_prompt(
     sys_parts = [_content_to_text(m.get("content")) for m in messages if m.get("role") in ("system", "developer")]
     raw_convo = [m for m in messages if m.get("role") not in ("system", "developer")]
     is_ob = _is_openbot_client(messages, tools)
-    if not allow_tools and not tools and len(raw_convo) == 1 and raw_convo[0].get("role") == "user":
+    lean_plain = not tools and not include_local and _lean_plain_first_turn(messages)
+    if (lean_plain or not allow_tools) and not tools and len(raw_convo) == 1 and raw_convo[0].get("role") == "user":
         u_txt = _content_to_text(raw_convo[0].get("content")).strip()
         prefix = ("\n\n".join(p.strip() for p in sys_parts if p.strip()) + "\n\n") if sys_parts else ""
         if S.settings.get("memory_bridge", True) and "<memory-context>" not in prefix and "diagnosa untuk aplikasi" not in prefix and not _META_HELPER_PAT.search(u_txt):
@@ -4799,6 +4800,29 @@ def _is_any_refusal(text: str, calls: list | None = None, media_items: list | No
         or CANNED_REFUSAL_PAT.search(sample)
         or _DEFERRED_RETRY_PAT.search(sample)
     )
+
+
+def _lean_plain_first_turn(msgs: list[dict]) -> bool:
+    """True for a lone, short, plain chat message (no history, no media, no PC/file/command hint). Such a turn
+    does not need the ~7k-char local tool catalog, which otherwise burns web quota (Claude Free 5-hour window)
+    for "hi"/"balas ok". From the second user turn on the catalog is always included again, so follow-ups like
+    "cek itu" / "kamu aja" keep working."""
+    convo = [m for m in msgs if isinstance(m, dict) and m.get("role") not in ("system", "developer")]
+    if len(convo) != 1 or convo[0].get("role") != "user":
+        return False
+    uc = convo[0].get("content")
+    if isinstance(uc, list):
+        if any(isinstance(p, dict) and str(p.get("type") or "") not in ("text", "") for p in uc):
+            return False
+        txt = " ".join(str(p.get("text") or "") for p in uc if isinstance(p, dict))
+    else:
+        txt = str(uc or "")
+    txt = txt.strip()
+    if not txt or len(txt) > 280:
+        return False
+    if _ASK_LOCAL_TOOL_HINT_PAT.search(txt) or re.search(r"\b(?:tool|alat|jalankan|run|install|cek|lihat|buka|hapus|edit|baca|tulis)\b", txt, re.I):
+        return False
+    return True
 
 
 def _ask_needs_local_tools(msgs: list[dict[str, Any]]) -> tuple[bool, bool]:
@@ -5647,6 +5671,8 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
     S.last_activity = time.time()
     S.sleeping = False
     use_local = allow_tools and (force_local or (not tools)) and allow_local and _local_tools_enabled()
+    if use_local and not force_local and _lean_plain_first_turn(messages):
+        use_local = False  # plain one-line chat: skip the local tool catalog (saves ~7k chars)
     # on demand: dedicated bot Brave closed/sleeping -> launch (hidden by default), then wait for the extension
     wait_s = 40
     eng = active_engine()
@@ -6153,6 +6179,8 @@ async def _generate_web(
     S.sleeping = False
 
     use_local = allow_tools and (not tools) and allow_local and _local_tools_enabled()
+    if use_local and _lean_plain_first_turn(messages):
+        use_local = False  # plain one-line chat: skip the local tool catalog (saves ~7k chars of web quota)
     hashes = [_msg_hash(m) for m in messages]
     conv = find_conv(hashes)
     if conv and conv.get("provider") != provider:
@@ -6206,6 +6234,23 @@ async def _generate_web(
             running.pop(acct, None)
             progress.pop(acct, None)
         if res.get("ok"):
+            l_txt = _strip_gpt_upsell(res.get("text") or "")
+            if not (res.get("media") or []) and len(l_txt) < 400 and _WEB_LIMIT_PAT.search(l_txt):
+                # "Anda telah mencapai batas pesan" arrives as a normal reply: pause THIS account until its reset
+                # and try the next account of the same provider before falling back to another provider
+                cd_s = _reset_cooldown_secs(l_txt)
+                cooldown[acct] = time.time() + cd_s
+                if acct in accounts:
+                    accounts[acct]["error"] = f"Batas pesan {label} — jeda {cd_s // 60} mnt"
+                web_record(pfx, acct, False, time.time() - t0, len(prompt), len(l_txt), note=f"batas pesan: {l_txt[:120]}")
+                log(f"{pfx}{acct} kena batas pesan {label} -> jeda {cd_s // 60} mnt, coba akun berikutnya")
+                if cont and conv in S.convs:
+                    S.convs = [c for c in S.convs if c is not conv]
+                    save_convs()
+                    conv = None
+                last_err = f"{label} kena batas pesan (jeda {cd_s // 60} mnt): {l_txt[:120]}"
+                res = {"ok": False, "error": last_err, "limited": True}
+                continue
             used_acct = acct
             break
         last_err = _clean_error_note(res.get("error") or f"{label} Web gagal")
