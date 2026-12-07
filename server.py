@@ -4909,7 +4909,7 @@ def web_slots(pfx: str) -> list[int]:
     return out or [0]
 
 
-def web_record(pfx: str, acct: int, ok: bool, dt: float, n_in: int = 0, n_out: int = 0, note: str = "") -> None:
+def web_record(pfx: str, acct: int, ok: bool, dt: float, n_in: int = 0, n_out: int = 0, note: str = "", tools: int = 0, kind: str = "") -> None:
     """Per-account stats for a web provider, like record() for Gemini accounts."""
     st = getattr(S, f"{pfx}_acct_stats").setdefault(int(acct), {"ok": 0, "fail": 0, "chars_in": 0, "chars_out": 0})
     st["ok" if ok else "fail"] = int(st.get("ok" if ok else "fail") or 0) + 1
@@ -4919,13 +4919,14 @@ def web_record(pfx: str, acct: int, ok: bool, dt: float, n_in: int = 0, n_out: i
         st["lat_sum"] = round(float(st.get("lat_sum") or 0.0) + float(dt), 2)
         st["lat_n"] = int(st.get("lat_n") or 0) + 1
         st["avg_s"] = round(st["lat_sum"] / max(1, st["lat_n"]), 1)
-    if note:
+    if note and not ok:
         st["last_note"] = _clean_error_note(note)[:100]
     elif ok:
         st.pop("last_note", None)
         accts_map = getattr(S, f"{pfx}_accounts", {}) or {}
         if int(acct) in accts_map:
             accts_map[int(acct)]["error"] = ""
+    st["tools"] = int(st.get("tools") or 0) + max(0, int(tools or 0))
     prov_name = WEB_PFX.get(pfx, pfx)
     S.activity.append({
         "ts": time.time(),
@@ -4935,8 +4936,8 @@ def web_record(pfx: str, acct: int, ok: bool, dt: float, n_in: int = 0, n_out: i
         "secs": round(max(0.0, float(dt or 0.0)), 1),
         "in": int(n_in or 0),
         "out": int(n_out or 0),
-        "tools": 0,
-        "kind": prov_name,
+        "tools": max(0, int(tools or 0)),
+        "kind": kind or prov_name,
         "note": " ".join(str(note or ("ok" if ok else "gagal")).split())[:160],
     })
     S.activity = S.activity[-60:]
@@ -6080,7 +6081,14 @@ async def _generate_web(
     stats["ok"] = int(stats.get("ok") or 0) + 1
     stats["chars_in"] = int(stats.get("chars_in") or 0) + len(prompt)
     stats["chars_out"] = int(stats.get("chars_out") or 0) + len(clean)
-    web_record(pfx, used_acct, True, time.time() - t0, len(prompt), len(clean))
+    if calls:
+        act_note = ", ".join(c["function"]["name"] for c in calls)
+    elif ran_internal:
+        act_note = f"local x{ran_internal}: " + " ".join((clean or "").split())[:90]
+    else:
+        act_note = " ".join((clean or "").split())[:120] or "ok"
+    web_record(pfx, used_acct, True, time.time() - t0, len(prompt), len(clean),
+               note=act_note, tools=len(calls) + ran_internal, kind=("lanjut" if cont else "baru"))
     rec = accounts.setdefault(used_acct, {"index": used_acct})
     rec["logged_in"] = True
     rec["error"] = ""

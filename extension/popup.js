@@ -1925,7 +1925,7 @@ function render() {
       li.innerHTML = `<span class="t">${hhmm(e.ts)}</span><span class="log-prov p-${prov}">${provLbl}</span><span class="a">${icon(ic)}</span><span class="n"></span><span class="s">${e.secs}d</span>`;
       const acctLbl = prov === "chatgpt" ? `GPT #${Number(e.account) + 1}` : prov === "claude" ? `Claude #${Number(e.account) + 1}` : labelOf(e.account);
       li.querySelector(".n").textContent = `${acctLbl} · ${e.kind} · ${e.note}`;
-      if (e.note) li.dataset.tip = e.note;
+      if (e.note && !/^(ok|gagal)$/i.test(String(e.note).trim())) li.dataset.tip = e.note;
       log.appendChild(li);
     }
   }

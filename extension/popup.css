@@ -140,7 +140,7 @@ h1 { margin: 0; font-size: 14px; font-weight: 650; background: var(--grad); -web
 .stats span { color: var(--muted); font-size: 10.5px; }
 
 #log { list-style: none; margin: 4px 0 0; padding: 0; max-height: 150px; overflow-y: auto; }
-#log li { display: grid; grid-template-columns: 38px 26px 1fr auto; gap: 6px; padding: 4px 0; border-top: 1px solid var(--line); font-size: 11.5px; align-items: center; }
+#log li { display: grid; grid-template-columns: 34px auto 16px minmax(0, 1fr) auto; gap: 6px; padding: 4px 0; border-top: 1px solid var(--line); font-size: 11.5px; align-items: center; }
 #log li:first-child { border-top: 0; }
 #log li.empty { display: block; color: var(--muted); text-align: center; }
 #log .t { color: var(--muted); }
