@@ -5865,6 +5865,7 @@ function gptState(a) {
 }
 
 // ChatGPT Web tidak memberi angka kuota resmi: ring = estimasi sisa sesi dari pemakaian + jeda limit
+const GPT_FEAT_LABEL = { reason: "Thinking", image_gen: "Buat gambar", file_upload: "Upload file", deep_research: "Deep research", paste_text_to_file: "Tempel teks jadi file" };
 function gptRing(a) {
   const st = a.stats || {};
   const okN = Number(st.ok || 0);
@@ -5872,11 +5873,17 @@ function gptRing(a) {
   const usedPct = Math.min(92, Math.round(okN * (isPaid ? 1 : 2.5)));
   const pct = !a.logged_in ? 0 : a.cooldown_s > 0 ? Math.max(5, 100 - Math.round(a.cooldown_s / 18)) : Math.max(8, 100 - usedPct);
   const cls = !a.logged_in ? "q-none" : pct > 50 ? "q-good" : pct > 20 ? "q-mid" : "q-low";
+  const feats = (a.usage?.features || []).filter((f) => f && f.key);
+  const featLines = feats.map((f) => `${GPT_FEAT_LABEL[f.key] || f.key}: sisa ${f.remaining ?? "?"}${f.reset ? ` · reset ${fmtResetAt(f.reset)}` : ""}`);
+  const blocked = (a.usage?.blocked || []).map((b) => GPT_FEAT_LABEL[b] || b);
   const tip = !a.logged_in
     ? "Belum login ChatGPT"
-    : a.cooldown_s > 0
-      ? `Jeda limit, siap lagi ±${fmtDur(a.cooldown_s)}`
-      : `Estimasi sisa sesi ~${pct}% (${okN} job ok · ${fmtK(Number(st.chars_out || 0))} kar)\nChatGPT Web tidak memberi angka kuota resmi`;
+    : [
+      a.cooldown_s > 0 ? `Kena limit, siap lagi ±${fmtDur(a.cooldown_s)}` : `Pesan biasa: estimasi ~${pct}% (${okN} job ok) — ChatGPT tidak membuka angka kuota pesan`,
+      featLines.length ? "Kuota resmi ChatGPT:" : "",
+      ...featLines,
+      blocked.length ? `Terblokir: ${blocked.join(", ")}` : "",
+    ].filter(Boolean).join("\n");
   const r = 9, c = 2 * Math.PI * r;
   const off = c * (1 - pct / 100);
   return `<span class="qring ${cls}" role="button" data-gpt-ring="${Number(a.index || 0)}" data-tip="${esc(tip + "\nKlik untuk cek ulang akun")}">
@@ -5979,7 +5986,7 @@ function renderGptPanel() {
   if (!wrap) return;
   const aKey = JSON.stringify({
     // live fields (seconds, stage text, cooldown) are patched in place below — rebuilding every tick made the card flicker
-    accts: accts.map((a) => [a.index, !!a.logged_in, a.name || "", a.email || "", a.photo || "", a.tier || "", (a.models || []).length, a.enabled !== false, gptState(a), Math.ceil((a.cooldown_s || 0) / 60), a.stats || null, a.error || ""]),
+    accts: accts.map((a) => [a.index, !!a.logged_in, a.name || "", a.email || "", a.photo || "", a.tier || "", (a.models || []).length, a.enabled !== false, gptState(a), Math.ceil((a.cooldown_s || 0) / 60), a.stats || null, a.error || "", a.usage?.ts || 0]),
     open: openGptModelsAcct, probe: gptProbing, test: gptTesting, res: gptTestResults,
     mode: gptMode, efforts, captcha: !!g.needs_captcha, menu: effortMenuAcct,
   });
@@ -6427,18 +6434,46 @@ function claudeState(a) {
 }
 
 // Claude Web tidak memberi angka kuota resmi: ring = estimasi sisa sesi dari pemakaian + jeda limit
+const USAGE_WIN_LABEL = { "5h": "5 jam", five_hour: "5 jam", "7d": "7 hari", seven_day: "7 hari", seven_day_opus: "7 hari Opus", seven_day_sonnet: "7 hari Sonnet" };
+function fmtResetAt(sec) {
+  if (!sec) return "";
+  return new Date(sec * 1000).toLocaleString("id-ID", { weekday: "short", hour: "2-digit", minute: "2-digit" });
+}
+// Real Claude plan usage: `message_limit` windows from the last reply, or the Settings > Usage endpoint (paid plans)
+function claudeUsageView(a) {
+  const u = a.usage || {};
+  const now = Date.now() / 1000;
+  const byKey = new Map();
+  for (const w of [...(u.plan_windows || []), ...((u.live && u.live.windows) || [])]) {
+    if (!w || typeof w.used !== "number") continue;
+    const label = USAGE_WIN_LABEL[w.key] || w.key;
+    const expired = !!(w.reset && w.reset <= now);
+    byKey.set(label, { label, used: expired ? 0 : w.used, reset: w.reset, expired });
+  }
+  if (!byKey.size) return null;
+  let left = Math.max(0, 100 - Math.max(...[...byKey.values()].map((w) => w.used)));
+  const exceeded = u.live?.type === "exceeded_limit" && (!u.live.reset || u.live.reset > now);
+  if (exceeded || a.cooldown_s > 0) left = 0;
+  const lines = [...byKey.values()].map((w) => `${w.label}: terpakai ${w.used}%${w.expired ? " · sudah reset" : w.reset ? ` · reset ${fmtResetAt(w.reset)}` : ""}`);
+  return { left, lines, seen: u.live?.at || u.ts };
+}
 function claudeRing(a) {
   const st = a.stats || {};
   const okN = Number(st.ok || 0);
   const isPaid = ["pro", "max", "team", "enterprise"].includes(String(a.tier || "").toLowerCase());
   const usedPct = Math.min(92, Math.round(okN * (isPaid ? 1.2 : 3)));
-  const pct = !a.logged_in ? 0 : a.cooldown_s > 0 ? Math.max(5, 100 - Math.round(a.cooldown_s / 18)) : Math.max(8, 100 - usedPct);
+  const uv = a.logged_in ? claudeUsageView(a) : null;
+  const pct = !a.logged_in ? 0 : uv ? uv.left : a.cooldown_s > 0 ? Math.max(5, 100 - Math.round(a.cooldown_s / 18)) : Math.max(8, 100 - usedPct);
   const cls = !a.logged_in ? "q-none" : pct > 50 ? "q-good" : pct > 20 ? "q-mid" : "q-low";
   const tip = !a.logged_in
     ? "Belum login Claude"
-    : a.cooldown_s > 0
-      ? `Jeda limit, siap lagi ±${fmtDur(a.cooldown_s)}`
-      : `Estimasi sisa sesi ~${pct}% (${okN} job ok · ${fmtK(Number(st.chars_out || 0))} kar)\nClaude Web tidak memberi angka kuota resmi`;
+    : uv
+      ? [`Kuota Claude (data resmi) · sisa ${pct}%`, ...uv.lines,
+        a.cooldown_s > 0 ? `Kena limit, siap lagi ±${fmtDur(a.cooldown_s)}` : "",
+        uv.seen ? `diperbarui ${new Date(uv.seen * 1000).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}` : ""].filter(Boolean).join("\n")
+      : a.cooldown_s > 0
+        ? `Jeda limit, siap lagi ±${fmtDur(a.cooldown_s)}`
+        : `Estimasi sisa sesi ~${pct}% (${okN} job ok · ${fmtK(Number(st.chars_out || 0))} kar)\nAngka resmi muncul setelah Claude membalas 1 pesan`;
   const r = 9, c = 2 * Math.PI * r;
   const off = c * (1 - pct / 100);
   return `<span class="qring ${cls}" role="button" data-claude-ring="${Number(a.index || 0)}" data-tip="${esc(tip + "\nKlik untuk cek ulang akun")}">
@@ -6536,7 +6571,7 @@ function renderClaudePanel() {
   if (!wrap) return;
   const aKey = JSON.stringify({
     // live fields (seconds, stage text, cooldown) are patched in place below — rebuilding every tick made the card flicker
-    accts: accts.map((a) => [a.index, !!a.logged_in, a.name || "", a.email || "", a.photo || "", a.tier || "", (a.models || []).length, a.enabled !== false, claudeState(a), Math.ceil((a.cooldown_s || 0) / 60), a.stats || null, a.error || ""]),
+    accts: accts.map((a) => [a.index, !!a.logged_in, a.name || "", a.email || "", a.photo || "", a.tier || "", (a.models || []).length, a.enabled !== false, claudeState(a), Math.ceil((a.cooldown_s || 0) / 60), a.stats || null, a.error || "", a.usage?.ts || 0]),
     open: openClaudeModelsAcct, probe: claudeProbing, test: claudeTesting, res: claudeTestResults,
     mode: claudeMode, efforts, captcha: !!g.needs_captcha, menu: effortMenuAcct,
   });

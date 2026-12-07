@@ -408,6 +408,12 @@ class GptSlotWorker:
                     return self.call_js({"type": "GWB_MODES"}, timeout=20.0)
                 except Exception as e:
                     return {"ok": False, "error": str(e)}
+            if cmd == "usage":
+                try:
+                    self._wait_ready(timeout=30.0)
+                    return self.call_js({"type": "GWB_USAGE", "raw": bool(body.get("raw"))}, timeout=20.0)
+                except Exception as e:
+                    return {"ok": False, "error": str(e)}
             if cmd == "run":
                 try:
                     target_url = body.get("chatUrl")

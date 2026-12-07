@@ -187,6 +187,35 @@
     return { tier, currentModel };
   }
 
+  // ChatGPT exposes per-feature counters (limits_progress) in conversation/init; plain message caps are not public.
+  async function probeUsage(withRaw) {
+    let token = "";
+    try {
+      const rs = await fetch("/api/auth/session", { credentials: "include" });
+      if (rs.ok) token = (await rs.json())?.accessToken || "";
+    } catch (_) {}
+    if (!token) return { ok: false, signedOut: true, error: "Belum login akun ChatGPT" };
+    const hdrs = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+    let data = null, status = 0;
+    try {
+      const r = await fetch("/backend-api/conversation/init", {
+        method: "POST", credentials: "include", headers: hdrs,
+        body: JSON.stringify({ gizmo_id: null, requested_default_model: null, conversation_id: null, timezone_offset_min: new Date().getTimezoneOffset() }),
+      });
+      status = r.status;
+      if (r.ok) data = await r.json();
+    } catch (_) {}
+    if (!data || typeof data !== "object") return { ok: false, status, error: `usage tidak tersedia (HTTP ${status || "?"})` };
+    const features = [];
+    for (const it of Array.isArray(data.limits_progress) ? data.limits_progress : []) {
+      const resetMs = it?.reset_after ? Date.parse(it.reset_after) : NaN;
+      features.push({ key: String(it?.feature_name || ""), remaining: typeof it?.remaining === "number" ? it.remaining : null, reset: Number.isFinite(resetMs) ? Math.round(resetMs / 1000) : 0 });
+    }
+    const out = { ok: true, features, blocked: Array.isArray(data.blocked_features) ? data.blocked_features : [], defaultModel: data.default_model_slug || "", ts: Math.round(Date.now() / 1000) };
+    if (withRaw) out.raw = JSON.stringify(data).slice(0, 2500);
+    return out;
+  }
+
   async function fetchAccountMeta() {
     const meta = { email: "", name: "", tier: "", loggedIn: false, accessToken: "", apiModels: [] };
     try {
@@ -849,6 +878,7 @@
     };
     if (msg?.type === "GWB_PING") return pingInfo();
     (async () => {
+      if (msg?.type === "GWB_USAGE") return await probeUsage(!!msg.raw);
       if (msg?.type === "GWB_MODES") return await probeModes();
       if (msg?.type === "GWB_CHATS") return await listChats(msg.limit || 200);
       if (msg?.type === "GWB_DELCHATS") return await deleteChats(msg.cids || []);

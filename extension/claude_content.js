@@ -6,6 +6,80 @@
   if (window.__gwbClaudeInstalled) return;
   window.__gwbClaudeInstalled = true;
 
+  // Claude Free has no usage endpoint data; its only plan-limit signal is the `message_limit` event in the
+  // completion stream (and the 429 body once the limit is hit). Tee those responses and keep the latest one.
+  (function hookLimitStream() {
+    if (window.__gwbLimitHooked || typeof window.fetch !== "function") return;
+    window.__gwbLimitHooked = true;
+    const orig = window.fetch;
+    const keep = (ml) => { if (ml && typeof ml === "object") window.__gwbClaudeLimit = { at: Date.now(), data: ml }; };
+    const parseObj = (o) => {
+      if (!o || typeof o !== "object") return;
+      if (o.message_limit) return keep(o.message_limit);
+      if (o.type === "message_limit") return keep(o);
+      const em = o.error?.message;
+      if (typeof em === "string" && em.includes("limit")) {
+        try { const inner = JSON.parse(em); if (inner && typeof inner === "object") keep(inner); } catch (_) {}
+      }
+    };
+    const parseLine = (line) => {
+      const i = line.indexOf("{");
+      if (i < 0) return;
+      try { parseObj(JSON.parse(line.slice(i))); } catch (_) {}
+    };
+    window.fetch = function (input, init) {
+      const p = orig.apply(this, arguments);
+      try {
+        const url = String(typeof input === "string" ? input : input?.url || "");
+        if (/\/(?:retry_)?completion\b/.test(url)) {
+          p.then((resp) => {
+            try {
+              if (resp.status === 429) {
+                resp.clone().text().then((t) => { try { parseObj(JSON.parse(t)); } catch (_) {} }).catch(() => {});
+                return;
+              }
+              const rd = resp.clone().body?.getReader();
+              if (!rd) return;
+              const dec = new TextDecoder();
+              let buf = "";
+              const pump = () => rd.read().then(({ done, value }) => {
+                if (value) {
+                  buf += dec.decode(value, { stream: true });
+                  let k;
+                  while ((k = buf.indexOf("\n")) >= 0) {
+                    const ln = buf.slice(0, k);
+                    buf = buf.slice(k + 1);
+                    if (ln.includes("message_limit")) parseLine(ln);
+                  }
+                }
+                if (!done) return pump();
+              }).catch(() => {});
+              pump();
+            } catch (_) {}
+          }).catch(() => {});
+        }
+      } catch (_) {}
+      return p;
+    };
+  })();
+
+  const toSec = (x) => {
+    if (typeof x === "number") return x > 1e12 ? Math.round(x / 1000) : Math.round(x);
+    const ms = x ? Date.parse(x) : NaN;
+    return Number.isFinite(ms) ? Math.round(ms / 1000) : 0;
+  };
+  function normLimit(ml) {
+    if (!ml || typeof ml !== "object") return null;
+    const out = { type: String(ml.type || ""), reset: toSec(ml.resetsAt ?? ml.resets_at), remaining: typeof ml.remaining === "number" ? ml.remaining : null, windows: [] };
+    for (const [k, v] of Object.entries(ml.windows || {})) {
+      if (!v || typeof v !== "object") continue;
+      let u = v.utilization;
+      if (typeof u === "number" && u <= 1) u = u * 100;
+      out.windows.push({ key: k, used: typeof u === "number" ? Math.max(0, Math.min(100, Math.round(u))) : null, status: String(v.status || ""), reset: toSec(v.resets_at ?? v.resetsAt) });
+    }
+    return out;
+  }
+
   const sleep = async (ms) => {
     if (document.hidden && window.pywebview?.api?.gwb_sleep) {
       try {
@@ -193,6 +267,33 @@
       else meta.tier = "free";
     }
     return meta;
+  }
+
+  // Official plan usage as shown on claude.ai Settings > Usage: { five_hour: {utilization, resets_at}, seven_day: {...}, ... }
+  async function probeUsage(withRaw) {
+    const orgs = await fetchJson("/api/organizations");
+    if (!Array.isArray(orgs) || !orgs.length) return { ok: false, signedOut: true, error: "Belum login akun Claude" };
+    const org = orgs.find((o) => (o.capabilities || []).includes("chat")) || orgs[0];
+    let data = null, status = 0;
+    try {
+      const r = await fetch(`/api/organizations/${encodeURIComponent(org.uuid)}/usage`, { credentials: "include" });
+      status = r.status;
+      if (r.ok) data = await r.json();
+    } catch (_) {}
+    if (!data || typeof data !== "object") return { ok: false, status, error: `usage tidak tersedia (HTTP ${status || "?"})` };
+    const windows = [];
+    for (const [k, v] of Object.entries(data)) {
+      if (!v || typeof v !== "object" || typeof v.utilization !== "number") continue;
+      const resetMs = v.resets_at ? Date.parse(v.resets_at) : NaN;
+      windows.push({ key: k, used: Math.max(0, Math.min(100, Math.round(v.utilization))), reset: Number.isFinite(resetMs) ? Math.round(resetMs / 1000) : 0 });
+    }
+    const live = window.__gwbClaudeLimit;
+    const out = { ok: true, windows, live: live ? { ...normLimit(live.data), at: Math.round(live.at / 1000) } : null, ts: Math.round(Date.now() / 1000) };
+    if (withRaw) {
+      out.raw = JSON.stringify(data).slice(0, 2500);
+      if (live) out.liveRaw = JSON.stringify(live.data).slice(0, 1500);
+    }
+    return out;
   }
 
   function pingInfo() {
@@ -722,6 +823,7 @@
     };
     if (msg?.type === "GWB_PING") return pingInfo();
     (async () => {
+      if (msg?.type === "GWB_USAGE") return await probeUsage(!!msg.raw);
       if (msg?.type === "GWB_MODES") return await probeModes();
       if (msg?.type === "GWB_CHATS") return await listChats(msg.limit || 200);
       if (msg?.type === "GWB_DELCHATS") return await deleteChats(msg.cids || []);
@@ -733,7 +835,12 @@
       }
       if (msg?.type === "GWB_RUN") {
         window.__gwbStopFlag = false;
-        return await handleRun(msg, tr);
+        const res = await handleRun(msg, tr);
+        try {
+          const live = window.__gwbClaudeLimit;
+          if (res && typeof res === "object" && live) res.msgLimit = { ...normLimit(live.data), at: Math.round(live.at / 1000) };
+        } catch (_) {}
+        return res;
       }
       return { ok: false, error: "unknown msg type" };
     })().then(send).catch((e) => send({ ok: false, error: String(e?.message || e) }));

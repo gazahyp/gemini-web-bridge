@@ -1146,6 +1146,52 @@ class WebViewEngine:
             self._call_gpt_proc(acct, {"cmd": "show"}, timeout=30.0, show=True)
         self._start_login_watch("chatgpt", acct)
 
+    # ---------------- real plan usage (ChatGPT limits_progress / Claude message_limit) ----------------
+    def _store_usage(self, provider: str, acct: int, usage: dict) -> None:
+        S = self.server.S
+        accounts = S.claude_accounts if provider == "claude" else S.gpt_accounts
+        cur = accounts.setdefault(int(acct), {"index": int(acct), "logged_in": True})
+        merged = dict(cur.get("usage") or {})
+        merged.update({k: v for k, v in usage.items() if v not in (None, "")})
+        merged["ts"] = time.time()
+        cur["usage"] = merged
+        if provider == "chatgpt" and int(acct) == 0 and isinstance(getattr(S, "gpt_account", None), dict):
+            S.gpt_account["usage"] = merged
+
+    def _fetch_usage(self, provider: str, acct: int) -> dict | None:
+        """Caller must hold that slot's lock. Never spawns a worker that is not running."""
+        acct = int(acct)
+        try:
+            if provider == "chatgpt" and acct <= 0:
+                w = self.gpt_workers.get(0)
+                if w is None:
+                    return None
+                res = self._call_any_js(w, {"type": "GWB_USAGE"}, timeout=25.0, provider="chatgpt")
+            else:
+                if acct not in self._procs_for(provider):
+                    return None
+                res = self._call_gpt_proc(acct, {"cmd": "usage"}, timeout=60.0, provider=provider)
+            if not (isinstance(res, dict) and res.get("ok")):
+                return None
+            if provider == "claude":
+                u = {"plan_windows": res.get("windows") or []}
+                if res.get("live"):
+                    u["live"] = res["live"]
+            else:
+                u = {"features": res.get("features") or [], "blocked": res.get("blocked") or []}
+            self._store_usage(provider, acct, u)
+            self._usage_at[(provider, acct)] = time.time()
+            return u
+        except Exception:
+            return None
+
+    @property
+    def _usage_at(self) -> dict:
+        d = getattr(self, "_usage_at_d", None)
+        if d is None:
+            d = self._usage_at_d = {}
+        return d
+
     def refresh_gpt_account(self, acct: int = 0, show: bool = False) -> dict:
         acct = int(acct)
         with self._gpt_lock_for(acct):
@@ -1168,13 +1214,18 @@ class WebViewEngine:
                         "last_seen": time.time(),
                         "error": "",
                     }
+                    prev_usage = (self.server.S.gpt_accounts.get(acct) or {}).get("usage")
+                    if prev_usage:
+                        rec["usage"] = prev_usage
                     self.server.S.gpt_accounts[acct] = rec
                     if acct == 0:
                         self.server.S.gpt_account = dict(rec)
                         self.gpt_needs_login = not bool(res.get("loggedIn"))
                         self.gpt_needs_captcha = False
+                    if rec["logged_in"]:
+                        self._fetch_usage("chatgpt", acct)
                     self._save_accounts_cache()
-                    return {"ok": True, **rec}
+                    return {"ok": True, **self.server.S.gpt_accounts.get(acct, rec)}
                 err = (res or {}).get("error") or "Gagal memeriksa akun ChatGPT"
                 cur = self.server.S.gpt_accounts.setdefault(acct, {"index": acct, "logged_in": False})
                 cur["error"] = err
@@ -1222,11 +1273,16 @@ class WebViewEngine:
                         "last_seen": time.time(),
                         "error": "",
                     }
+                    prev_usage = (S.claude_accounts.get(acct) or {}).get("usage")
+                    if prev_usage:
+                        rec["usage"] = prev_usage
                     S.claude_accounts[acct] = rec
                     self.claude_needs_login = not any(bool(a.get("logged_in")) for a in S.claude_accounts.values())
                     self.claude_needs_captcha = False
+                    if rec["logged_in"]:
+                        self._fetch_usage("claude", acct)
                     self._save_accounts_cache()
-                    return {"ok": True, **rec}
+                    return {"ok": True, **S.claude_accounts.get(acct, rec)}
                 err = (res or {}).get("error") or "Gagal memeriksa akun Claude"
             except Exception as e:
                 err = str(e)
@@ -1270,6 +1326,8 @@ class WebViewEngine:
                     self.server.S.claude_accounts.setdefault(acct, {"index": acct})["logged_in"] = False
                 if res.get("challenge"):
                     self.claude_needs_captcha = True
+                if isinstance(res.get("msgLimit"), dict):
+                    self._store_usage("claude", acct, {"live": res["msgLimit"]})
                 res["id"] = job.get("id")
                 return res
         except Exception as e:
@@ -2574,6 +2632,8 @@ class WebViewEngine:
                     }, timeout=timeout + 15.0, show=show)
                     if not isinstance(res, dict):
                         res = {"ok": False, "error": "respons worker ChatGPT tidak valid"}
+                    if kind == "run" and res.get("ok") and time.time() - self._usage_at.get(("chatgpt", acct), 0) > 120:
+                        self._fetch_usage("chatgpt", acct)
                     res["id"] = job.get("id")
                     return res
                 w = self._ensure_gpt_worker(
@@ -2602,6 +2662,8 @@ class WebViewEngine:
                     res = {"ok": False, "error": "respons worker ChatGPT tidak valid"}
                 if isinstance(res.get("media"), list) and res["media"]:
                     res["media"] = self._resolve_media_with_cookies(w, res["media"])
+                if kind == "run" and res.get("ok") and time.time() - self._usage_at.get(("chatgpt", acct), 0) > 120:
+                    self._fetch_usage("chatgpt", acct)
                 res["id"] = job.get("id")
                 return res
         except Exception as e:
