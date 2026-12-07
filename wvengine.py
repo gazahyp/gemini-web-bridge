@@ -18,6 +18,23 @@ from pathlib import Path
 
 import webview
 
+_LOGIN_POPUP_HOSTS = (
+    "accounts.google.com", "accounts.youtube.com", "appleid.apple.com", "idmsa.apple.com",
+    "login.microsoftonline.com", "login.live.com", "account.live.com",
+)
+
+
+def _is_login_popup(uri: str) -> bool:
+    """True for OAuth/sign-in popups that must be allowed to open instead of being swallowed."""
+    try:
+        p = urllib.parse.urlsplit(uri or "")
+    except Exception:
+        return False
+    if (uri or "").startswith("about:blank"):
+        return True
+    host = (p.hostname or "").lower()
+    return p.scheme == "https" and any(host == h or host.endswith("." + h) for h in _LOGIN_POPUP_HOSTS)
+
 
 def trim_process_ws(include_wv2: bool = False) -> float:
     """Trim unused physical RAM (working set) from pythonw and optionally WebView2/worker child processes. Returns approx MB freed."""
@@ -685,6 +702,11 @@ class WebViewEngine:
                 if not getattr(nat, "_gwb_popup_hooked", False):
                     try:
                         def _on_new_win(_sender, args):
+                            try:
+                                if _is_login_popup(str(getattr(args, "Uri", "") or "")):
+                                    return  # allow Google/Apple/Microsoft sign-in popups
+                            except Exception:
+                                pass
                             try:
                                 args.Handled = True
                             except Exception:

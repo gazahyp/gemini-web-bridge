@@ -16,6 +16,25 @@ from pathlib import Path
 
 import webview
 
+_LOGIN_POPUP_HOSTS = (
+    "accounts.google.com", "accounts.youtube.com", "appleid.apple.com", "idmsa.apple.com",
+    "login.microsoftonline.com", "login.live.com", "account.live.com",
+    "auth.openai.com", "auth0.openai.com",
+)
+
+
+def _is_login_popup(uri: str) -> bool:
+    """True for OAuth/sign-in popups that must be allowed to open (window.open from 'Continue with Google')."""
+    if (uri or "").startswith("about:blank"):
+        return True  # Google Identity Services opens about:blank first, then navigates to accounts.google.com
+    try:
+        p = urllib.parse.urlsplit(uri or "")
+    except Exception:
+        return False
+    host = (p.hostname or "").lower()
+    return p.scheme == "https" and any(host == h or host.endswith("." + h) for h in _LOGIN_POPUP_HOSTS)
+
+
 HERE = Path(__file__).resolve().parent
 PROVIDERS = {
     "chatgpt": {
@@ -529,6 +548,14 @@ def main():
                 if not getattr(nat, "_gwb_safe_hooked", False):
                     try:
                         def _on_new_win(_s, args):
+                            # Let sign-in popups (Google/Apple/Microsoft OAuth) open normally: claude.ai and
+                            # chatgpt.com use window.open() for "Continue with Google", and blocking it shows
+                            # "Google tidak terbuka". Everything else stays blocked.
+                            try:
+                                if _is_login_popup(str(getattr(args, "Uri", "") or "")):
+                                    return
+                            except Exception:
+                                pass
                             try: args.Handled = True
                             except Exception: pass
                         def _on_pf(_s, _args):
