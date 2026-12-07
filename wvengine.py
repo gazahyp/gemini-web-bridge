@@ -892,12 +892,62 @@ class WebViewEngine:
     def _procs_for(self, provider: str) -> dict:
         return self.claude_procs if provider == "claude" else self.gpt_procs
 
+    def _reap_orphan_workers(self, provider: str | None = None, slot: int | None = None) -> int:
+        """Kill gpt_worker.py processes left over from an earlier bridge session.
+
+        An orphan keeps its WebView2 user-data folder locked, so a fresh worker for the same
+        provider/slot fails with 0x8007139F ("Main window failed to start")."""
+        try:
+            import psutil
+        except Exception:
+            return 0
+        live_tokens = set()
+        for pmap in (getattr(self, "gpt_procs", {}) or {}, getattr(self, "claude_procs", {}) or {}):
+            for inf in pmap.values():
+                if inf and inf.get("token") and inf.get("proc") and inf["proc"].poll() is None:
+                    live_tokens.add(str(inf["token"]))
+        killed = 0
+        me = os.getpid()
+        for p in psutil.process_iter(["pid", "name", "cmdline"]):
+            try:
+                if p.info["pid"] == me:
+                    continue
+                cl = p.info.get("cmdline") or []
+                if not any(str(a).lower().endswith("gpt_worker.py") for a in cl):
+                    continue
+                def _arg(flag, default=None):
+                    return cl[cl.index(flag) + 1] if flag in cl and cl.index(flag) + 1 < len(cl) else default
+                if _arg("--token") in live_tokens:
+                    continue
+                if provider is not None and (_arg("--provider", "chatgpt") != provider):
+                    continue
+                if slot is not None and str(_arg("--slot")) != str(slot):
+                    continue
+                for ch in p.children(recursive=True):
+                    try:
+                        ch.kill()
+                    except Exception:
+                        pass
+                p.kill()
+                killed += 1
+            except Exception:
+                continue
+        if killed:
+            self.log(f"wvengine: {killed} worker yatim dibersihkan (provider={provider or 'semua'} slot={slot if slot is not None else 'semua'})")
+            time.sleep(1.0)
+        return killed
+
     def _ensure_gpt_proc(self, acct: int, show: bool = False, provider: str = "chatgpt") -> dict:
         procs = self._procs_for(provider)
         label = "Claude" if provider == "claude" else "ChatGPT"
         info = procs.get(acct)
         if info and info.get("proc") and info["proc"].poll() is None:
             return info
+        if not getattr(self, "_orphans_reaped", False):
+            self._orphans_reaped = True
+            self._reap_orphan_workers()
+        else:
+            self._reap_orphan_workers(provider=provider, slot=acct)
         import subprocess
         tok = uuid.uuid4().hex
         worker_py = self.content_js_path.parent.parent / "gpt_worker.py"
