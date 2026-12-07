@@ -3574,7 +3574,7 @@ async def _run_internal_tool_loop(
                 "role": "user",
                 "content": "File sudah dibaca. Sekarang langsung terapkan edit dengan `gwb_edit_file` (format ```tool_call JSON {\"name\":...,\"arguments\":{...}}) dan verifikasi dengan `gwb_run_cmd`. Jangan ubah DEFAULT_REPO, PORT, atau URL server.",
             })
-        followup = build_delta_prompt(delta, tools, include_local=use_local)
+        followup = build_delta_prompt(delta, tools, include_local=use_local, task_hint=(last_user_text or "")[:1800])
         human_summary, human_has_err = _humanize_tool_summary(delta)
         is_action_req = bool(re.search(r"\b(?:buat|bikin|edit|ubah|perbaiki|fix|tingkatkan|hapus|tulis|pasang|install|jalankan|test|uji)\b", last_user_text or "", re.I))
         if use_local and is_action_req:
@@ -4146,11 +4146,31 @@ def build_fitted_full_prompt(
     return short_prompt, [full_file]
 
 
-def build_delta_prompt(delta: list[dict], tools: list[dict] | None, include_local: bool = False, image_hint: bool = False, allow_tools: bool = True) -> str:
+def _active_task_hint(messages: list[dict] | None, max_chars: int = 1800) -> str:
+    """Latest real user request (trimmed) so tool-result follow-ups never lose the task."""
+    for m in reversed(messages or []):
+        if m.get("role") != "user":
+            continue
+        txt = _clean_user_intent_text(_content_to_text(m.get("content"))).strip()
+        if not txt:
+            continue
+        if len(txt) > max_chars:
+            txt = txt[: int(max_chars * 0.7)].rstrip() + "\n…\n" + txt[-int(max_chars * 0.25):].lstrip()
+        return txt
+    return ""
+
+
+def build_delta_prompt(delta: list[dict], tools: list[dict] | None, include_local: bool = False, image_hint: bool = False, allow_tools: bool = True, task_hint: str = "") -> str:
     n = len(delta)
     parts = [r for idx, m in enumerate(delta) if (r := _render_msg(m, max_tool_chars=8000 if idx == n - 1 else 2500))]
     if not parts:
         return ""
+    hint_key = re.sub(r"\s+", " ", task_hint or "").strip()[:60]
+    if hint_key and not any(
+        m.get("role") == "user" and hint_key in re.sub(r"\s+", " ", _content_to_text(m.get("content")))
+        for m in delta
+    ):
+        parts.insert(0, "(ACTIVE TASK — the user's request you are executing; the tool results below belong to it. Continue it until fully done:\n" + task_hint + "\n)")
     if image_hint:
         parts.append("(IMAGE RULE: Generate images directly via Gemini Web Imagen, not web search links.)")
     eff_tools = _effective_tools(tools, include_local=include_local) if allow_tools else None
@@ -4168,12 +4188,14 @@ def build_delta_prompt(delta: list[dict], tools: list[dict] | None, include_loca
     return "\n\n".join(parts)
 
 
-def build_fitted_delta_prompt(delta: list[dict], tools: list[dict] | None, include_local: bool = False, image_hint: bool = False, allow_tools: bool = True) -> tuple[str, list[dict]]:
-    prompt = build_delta_prompt(delta, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools)
+def build_fitted_delta_prompt(delta: list[dict], tools: list[dict] | None, include_local: bool = False, image_hint: bool = False, allow_tools: bool = True, task_hint: str = "") -> tuple[str, list[dict]]:
+    prompt = build_delta_prompt(delta, tools, include_local=include_local, image_hint=image_hint, allow_tools=allow_tools, task_hint=task_hint)
     if not prompt or len(prompt) <= MAX_COMPOSER_CHARS:
         return prompt, []
     f_att = _make_text_file("hermes_turn.txt", prompt)
     short_prompt = "Read the attached file `hermes_turn.txt` completely (it contains the latest turn / tool results) and continue responding accordingly."
+    if task_hint:
+        short_prompt += "\n\nActive task to keep executing:\n" + task_hint[:900]
     log(f"delta prompt dioffload ke hermes_turn.txt ({len(prompt)} -> {len(short_prompt)} chars)")
     return short_prompt, [f_att]
 
@@ -5385,7 +5407,7 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
         prompt = ""
         extra_files: list[dict] = []
         if cont:
-            prompt, extra_files = build_fitted_delta_prompt(delta, tools, include_local=use_local, image_hint=want_img, allow_tools=allow_tools)
+            prompt, extra_files = build_fitted_delta_prompt(delta, tools, include_local=use_local, image_hint=want_img, allow_tools=allow_tools, task_hint=_active_task_hint(messages))
             if not prompt.strip():
                 cont = False
         if not cont:
@@ -5829,7 +5851,7 @@ async def _generate_web(
     for attempt_idx, acct in enumerate(order):
         cont = conv is not None and conv.get("account") == acct and bool(conv.get("chat_url"))
         if cont:
-            prompt, extra_files = build_fitted_delta_prompt(delta, tools, include_local=use_local, image_hint=False, allow_tools=allow_tools)
+            prompt, extra_files = build_fitted_delta_prompt(delta, tools, include_local=use_local, image_hint=False, allow_tools=allow_tools, task_hint=_active_task_hint(messages))
             if not prompt.strip():
                 cont = False
         if not cont:
@@ -5996,7 +6018,7 @@ async def _generate_web(
             _log_tool_exec(used_acct, sname, sargs, sout if isinstance(sout, dict) else {"result": sout}, (time.perf_counter() - ts0) * 1000)
             ran_internal += 1
             delta.append({"role": "tool", "tool_call_id": sc["id"], "name": sname, "content": json.dumps(sout, ensure_ascii=False, default=str)})
-        res2 = await _gpt_follow(build_delta_prompt(delta, tools, include_local=use_local), f"Mengirim hasil tool ke {label}")
+        res2 = await _gpt_follow(build_delta_prompt(delta, tools, include_local=use_local, task_hint=_active_task_hint(messages)), f"Mengirim hasil tool ke {label}")
         if not res2.get("ok"):
             log(f"{pfx}{used_acct} gagal lanjut setelah tool: {res2.get('error')}")
             break
