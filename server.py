@@ -3727,6 +3727,8 @@ def _honest_harness_note(tools: list[dict] | None, first_turn: bool = True, name
         "the user runs this app on their Windows PC. It forwards the user's request to you and reads your reply. "
         "When your reply contains a ```tool_call``` block, the app hands it to the user's local coding agent (OpenCode), "
         "which really runs that tool on the PC and sends the genuine output back to you as the next message, labelled [TOOL RESULT <name>]. "
+        "These tools (bash, edit, read, gemini_web_bridge_*) are NOT claude.ai's own code-execution/analysis sandbox: do not use the built-in "
+        "Linux sandbox for this — just write the ```tool_call``` block as plain text in your reply and the user's Windows PC runs it. "
     )
     if first_turn:
         body = (
@@ -4524,7 +4526,10 @@ TOOL_REFUSAL_PAT = re.compile(
     r"(?:don't|do not) have (?:any )?(?:\S+\s+){0,5}?(?:editing|execution|shell|terminal|write|writing|filesystem|file system)\s+(?:\S+\s+){0,3}?tools?\b|"
     r"\bonce applied locally\b|\byou can apply (?:them |these |it |this )?(?:directly )?(?:on|to) (?:the|your) local\b|"
     r"\bsetelah (?:perubahan )?diterapkan (?:secara )?lokal\b|\b(?:bisa|dapat) (?:kamu |anda |kau )?terapkan (?:sendiri|langsung di (?:pc|mesin|komputer))\b|"
-    r"(?:tidak|tak|belum) (?:memiliki|punya|ada|diberi) (?:alat|tool|akses|izin)[^\n.]{0,80}(?:berkas|file|terminal|sistem file|filesystem|edit|tulis|menulis|mengedit|shell|kompilasi)|tidak ada (?:tool|alat|akses)\b[\s\S]{0,60}\b(?:lokal|filesystem|sistem file|di lingkungan (?:ini|saya))|di (?:sesi|chat|lingkungan) (?:ini|saya)[^\n.]{0,120}(?:tidak|belum) tersedia|tidak dapat dilakukan dari (?:sini|chat|browser|web)|(?:hasil|output) tool[\s\S]{0,50}(?:tidak muncul|tidak tersedia|belum muncul|kosong|tidak ada)|belum (?:terkonfirmasi|dicek|tersedia|dijalankan) secara live|(?:hanya|cuma) (?:beroperasi|berjalan|tersedia|bekerja) di (?:browser|web|cloud|server)|terisolasi di (?:web|browser|chat|cloud|sandbox)|"
+    r"(?:tidak|tak|belum) (?:memiliki|punya|ada|diberi) (?:alat|tool|akses|izin)[^\n.]{0,80}(?:berkas|file|terminal|sistem file|filesystem|edit|tulis|menulis|mengedit|shell|kompilasi|pc\w*|komputer\w*|laptop\w*|perangkat\w*)|"
+    r"(?:hanya |cuma )?(?:berjalan|jalan|bekerja) (?:di|dalam) (?:sebuah )?(?:wadah|kontainer|container|sandbox) (?:linux )?(?:terpisah|sendiri)|"
+    r"(?:only )?(?:runs?|running|works?) in (?:a |an )?(?:separate|isolated|its own) (?:linux )?(?:container|sandbox)|"
+    r"(?:don't|do not) have (?:any )?tools? (?:that (?:are|is) )?connected to (?:your|the user's) (?:pc|computer|machine)|tidak ada (?:tool|alat|akses)\b[\s\S]{0,60}\b(?:lokal|filesystem|sistem file|di lingkungan (?:ini|saya))|di (?:sesi|chat|lingkungan) (?:ini|saya)[^\n.]{0,120}(?:tidak|belum) tersedia|tidak dapat dilakukan dari (?:sini|chat|browser|web)|(?:hasil|output) tool[\s\S]{0,50}(?:tidak muncul|tidak tersedia|belum muncul|kosong|tidak ada)|belum (?:terkonfirmasi|dicek|tersedia|dijalankan) secara live|(?:hanya|cuma) (?:beroperasi|berjalan|tersedia|bekerja) di (?:browser|web|cloud|server)|terisolasi di (?:web|browser|chat|cloud|sandbox)|"
     r"(?:don't|do not|cannot|can't|unable to|not able to|no) (?:have (?:(?:direct|local|execution|file|shell|tool)\s+)*access to|access|open|run|execute|create|edit|save|control|interact with|connect to|inspect|read|scan|query)\s+"
     r"(?:\w+\s+){0,4}(?:local|pc|computer|laptop|system|terminal|filesystem|commands?|scripts?|shell|files?|folders?|directories|apps?|programs?|volume|screen|environment|tools?|hardware|device|specs?|specifications|battery|processes|registry)|"
     r"(?:jatah|kuota|budget|limit|batas)\s+(?:pemanggilan\s+|eksekusi\s+|penggunaan\s+|pemakaian\s+)?tool(?:\s+pc|\s+lokal)?[^\n.]{0,60}(?:habis|terkunci|penuh|kosong|0\s*(?:sisa|remaining)|exhausted|depleted|locked)|"
@@ -5896,6 +5901,9 @@ async def _generate_web(
             )
             if allow_tools and tools and provider == "claude" and prompt and not extra_files:
                 prompt = _honest_harness_note(tools, first_turn=True) + "\n\n" + prompt
+        elif allow_tools and tools and provider == "claude" and prompt and any((m or {}).get("role") == "user" for m in (delta or [])):
+            # new user task inside an existing Claude chat: restate how tool calls run on the user's PC
+            prompt = _honest_harness_note(tools, first_turn=True) + "\n\n" + prompt
         imgs = [*(await asyncio.to_thread(collect_images, delta if cont else messages)), *extra_files]
 
         t0 = time.time()
