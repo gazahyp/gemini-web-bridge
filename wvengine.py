@@ -1274,6 +1274,8 @@ class WebViewEngine:
                         "last_seen": time.time(),
                         "error": "",
                     }
+                    if not rec["models"] and res.get("menuDbg"):
+                        rec["models_dbg"] = res.get("menuDbg")
                     prev_usage = (S.claude_accounts.get(acct) or {}).get("usage")
                     if prev_usage:
                         rec["usage"] = prev_usage

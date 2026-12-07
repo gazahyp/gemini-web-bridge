@@ -322,23 +322,50 @@
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
   }
 
+  // Radix dropdowns open on pointerdown with button 0 / pointerType mouse; plain click() alone is ignored.
+  async function openModelMenu(sw) {
+    const tries = [
+      () => realClick(sw),
+      () => {
+        const r = sw.getBoundingClientRect();
+        const o = { bubbles: true, cancelable: true, view: window, button: 0, buttons: 1, pointerId: 1, pointerType: "mouse", isPrimary: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+        sw.dispatchEvent(new PointerEvent("pointerdown", o));
+        sw.dispatchEvent(new PointerEvent("pointerup", { ...o, buttons: 0 }));
+      },
+      () => { sw.focus(); sw.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true })); },
+    ];
+    for (const t of tries) {
+      t();
+      for (let i = 0; i < 10; i++) {
+        await sleep(150);
+        const items = menuItems();
+        if (items.length) return items;
+      }
+      if (sw.getAttribute("aria-expanded") === "true") { closeMenu(); await sleep(150); }
+    }
+    return [];
+  }
+
   async function probeModes() {
     const meta = await fetchAccountMeta();
     const dom = detectTierAndModel();
     const models = [];
+    const dbg = { btn: false, items: 0, sample: [] };
     try {
       const sw = findModelButton();
+      dbg.btn = !!sw;
       if (sw) {
-        realClick(sw);
-        await sleep(400);
-        for (const it of menuItems()) {
+        const items = await openModelMenu(sw);
+        dbg.items = items.length;
+        dbg.sample = items.slice(0, 10).map((it) => `${it.getAttribute("role")}:${(it.innerText || "").replace(/\s+/g, " ").trim().slice(0, 60)}`);
+        for (const it of items) {
           const txt = (it.innerText || "").split("\n")[0].trim();
           if (txt && txt.length <= 40 && /claude|opus|sonnet|haiku/i.test(txt) && !models.includes(txt)) models.push(txt);
         }
         closeMenu();
         await sleep(150);
       }
-    } catch (_) {}
+    } catch (e) { dbg.err = String(e && e.message || e).slice(0, 120); }
     return {
       ok: true,
       email: meta.email,
@@ -347,6 +374,7 @@
       loggedIn: meta.loggedIn || !!findInput(),
       currentModel: dom.currentModel,
       models,
+      menuDbg: models.length ? undefined : dbg,
     };
   }
 
@@ -451,9 +479,7 @@
           "3.5-haiku": ["3.5 haiku", "haiku"],
         }[want] || [want.replace(/^claude-/, "")];
         if (!needles.some((n) => cur.includes(n))) {
-          realClick(sw);
-          await sleep(400);
-          const match = menuItems().find((it) => needles.some((n) => (it.innerText || "").toLowerCase().includes(n)));
+          const match = (await openModelMenu(sw)).find((it) => needles.some((n) => (it.innerText || "").toLowerCase().includes(n)));
           // \b-bounded: "pro" must not match words like "problems"/"approach" in a model's description
           const isDis = match && (match.disabled || match.getAttribute("aria-disabled") === "true"
             || /\b(?:upgrade|upgrade to|tingkatkan)\b|\bget (?:pro|max)\b|\blocked\b|terkunci/i.test(match.innerText || ""));
