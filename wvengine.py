@@ -1090,14 +1090,61 @@ class WebViewEngine:
                 except Exception:
                     pass
 
+    def _start_login_watch(self, provider: str, acct: int, max_s: float = 900.0) -> None:
+        """After the user opens a ChatGPT/Claude account window (to sign in), re-probe that slot in the
+        background until it reports logged in, so the popup card flips from "Belum login" by itself
+        instead of waiting for a manual "Cek"."""
+        acct = int(acct)
+        key = (provider, acct)
+        watching = getattr(self, "_login_watch", None)
+        if watching is None:
+            watching = self._login_watch = set()
+        S = self.server.S
+        accounts = S.claude_accounts if provider == "claude" else S.gpt_accounts
+        rec = accounts.get(acct) or {}
+        if key in watching or (rec.get("logged_in") and (rec.get("email") or rec.get("name"))):
+            return
+        watching.add(key)
+
+        def _loop():
+            try:
+                deadline = time.time() + max_s
+                time.sleep(8.0)
+                while time.time() < deadline and not self.quitting:
+                    busy = self.claude_busy_accts if provider == "claude" else self.gpt_busy_accts
+                    procs = self._procs_for(provider)
+                    # never spawn a worker the user already closed/dropped; slot 0 ChatGPT lives in-process
+                    alive = (provider == "chatgpt" and acct <= 0) or acct in procs
+                    if not alive:
+                        return
+                    if acct not in busy:
+                        fn = self.refresh_claude_account if provider == "claude" else self.refresh_gpt_account
+                        try:
+                            res = fn(acct=acct, show=False)
+                        except Exception:
+                            res = {}
+                        if isinstance(res, dict) and res.get("ok") and res.get("logged_in"):
+                            try:
+                                self.server.log(f"{'Claude' if provider == 'claude' else 'ChatGPT'} #{acct + 1} terdeteksi sudah login: {res.get('email') or res.get('name') or 'ok'}")
+                            except Exception:
+                                pass
+                            return
+                    time.sleep(10.0)
+            finally:
+                watching.discard(key)
+
+        threading.Thread(target=_loop, daemon=True, name=f"gwb-login-watch-{provider}{acct}").start()
+
     def open_gpt_win(self, acct: int = 0, url: str | None = None):
         acct = int(acct)
         if acct <= 0:
             desired = url or "https://chatgpt.com/"
             self._open_view_window("gpt0", desired, x=140, y=100, reload_if_same=False)
+            self._start_login_watch("chatgpt", acct)
             return
         with self._gpt_lock_for(acct):
             self._call_gpt_proc(acct, {"cmd": "show"}, timeout=30.0, show=True)
+        self._start_login_watch("chatgpt", acct)
 
     def refresh_gpt_account(self, acct: int = 0, show: bool = False) -> dict:
         acct = int(acct)
@@ -1155,6 +1202,7 @@ class WebViewEngine:
     def open_claude_win(self, acct: int = 0, url: str | None = None):
         # no lock: showing the login window must work while a job runs on that slot
         self._call_gpt_proc(int(acct), {"cmd": "show"}, timeout=30.0, show=True, provider="claude")
+        self._start_login_watch("claude", int(acct))
 
     def refresh_claude_account(self, acct: int = 0, show: bool = False) -> dict:
         acct = int(acct)
