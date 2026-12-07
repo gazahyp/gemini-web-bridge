@@ -3844,10 +3844,11 @@ def _honest_harness_note(tools: list[dict] | None, first_turn: bool = True, name
     head = (
         "How this conversation works (context from the user's own desktop app, \"AI Web Bridge\"): "
         "the user runs this app on their Windows PC. It forwards the user's request to you and reads your reply. "
-        "When your reply contains a ```tool_call``` block, the app hands it to the user's local coding agent (OpenCode), "
+        "When your reply contains a ```tool_call``` block, the app hands it to the user's local agent (e.g. OpenCode), "
         "which really runs that tool on the PC and sends the genuine output back to you as the next message, labelled [TOOL RESULT <name>]. "
-        "These tools (bash, edit, read, gemini_web_bridge_*) are NOT claude.ai's own code-execution/analysis sandbox: do not use the built-in "
-        "Linux sandbox for this — just write the ```tool_call``` block as plain text in your reply and the user's Windows PC runs it. "
+        "These tools (bash, edit, read, write, gemini_web_bridge_*) are NOT this chat website's own built-in code sandbox "
+        "(claude.ai analysis / ChatGPT Python): do not use that sandbox — just write the ```tool_call``` block as plain text in your reply "
+        "and the user's Windows PC runs it. "
     )
     if first_turn:
         body = (
@@ -4650,6 +4651,12 @@ TOOL_REFUSAL_PAT = re.compile(
     r"(?:\w+\s+){0,4}(?:komputer|laptop|leptop|pc\w*|perangkat\w*|device\w*|spesifikasi|spek|sistem|terminal|perintah|command|cmd|powershell|file|folder|direktori|aplikasi|program|browser|notepad|volume|layar|cuaca|jaringan|obsidian|vault|baterai|ram|cpu|gpu|disk|ssd|hardware|secara langsung|secara lokal)|"
     r"tidak tersedia di (?:lingkungan|sesi|chat) (?:ini|saya)|"
     r"tidak tersedia (?:akses|alat|tool|izin)\b|"
+    r"(?:belum|tidak|nggak|gak|tak) (?:bisa|dapat|mampu) (?:mengakses|memakai|menggunakan|memanggil|menjalankan) (?:tool|alat)\b|"
+    r"(?:tool|alat) (?:\S+ ){0,3}(?:lokal|pc|local)\b[^\n.]{0,50}(?:tidak|belum) tersedia|"
+    r"(?:can't|cannot|unable to|not able to) (?:access|use|call|run) (?:the |any |these )?(?:local )?tools?\b|"
+    r"\btools? (?:is|are) (?:not |un)available (?:in|to me|here|for me)|"
+    r"\btools?\b[^\n.]{0,140}\b(?:is|are) (?:not |un)available as (?:declared |native |real )?(?:function )?(?:tools?|calls?)\b|"
+    r"\bonly (?:google[:_ ]?search|web search) (?:is|are) (?:available|declared)\b|"
     r"\bin this (?:environment|session|chat),? I (?:don't|do not|can't|cannot)\b|"
     r"(?:don't|do not) have (?:any )?(?:\S+\s+){0,5}?(?:editing|execution|shell|terminal|write|writing|filesystem|file system)\s+(?:\S+\s+){0,3}?tools?\b|"
     r"\bonce applied locally\b|\byou can apply (?:them |these |it |this )?(?:directly )?(?:on|to) (?:the|your) local\b|"
@@ -6060,9 +6067,9 @@ async def _generate_web(
                 preset=str(S.settings.get(f"{pfx}_preset_mode") or "balanced"),
                 max_inline=58000,
             )
-            if allow_tools and tools and provider == "claude" and prompt and not extra_files:
+            if allow_tools and tools and provider in ("claude", "chatgpt") and prompt and not extra_files:
                 prompt = _honest_harness_note(tools, first_turn=True) + "\n\n" + prompt
-        elif allow_tools and tools and provider == "claude" and prompt and any((m or {}).get("role") == "user" for m in (delta or [])):
+        elif allow_tools and tools and provider in ("claude", "chatgpt") and prompt and any((m or {}).get("role") == "user" for m in (delta or [])):
             # new user task inside an existing Claude chat: restate how tool calls run on the user's PC
             prompt = _honest_harness_note(tools, first_turn=True) + "\n\n" + prompt
         imgs = [*(await asyncio.to_thread(collect_images, delta if cont else messages)), *extra_files]
@@ -6195,7 +6202,7 @@ async def _generate_web(
     wants_local = bool(_ASK_LOCAL_TOOL_HINT_PAT.search(last_u)) or bool(re.search(r"\b[A-Za-z]:\\|tool lokal|file lokal", last_u, re.I))
     if not calls and nudge_names and chat_url and (_is_any_refusal(text, calls, media_items) or (use_local and wants_local)):
         log(f"{pfx}{used_acct} tidak mengirim tool_call -> kirim klarifikasi bridge")
-        if provider == "claude":
+        if provider in ("claude", "chatgpt"):
             nudge = _honest_harness_note(tools, first_turn=False, names=nudge_names)
         else:
             nudge = (
