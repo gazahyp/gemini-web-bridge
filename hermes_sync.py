@@ -46,7 +46,9 @@ def hermes_health() -> dict:
 
 
 def _slug(prefix: str) -> str:
-    return re.sub(r"[^a-z0-9-]+", "-", prefix.lower()).strip("-") or "akun"
+    if not isinstance(prefix, str):
+        return "akun"
+    return re.sub(r"[^a-z0-9-]+", "-", prefix[:64].lower()).strip("-") or "akun"
 
 
 def _norm_models(models: list[str] | None) -> list[str]:
@@ -259,7 +261,11 @@ def _sync_mcp_section(text: str, bridge_dir: Path | None = None) -> str:
 def _sync_file(cfg_path: Path, prefixes: list[str], port: int, model_ids: list[str], log=print) -> tuple[bool, list[str]]:
     key_env = _ensure_key_env(cfg_path, log=log)
     existed = cfg_path.is_file()
-    raw_text = cfg_path.read_text(encoding="utf-8") if existed else ""
+    try:
+        raw_text = cfg_path.read_text(encoding="utf-8") if existed else ""
+    except OSError as e:
+        log(f"hermes_sync read error ({cfg_path}): {e!r}")
+        return False, []
     eol = "\r\n" if "\r\n" in raw_text else "\n"
     text = raw_text.replace("\r\n", "\n")
 
@@ -325,23 +331,32 @@ def _sync_file(cfg_path: Path, prefixes: list[str], port: int, model_ids: list[s
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     if existed:
         bak = cfg_path.with_name(f"config.yaml.bak-gwsync-{time.strftime('%Y%m%d')}")
-        if not bak.exists():
-            shutil.copy2(cfg_path, bak)
+        try:
+            if not bak.exists():
+                shutil.copy2(cfg_path, bak)
+        except OSError as e:
+            log(f"hermes_sync backup warning ({cfg_path}): {e!r}")
     tmp = cfg_path.with_suffix(".yaml.gwsync.tmp")
     for attempt in range(6):
         try:
             tmp.write_text(new_text, encoding="utf-8")
             os.replace(tmp, cfg_path)
             break
-        except PermissionError:
+        except (PermissionError, OSError) as e:
             if attempt >= 5:
                 # Fallback direct in-place write if another Windows process temporarily prevents replace
-                cfg_path.write_text(new_text, encoding="utf-8")
+                try:
+                    cfg_path.write_text(new_text, encoding="utf-8")
+                except OSError as write_err:
+                    log(f"hermes_sync write error ({cfg_path}): {write_err!r}")
+                    return False, []
                 try:
                     tmp.unlink(missing_ok=True)
                 except OSError:
                     pass
                 break
+            if not isinstance(e, PermissionError):
+                log(f"hermes_sync temp write retry ({cfg_path}): {e!r}")
             time.sleep(0.08 * (attempt + 1))
     return True, provider_ids
 
@@ -356,11 +371,12 @@ def sync(
     """Auto-detect Hermes configs and sync `gemini-web` + per-account providers & models."""
     with _SYNC_LOCK:
         global _last_key, _status
-        clean_prefixes = list(dict.fromkeys(p.strip() for p in (prefixes or []) if p and p.strip()))
+        safe_port = port if (isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535) else 38480
+        clean_prefixes = list(dict.fromkeys(p.strip() for p in (prefixes or []) if isinstance(p, str) and p.strip()))
         model_ids = _norm_models(models)
 
         homes, configs = discover_targets()
-        key = (tuple(clean_prefixes), port, tuple(model_ids), tuple(str(p) for p in configs))
+        key = (tuple(clean_prefixes), safe_port, tuple(model_ids), tuple(str(p) for p in configs))
         if not force and key == _last_key and _status.get("last_sync"):
             return dict(_status)
 
@@ -383,7 +399,7 @@ def sync(
         errors: list[str] = []
         for cfg in configs:
             try:
-                changed, pids = _sync_file(cfg, clean_prefixes, port, model_ids, log=log)
+                changed, pids = _sync_file(cfg, clean_prefixes, safe_port, model_ids, log=log)
                 any_changed = any_changed or changed
                 for pid in pids:
                     if pid not in all_providers:
