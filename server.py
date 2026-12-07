@@ -3948,10 +3948,19 @@ def build_full_prompt(
         earlier_drop, raw_convo = _slice_recent_convo(raw_convo, max_recent_turns, by_user_turns=by_user_turns)
         omitted = len(earlier_drop)
     recent_cutoff = max(0, len(raw_convo) - (4 if max_recent_tool < 60000 else 8))
+    # the latest real user request is the active task: never shorten it, and give its own tool
+    # results a fair budget even when there are more than a handful of them
+    last_user_idx = next((i for i in range(len(raw_convo) - 1, -1, -1) if raw_convo[i].get("role") == "user"), -1)
+    active_tool_cap = max(max_old_tool, min(max_recent_tool, 2500))
     convo = []
     for idx, m in enumerate(raw_convo):
-        cap = max_recent_tool if idx >= recent_cutoff else max_old_tool
-        m_cap = 0 if idx >= recent_cutoff else max_old_msg
+        if idx >= recent_cutoff:
+            cap = max_recent_tool
+        elif last_user_idx >= 0 and idx > last_user_idx:
+            cap = active_tool_cap
+        else:
+            cap = max_old_tool
+        m_cap = 0 if (idx >= recent_cutoff or idx == last_user_idx) else max_old_msg
         rendered = _render_msg(m, max_tool_chars=cap, max_msg_chars=m_cap)
         if rendered:
             convo.append(rendered)
@@ -5875,7 +5884,7 @@ async def _generate_web(
     if conv and conv.get("provider") != provider:
         conv = None
     delta = messages[len(conv["hashes"]):] if conv else None
-    if conv and (int(conv.get("turns") or 1) >= 18 or any(m.get("role") == "assistant" for m in delta)):
+    if conv and (int(conv.get("turns") or 1) >= 40 or any(m.get("role") == "assistant" for m in delta)):
         conv, delta = None, None
 
     sticky_acct = conv["account"] if conv else None
@@ -6105,8 +6114,14 @@ async def _generate_web(
         getattr(S, f"{pfx}_account").update(rec)
 
     cu = str(res.get("chatUrl") or "").split("?")[0].strip()
-    if cu and not calls:
-        new_hashes = [*hashes, _msg_hash({"role": "assistant", "content": clean})]
+    if calls and tools:
+        # normalise before hashing so the client's echoed assistant tool_call message matches this conversation
+        calls = _normalize_client_call_args(calls, tools)
+    if cu:
+        # remember tool-call turns too: the next request (tool results) then continues this same chat
+        # instead of opening a new one with a re-compacted (and truncated) history
+        reply_msg = {"role": "assistant", "content": clean, "tool_calls": calls} if calls else {"role": "assistant", "content": clean}
+        new_hashes = [*hashes, _msg_hash(reply_msg)]
         if cont and conv in S.convs:
             conv["hashes"] = new_hashes
             conv["turns"] = int(conv.get("turns") or 1) + 1
