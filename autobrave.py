@@ -33,7 +33,7 @@ def brave_exe() -> str | None:
 
 
 def _pid_is_brave(pid: int) -> bool:
-    if not pid or pid <= 0:
+    if not isinstance(pid, int) or pid <= 0:
         return False
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
@@ -183,7 +183,10 @@ def stop_bot_brave(log=print) -> bool:
         pass
 
     if root_pid:
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(root_pid)], capture_output=True, creationflags=NO_WINDOW, timeout=3)
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(root_pid)], capture_output=True, creationflags=NO_WINDOW, timeout=3)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
         killed += 1
         for _ in range(10):
             if not _pid_is_brave(root_pid):
@@ -197,7 +200,10 @@ def stop_bot_brave(log=print) -> bool:
         cmd = ["taskkill", "/F"]
         for pid in stray_pids:
             cmd.extend(["/PID", str(pid)])
-        subprocess.run(cmd, capture_output=True, creationflags=NO_WINDOW, timeout=3)
+        try:
+            subprocess.run(cmd, capture_output=True, creationflags=NO_WINDOW, timeout=3)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
         killed += len(stray_pids)
         for _ in range(12):
             if not any(_pid_is_brave(pid) for pid in stray_pids):
@@ -219,7 +225,7 @@ def launch(urls: list[str] | None = None, hidden: bool = True, low_ram: bool = T
         return False
     BOT_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
     clear_session_tabs()
-    urls = urls or ["https://gemini.google.com/u/0/app"]
+    urls = [u.strip() for u in (urls or []) if isinstance(u, str) and u.strip()] or ["https://gemini.google.com/u/0/app"]
     args = [
         exe,
         f"--user-data-dir={BOT_PROFILE_DIR}",
@@ -261,7 +267,10 @@ def launch(urls: list[str] | None = None, hidden: bool = True, low_ram: bool = T
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    STATE_FILE.write_text(json.dumps({"pid": proc.pid, "hidden": bool(hidden), "ts": time.time()}), encoding="utf-8")
+    try:
+        STATE_FILE.write_text(json.dumps({"pid": proc.pid, "hidden": bool(hidden), "ts": time.time()}), encoding="utf-8")
+    except OSError as e:
+        log(f"autobrave: gagal menulis state file: {e}")
     log(f"autobrave: Brave khusus dijalankan ({'tersembunyi' if hidden else 'terlihat'}, low_ram={low_ram}, pid={proc.pid})")
     return True
 

@@ -21,7 +21,12 @@ _EXCLUDED_TOOLS = {"gwb_ask_hermes", "gwb_mcp_list", "gwb_mcp_call"}
 
 def _bridge_device_and_status(include_status: bool = False) -> dict[str, Any]:
     """Read local device specs and probe running Gemini Web Bridge HTTP status."""
-    dev = local_tools.default_device_reader()
+    try:
+        dev = local_tools.default_device_reader()
+    except Exception as e:
+        dev = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    if not isinstance(dev, dict):
+        dev = {}
     bridge: dict[str, Any] = {"running": False, "url": f"http://127.0.0.1:{PORT}"}
     try:
         endpoint = "/status" if include_status else "/health"
@@ -146,7 +151,10 @@ def _read_msg() -> tuple[dict[str, Any] | None, str]:
         if not stripped:
             continue
         if stripped.startswith(b"{"):
-            return json.loads(stripped.decode("utf-8")), "jsonl"
+            try:
+                return json.loads(stripped.decode("utf-8")), "jsonl"
+            except ValueError:
+                continue
         headers: dict[str, str] = {}
         first = stripped.decode("ascii", errors="ignore")
         if ":" in first:
@@ -160,10 +168,16 @@ def _read_msg() -> tuple[dict[str, Any] | None, str]:
             if ":" in hs:
                 k, v = hs.split(":", 1)
                 headers[k.strip().lower()] = v.strip()
-        n = int(headers.get("content-length") or 0)
+        try:
+            n = int(headers.get("content-length") or 0)
+        except ValueError:
+            n = 0
         if n > 0:
             body = sys.stdin.buffer.read(n)
-            return json.loads(body.decode("utf-8")), "lsp"
+            try:
+                return json.loads(body.decode("utf-8")), "lsp"
+            except ValueError:
+                continue
 
 
 def _write_msg(obj: dict[str, Any], mode: str) -> None:
@@ -180,9 +194,13 @@ def main() -> None:
         req, mode = _read_msg()
         if req is None:
             break
+        if not isinstance(req, dict):
+            continue
         rid = req.get("id")
         method = str(req.get("method") or "")
-        params = req.get("params") or {}
+        params = req.get("params")
+        if not isinstance(params, dict):
+            params = {}
         if rid is None:
             continue
         try:
