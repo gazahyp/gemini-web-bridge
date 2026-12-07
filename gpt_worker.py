@@ -35,6 +35,32 @@ def _is_login_popup(uri: str) -> bool:
     return p.scheme == "https" and any(host == h or host.endswith("." + h) for h in _LOGIN_POPUP_HOSTS)
 
 
+def _patch_pywebview_login_popups() -> None:
+    """pywebview's EdgeChrome.on_new_window_request marks every popup Handled and sends it to the system
+    browser, so 'Continue with Google' left the WebView (and the OAuth result never came back). For sign-in
+    popups we leave the event unhandled so WebView2 opens its own popup window in this same profile, keeping
+    window.opener intact; every other link keeps pywebview's original behaviour."""
+    try:
+        from webview.platforms import edgechromium as _ec
+    except Exception:
+        return
+    cls = getattr(_ec, "EdgeChrome", None)
+    orig = getattr(cls, "on_new_window_request", None)
+    if cls is None or orig is None or getattr(orig, "_gwb_login_patch", False):
+        return
+
+    def on_new_window_request(self, sender, args):
+        try:
+            if _is_login_popup(str(args.Uri or "")):
+                return
+        except Exception:
+            pass
+        return orig(self, sender, args)
+
+    on_new_window_request._gwb_login_patch = True
+    cls.on_new_window_request = on_new_window_request
+
+
 HERE = Path(__file__).resolve().parent
 PROVIDERS = {
     "chatgpt": {
@@ -501,6 +527,7 @@ def main():
     worker = GptSlotWorker(args.slot, args.token, show=args.show)
     port = worker.start_http()
 
+    _patch_pywebview_login_popups()
     win = webview.create_window(
         f"AI Web Bridge · {PROV['label']} #{args.slot + 1}",
         url=PROV["url"],

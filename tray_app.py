@@ -1546,6 +1546,10 @@ def main():
         "CalculateNativeWinOcclusion,msEdgeSidebarV2Feature" + extra_ram_args,
     )
     try:
+        wvengine.patch_pywebview_login_popups()
+    except Exception:
+        pass
+    try:
         webview.start(eng.start, gui="edgechromium", debug=False, storage_path=str(WEBVIEW_DATA), private_mode=False)
         if not quitting[0]:
             try:

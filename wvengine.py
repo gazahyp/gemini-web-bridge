@@ -36,6 +36,29 @@ def _is_login_popup(uri: str) -> bool:
     return p.scheme == "https" and any(host == h or host.endswith("." + h) for h in _LOGIN_POPUP_HOSTS)
 
 
+def patch_pywebview_login_popups() -> None:
+    """Keep OAuth sign-in popups inside WebView2 instead of pywebview sending them to the system browser."""
+    try:
+        from webview.platforms import edgechromium as _ec
+    except Exception:
+        return
+    cls = getattr(_ec, "EdgeChrome", None)
+    orig = getattr(cls, "on_new_window_request", None)
+    if cls is None or orig is None or getattr(orig, "_gwb_login_patch", False):
+        return
+
+    def on_new_window_request(self, sender, args):
+        try:
+            if _is_login_popup(str(args.Uri or "")):
+                return
+        except Exception:
+            pass
+        return orig(self, sender, args)
+
+    on_new_window_request._gwb_login_patch = True
+    cls.on_new_window_request = on_new_window_request
+
+
 def trim_process_ws(include_wv2: bool = False) -> float:
     """Trim unused physical RAM (working set) from pythonw and optionally WebView2/worker child processes. Returns approx MB freed."""
     freed_bytes = 0
