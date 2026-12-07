@@ -1390,6 +1390,9 @@ body.app-reloading { animation: winReloadOut .20s cubic-bezier(.4, 0, .2, 1) for
 #accounts .qring:hover { transform: scale(1.1); filter: brightness(1.2); }
 #accounts .qring:active { transform: scale(.94); }
 #accounts .qring.q-reloading b { opacity: .45; }
+#gptAccounts .qring, #claudeAccounts .qring { cursor: pointer; }
+#gptAccounts .qring.q-reloading b, #claudeAccounts .qring.q-reloading b { opacity: .45; transition: opacity .2s ease; }
+#gptAccounts .qring.q-reloading, #claudeAccounts .qring.q-reloading { pointer-events: none; }
 .boot-step {
   display: flex; align-items: center; gap: 9px;
   font-size: 12px; color: var(--muted);

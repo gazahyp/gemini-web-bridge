@@ -5865,6 +5865,33 @@ function gptState(a) {
 }
 
 // ChatGPT Web tidak memberi angka kuota resmi: ring = estimasi sisa sesi dari pemakaian + jeda limit
+// Update the quota ring + Cek/Scan buttons of a ChatGPT/Claude card in place (no card rebuild = no blink).
+function patchProbeBits(card, ringHtml, probing, kind) {
+  const ring = card.querySelector(`.qring[data-${kind}-ring]`);
+  if (ring) {
+    const tmp = document.createElement("template");
+    tmp.innerHTML = ringHtml.trim();
+    const nr = tmp.content.firstElementChild;
+    if (nr) {
+      if (ring.className !== nr.className) ring.className = nr.className;
+      const tip = nr.getAttribute("data-tip") || "";
+      if (ring.getAttribute("data-tip") !== tip) ring.setAttribute("data-tip", tip);
+      const b = ring.querySelector("b"), nb = nr.querySelector("b");
+      if (b && nb && b.textContent !== nb.textContent) b.textContent = nb.textContent;
+      const fg = ring.querySelector(".qfg"), nfg = nr.querySelector(".qfg");
+      const off = nfg?.getAttribute("stroke-dashoffset");
+      if (fg && off != null && fg.getAttribute("stroke-dashoffset") !== off) fg.setAttribute("stroke-dashoffset", off);
+    }
+  }
+  for (const btn of card.querySelectorAll(`[data-${kind}-scan]`)) {
+    if (btn.disabled === !!probing) continue;
+    btn.disabled = !!probing;
+    btn.innerHTML = btn.classList.contains("amd-scan")
+      ? `${probing ? icon("loader", "spin") : icon("refresh")}<span>${probing ? "Scan…" : "Scan"}</span>`
+      : (probing ? icon("loader", "spin") + "Cek…" : icon("refresh") + "Cek");
+  }
+}
+
 const GPT_FEAT_LABEL = { reason: "Thinking", image_gen: "Buat gambar", file_upload: "Upload file", deep_research: "Deep research", paste_text_to_file: "Tempel teks jadi file" };
 function gptRing(a) {
   const st = a.stats || {};
@@ -5886,7 +5913,7 @@ function gptRing(a) {
     ].filter(Boolean).join("\n");
   const r = 9, c = 2 * Math.PI * r;
   const off = c * (1 - pct / 100);
-  return `<span class="qring ${cls}" role="button" data-gpt-ring="${Number(a.index || 0)}" data-tip="${esc(tip + "\nKlik untuk cek ulang akun")}">
+  return `<span class="qring ${cls}${gptProbing[Number(a.index || 0)] ? " q-reloading" : ""}" role="button" data-gpt-ring="${Number(a.index || 0)}" data-tip="${esc(tip + "\nKlik untuk cek ulang akun")}">
     <svg viewBox="0 0 24 24"><circle class="qbg" cx="12" cy="12" r="${r}"/><circle class="qfg" cx="12" cy="12" r="${r}" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}"/></svg>
     <b>${a.logged_in ? pct : "–"}</b></span>`;
 }
@@ -5986,13 +6013,14 @@ function renderGptPanel() {
   if (!wrap) return;
   const aKey = JSON.stringify({
     // live fields (seconds, stage text, cooldown) are patched in place below — rebuilding every tick made the card flicker
-    accts: accts.map((a) => [a.index, !!a.logged_in, a.name || "", a.email || "", a.photo || "", a.tier || "", (a.models || []).length, a.enabled !== false, gptState(a), Math.ceil((a.cooldown_s || 0) / 60), a.stats || null, a.error || "", a.usage?.ts || 0]),
-    open: openGptModelsAcct, probe: gptProbing, test: gptTesting, res: gptTestResults,
+    accts: accts.map((a) => [a.index, !!a.logged_in, a.name || "", a.email || "", a.photo || "", a.tier || "", (a.models || []).length, a.enabled !== false, gptState(a), Math.ceil((a.cooldown_s || 0) / 60), a.stats || null, a.error || ""]),
+    open: openGptModelsAcct, test: gptTesting, res: gptTestResults,
     mode: gptMode, efforts, captcha: !!g.needs_captcha, menu: effortMenuAcct,
   });
   if (aKey === lastGptAcctsKey) {
     for (const a of accts) {
       const card = wrap.querySelector(`section[data-gpt-acct="${Number(a.index || 0)}"]`);
+      if (card) patchProbeBits(card, gptRing(a), !!gptProbing[Number(a.index || 0)], "gpt");
       const pb = card?.querySelector(".proc-box");
       if (!pb) continue;
       const pr = a.progress || {};
@@ -6207,7 +6235,7 @@ $("#gptPanel")?.addEventListener("click", async (ev) => {
       const r = await api("/ext/action", { action: "gpt_refresh", account: idx });
       toast(r?.ok ? `ChatGPT #${idx + 1}: ${r.email || r.name || "Siap"}${r.tier ? ` (${String(r.tier).toUpperCase()})` : ""}` : (r?.error || "Belum login"));
     } catch (e) { toast("Gagal cek: " + (e?.message || e)); }
-    finally { delete gptProbing[idx]; lastGptAcctsKey = ""; if (typeof refresh === "function") await refresh(); }
+    finally { delete gptProbing[idx]; renderGptPanel(); if (typeof refresh === "function") await refresh(); }
     return;
   }
   if (d.gptPin !== undefined) {
@@ -6476,7 +6504,7 @@ function claudeRing(a) {
         : `Estimasi sisa sesi ~${pct}% (${okN} job ok · ${fmtK(Number(st.chars_out || 0))} kar)\nAngka resmi muncul setelah Claude membalas 1 pesan`;
   const r = 9, c = 2 * Math.PI * r;
   const off = c * (1 - pct / 100);
-  return `<span class="qring ${cls}" role="button" data-claude-ring="${Number(a.index || 0)}" data-tip="${esc(tip + "\nKlik untuk cek ulang akun")}">
+  return `<span class="qring ${cls}${claudeProbing[Number(a.index || 0)] ? " q-reloading" : ""}" role="button" data-claude-ring="${Number(a.index || 0)}" data-tip="${esc(tip + "\nKlik untuk cek ulang akun")}">
     <svg viewBox="0 0 24 24"><circle class="qbg" cx="12" cy="12" r="${r}"/><circle class="qfg" cx="12" cy="12" r="${r}" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}"/></svg>
     <b>${a.logged_in ? pct : "–"}</b></span>`;
 }
@@ -6571,13 +6599,14 @@ function renderClaudePanel() {
   if (!wrap) return;
   const aKey = JSON.stringify({
     // live fields (seconds, stage text, cooldown) are patched in place below — rebuilding every tick made the card flicker
-    accts: accts.map((a) => [a.index, !!a.logged_in, a.name || "", a.email || "", a.photo || "", a.tier || "", (a.models || []).length, a.enabled !== false, claudeState(a), Math.ceil((a.cooldown_s || 0) / 60), a.stats || null, a.error || "", a.usage?.ts || 0]),
-    open: openClaudeModelsAcct, probe: claudeProbing, test: claudeTesting, res: claudeTestResults,
+    accts: accts.map((a) => [a.index, !!a.logged_in, a.name || "", a.email || "", a.photo || "", a.tier || "", (a.models || []).length, a.enabled !== false, claudeState(a), Math.ceil((a.cooldown_s || 0) / 60), a.stats || null, a.error || ""]),
+    open: openClaudeModelsAcct, test: claudeTesting, res: claudeTestResults,
     mode: claudeMode, efforts, captcha: !!g.needs_captcha, menu: effortMenuAcct,
   });
   if (aKey === lastClaudeAcctsKey) {
     for (const a of accts) {
       const card = wrap.querySelector(`section[data-claude-acct="${Number(a.index || 0)}"]`);
+      if (card) patchProbeBits(card, claudeRing(a), !!claudeProbing[Number(a.index || 0)], "claude");
       const pb = card?.querySelector(".proc-box");
       if (!pb) continue;
       const pr = a.progress || {};
@@ -6792,7 +6821,7 @@ $("#claudePanel")?.addEventListener("click", async (ev) => {
       const r = await api("/ext/action", { action: "claude_refresh", account: idx });
       toast(r?.ok ? `Claude #${idx + 1}: ${r.email || r.name || "Siap"}${r.tier ? ` (${String(r.tier).toUpperCase()})` : ""}` : (r?.error || "Belum login"));
     } catch (e) { toast("Gagal cek: " + (e?.message || e)); }
-    finally { delete claudeProbing[idx]; lastClaudeAcctsKey = ""; if (typeof refresh === "function") await refresh(); }
+    finally { delete claudeProbing[idx]; renderClaudePanel(); if (typeof refresh === "function") await refresh(); }
     return;
   }
   if (d.claudePin !== undefined) {
