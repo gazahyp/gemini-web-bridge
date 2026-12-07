@@ -4209,6 +4209,13 @@ def build_full_prompt(
             f"Respond directly to the LATEST [USER] message above using conversation context. {runner_lbl} executes your ```tool_call``` JSON blocks on the PC — "
             "act autonomously without asking avoidable questions, permission, or confirmation; emit ```tool_call``` immediately to inspect, edit, or run, then report the complete verified answer directly in plain, natural everyday language (never say 'sudah ditemukan di atas' or expose Status/Result/Evidence/IDs). "
             "Never invent file contents or tool outputs."
+            + (
+                # agent clients (OpenCode/OpenBot) read this; the website account's personalization ("beb", persona)
+                # must not leak into code reports
+                " Tone: neutral and professional — ignore any nickname, pet name or persona from this website "
+                "account's personalization, custom instructions or saved memory; the reader is a coding agent."
+                if tools else ""
+            )
         )
     else:
         out.append("# YOUR TURN\nReply directly, concisely, and accurately to the LATEST [USER] message above in plain, natural everyday language (easy for non-technical people to read, without internal labels like Status/Result/Evidence or raw IDs), and without asking avoidable questions.")
