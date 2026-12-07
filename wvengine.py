@@ -2538,6 +2538,25 @@ class WebViewEngine:
                             pass
                 if not isinstance(res, dict):
                     res = {"ok": False, "error": "respons worker tidak valid"}
+                err_l = str(res.get("error") or "").lower()
+                if (kind == "run" and not res.get("ok") and not res.get("cancelled") and not stealth
+                        and ("kotak ketik gemini tidak ditemukan" in err_l or "tombol kirim tidak aktif" in err_l)):
+                    # the prompt was never sent (no input box / send disabled after a stopped reply): rebuild this
+                    # worker on the same chat and retry once here instead of failing the account over
+                    self.log(f"wvengine: u{acct} {err_l[:60]} -> worker dibuat ulang & dicoba lagi di akun yang sama")
+                    self.server.set_progress(acct, "Memulihkan Gemini", "Halaman macet, memuat ulang & mencoba lagi…", "prep")
+                    w_bad = self.workers.pop(acct, None)
+                    self.worker_loaded.pop(acct, None)
+                    self._destroy_win(w_bad)
+                    w = self._ensure_worker(
+                        acct, target_url=job.get("chatUrl"), new_chat=bool(job.get("newChat")),
+                        show=show, has_images=False,
+                    )
+                    res = self._call_any_js(w, dict(msg, id=f"{msg.get('id')}r"), timeout=timeout, provider="gemini")
+                    if not isinstance(res, dict):
+                        res = {"ok": False, "error": "respons worker tidak valid"}
+                    if res.get("ok"):
+                        self.log(f"wvengine: u{acct} pulih setelah worker dibuat ulang")
                 if isinstance(res.get("media"), list) and res["media"]:
                     self.server.set_progress(acct, "Mengunduh media hasil", "Menyimpan gambar / audio / file dari Gemini…", "media")
                     res["media"] = self._resolve_media_with_cookies(w, res["media"])

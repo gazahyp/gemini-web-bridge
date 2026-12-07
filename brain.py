@@ -82,7 +82,11 @@ TRIGGER = re.compile(r"\bERROR\b|Traceback|Exception|gagal|tidak membalas|tidak 
                      r"tidak siap|lambat|CAPTCHA|belum login|failed|rusak", re.I)
 # Baris yang BUKAN masalah (hasil kerja otak sendiri / retry yang sudah sukses / info)
 IGNORE = re.compile(r"^\s*(?:\[\d{2}:\d{2}:\d{2}\]\s*)?otak:|anti-gagal: (?:BERHASIL|percobaan|u\d gagal \d+x)|jawaban kalengan|coba ulang|kirim ulang #|"
-                    r"crashguard:|trace [0-9a-f]+ \[wv2\]|semua akun gagal", re.I)
+                    r"crashguard:|trace [0-9a-f]+ \[wv2\]|semua akun gagal|"
+                    # provider fallbacks / ChatGPT-Claude limits are already handled by the bridge and name no Gemini
+                    # worker; reacting to them reset a healthy Gemini worker (u0/u1) and broke running jobs
+                    r"auto-fallback:|kena batas pesan|batas pesan:|\b(?:gpt|claude)\d+ |"
+                    r"wvengine: reset worker u\d setelah gagal|dicoba lagi di akun yang sama|pulih setelah worker", re.I)
 ACCT_RX = re.compile(r"\bu(\d)\b")
 SUCCESS_RX = re.compile(r"\bu(\d) ok \d+s")
 
@@ -122,6 +126,10 @@ def _load() -> dict:
                 base.update(d)
                 for k, v in _default_mem()["totals"].items():
                     base["totals"].setdefault(k, v)
+                # forget lessons learned from lines that are now ignored (e.g. provider auto-fallback notes)
+                learned = base.get("learned") if isinstance(base.get("learned"), dict) else {}
+                base["learned"] = {s: v for s, v in learned.items()
+                                   if not (isinstance(v, dict) and IGNORE.search(str(v.get("example") or "")))}
                 return base
         except Exception:
             continue
