@@ -1157,6 +1157,7 @@ class WebViewEngine:
         cur["usage"] = merged
         if provider == "chatgpt" and int(acct) == 0 and isinstance(getattr(S, "gpt_account", None), dict):
             S.gpt_account["usage"] = merged
+        self._save_accounts_cache()  # quota survives restarts -> account picker stays usage-aware
 
     def _fetch_usage(self, provider: str, acct: int) -> dict | None:
         """Caller must hold that slot's lock. Never spawns a worker that is not running."""

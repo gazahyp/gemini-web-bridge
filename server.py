@@ -71,7 +71,7 @@ class State:
         self.accounts: dict[int, dict] = {}  # idx -> {email, url, last_seen}
         self.last_poll = 0.0
         self.busy: dict[int, asyncio.Lock] = {}
-        self.cooldown: dict[int, float] = {}  # idx -> until ts (rate-limited)
+        self.cooldown: dict[int, float] = PersistCooldown("gemini")  # idx -> until ts (rate-limited), kept across restarts
         self.rr = 0
         self.convs: list[dict] = load_convs()  # {hashes, account, chat_url, ts}
         self.inflight: dict[int, int] = {}  # idx -> count of sessions currently claiming this account
@@ -92,7 +92,7 @@ class State:
             "current_model": "", "models": [], "last_seen": 0.0, "error": "",
         }
         self.gpt_accounts: dict[int, dict] = {0: dict(self.gpt_account)}
-        self.gpt_cooldown: dict[int, float] = {}
+        self.gpt_cooldown: dict[int, float] = PersistCooldown("gpt")
         self.gpt_running: dict[int, float] = {}
         self.gpt_progress: dict[int, dict] = {}
         self.gpt_acct_stats: dict[int, dict] = {}
@@ -101,7 +101,7 @@ class State:
         # Claude Web (claude.ai): same shape as the ChatGPT state above (prefix "claude_")
         self.claude_account: dict = dict(self.gpt_account)
         self.claude_accounts: dict[int, dict] = {0: dict(self.gpt_account)}
-        self.claude_cooldown: dict[int, float] = {}
+        self.claude_cooldown: dict[int, float] = PersistCooldown("claude")
         self.claude_running: dict[int, float] = {}
         self.claude_progress: dict[int, dict] = {}
         self.claude_acct_stats: dict[int, dict] = {}
@@ -692,6 +692,57 @@ def save_settings():
         crashguard.atomic_write_json(SETTINGS_FILE, S.settings)
     except Exception as e:
         log("peringatan: gagal simpan settings:", repr(e))
+
+
+COOLDOWN_FILE = HERE / "cooldowns.json"
+_cooldown_registry: dict[str, "PersistCooldown"] = {}
+_cooldown_save_lock = threading.Lock()
+
+
+def _save_cooldowns() -> None:
+    now = time.time()
+    data = {name: {str(k): round(float(v), 1) for k, v in dict(d).items() if float(v) > now}
+            for name, d in _cooldown_registry.items()}
+    try:
+        with _cooldown_save_lock:
+            crashguard.atomic_write_json(COOLDOWN_FILE, data)
+    except Exception:
+        pass
+
+
+class PersistCooldown(dict):
+    """acct -> until-epoch. Survives restarts, so an account that hit "batas pesan, reset 15.00" is not
+    retried (and failed again) right after the bridge restarts."""
+
+    def __init__(self, name: str):
+        super().__init__()
+        self.name = name
+        _cooldown_registry[name] = self
+        now = time.time()
+        saved = _read_json_with_bak(COOLDOWN_FILE)
+        for k, v in ((saved or {}).get(name) or {}).items() if isinstance(saved, dict) else []:
+            try:
+                if float(v) > now:
+                    super().__setitem__(int(k), float(v))
+            except Exception:
+                pass
+
+    def __setitem__(self, k, v):
+        changed = abs(float(self.get(k, 0)) - float(v)) >= 1.0
+        super().__setitem__(k, v)
+        if changed:
+            _save_cooldowns()
+
+    def __delitem__(self, k):
+        super().__delitem__(k)
+        _save_cooldowns()
+
+    def pop(self, k, *default):
+        had = k in self
+        r = super().pop(k, *default)
+        if had:
+            _save_cooldowns()
+        return r
 
 
 CONVS_FILE = HERE / "convs.json"
@@ -2704,6 +2755,18 @@ async def ext_action(req: Request):
         S.settings["lan_token"] = "gwb-" + secrets.token_urlsafe(18)
         save_settings()
         return {"ok": True, "lan_token": S.settings["lan_token"]}
+    if act == "restart_app":
+        # clean relaunch (not counted as a crash); waits for running jobs unless force
+        hook = globals().get("RESTART_HOOK")
+        if not callable(hook):
+            return {"ok": False, "error": "restart hanya tersedia di aplikasi tray"}
+        if not data.get("force"):
+            for _ in range(120):
+                if not _bridge_busy(quiet_s=5):
+                    break
+                await asyncio.sleep(2)
+        asyncio.get_running_loop().call_later(0.3, lambda: hook(str(data.get("why") or "restart dari panel/API")))
+        return {"ok": True, "restarting": True}
     if act == "show_browser":
         urls = [data["url"]] if isinstance(data.get("url"), str) and data["url"].startswith("https://") else None
         mode = await ensure_bot_browser(hidden=False, urls=urls, force_restart=True)
@@ -5088,6 +5151,40 @@ def web_acct_enabled(pfx: str, i: int) -> bool:
     return bool(en.get(str(i), True))
 
 
+WEB_NEAR_LIMIT_PCT = 90
+
+
+def _web_usage_state(pfx: str, acct: int, now: float | None = None) -> tuple[bool, int | None, float]:
+    """(exceeded, used_pct, reset_epoch) from the real plan usage the engine captured for this account
+    (Claude `message_limit` windows / usage endpoint). ChatGPT exposes no message quota -> (False, None, 0)."""
+    now = now or time.time()
+    u = ((getattr(S, f"{pfx}_accounts", {}) or {}).get(int(acct)) or {}).get("usage") or {}
+    live = u.get("live") if isinstance(u.get("live"), dict) else {}
+    wins = list(u.get("plan_windows") or []) + list(live.get("windows") or [])
+    used: int | None = None
+    reset = 0.0
+    exceeded = False
+    for w in wins:
+        if not isinstance(w, dict) or not isinstance(w.get("used"), (int, float)):
+            continue
+        r = float(w.get("reset") or 0)
+        if r and r <= now:
+            continue  # that window already reset
+        pct = int(w["used"])
+        if used is None or pct > used:
+            used, reset = pct, r
+        if pct >= 100 or str(w.get("status") or "").startswith("exceeded"):
+            exceeded = True
+            reset = max(reset, r)
+    lr = float(live.get("reset") or 0)
+    la = float(live.get("at") or 0)
+    # without a reset time trust an "exceeded" record for 5 h at most (a 5-hour window), never forever
+    if live.get("type") == "exceeded_limit" and (lr > now or (not lr and now - la < 5 * 3600)):
+        exceeded = True
+        reset = max(reset, lr)
+    return exceeded, used, reset
+
+
 def pick_web_accounts(pfx: str, sticky_acct: int | None = None) -> list[int]:
     now = time.time()
     slots = web_slots(pfx)
@@ -5095,6 +5192,14 @@ def pick_web_accounts(pfx: str, sticky_acct: int | None = None) -> list[int]:
     cooldown = getattr(S, f"{pfx}_cooldown")
     for k in [k for k, v in list(cooldown.items()) if v <= now]:
         cooldown.pop(k, None)
+    # real plan usage: an account whose window is exhausted is on cooldown until that window resets
+    usage_pct: dict[int, int] = {}
+    for i in slots:
+        exceeded, used, reset = _web_usage_state(pfx, i, now)
+        if used is not None:
+            usage_pct[i] = used
+        if exceeded and cooldown.get(i, 0) <= now:
+            cooldown[i] = reset if reset > now else now + 1800
     all_slots = [i for i in slots if web_acct_enabled(pfx, i)] or slots
     # like Gemini: never rotate into a slot that is known to be signed out (it only burns time)
     signed_in = [i for i in all_slots if (accounts.get(i) or {}).get("logged_in") is not False]
@@ -5103,7 +5208,10 @@ def pick_web_accounts(pfx: str, sticky_acct: int | None = None) -> list[int]:
     if mode.startswith("u") and mode[1:].isdigit():
         pinned = int(mode[1:])
         if pinned in all_slots:
-            return [pinned] + [i for i in all_slots if i != pinned]
+            rest = [i for i in all_slots if i != pinned]
+            # fall back to ready accounts first; accounts still on a limit cooldown go last
+            rest.sort(key=lambda i: 1 if cooldown.get(i, 0) > now else 0)
+            return [pinned] + rest
     ready = [i for i in all_slots if cooldown.get(i, 0) <= now]
     pool = ready or all_slots
     if len(pool) > 1:
@@ -5114,8 +5222,15 @@ def pick_web_accounts(pfx: str, sticky_acct: int | None = None) -> list[int]:
         running_map = getattr(S, f"{pfx}_running", {}) or {}
         eng = active_engine()
         proc_map = getattr(eng, f"{pfx}_procs", {}) if eng is not None else {}
-        pool.sort(key=lambda i: (1 if i in running_map else 0, 0 if i in proc_map else 1))
-    if sticky_acct is not None and sticky_acct in pool:
+        # near-limit accounts last, then idle before busy, warm worker first, then the emptier quota
+        # (10% buckets so round-robin still spreads load between similarly used accounts)
+        pool.sort(key=lambda i: (
+            1 if usage_pct.get(i, 0) >= WEB_NEAR_LIMIT_PCT else 0,
+            1 if i in running_map else 0,
+            0 if i in proc_map else 1,
+            usage_pct.get(i, 0) // 10,
+        ))
+    if sticky_acct is not None and sticky_acct in pool and usage_pct.get(sticky_acct, 0) < 97:
         pool = [sticky_acct] + [i for i in pool if i != sticky_acct]
     return pool
 

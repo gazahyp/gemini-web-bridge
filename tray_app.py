@@ -38,6 +38,44 @@ def _exit_note(why: str):
         pass
 
 
+_self_restart_started = [False]
+
+
+def _self_restart(why: str) -> None:
+    """Relaunch the whole app cleanly instead of dying when its UI can't recover (e.g. the popup's WebView2
+    browser process crashed and the control can't be re-initialised). Marked as an intentional restart so
+    crashguard doesn't count it as a sudden crash. A detached helper waits for this PID to exit (single-instance
+    mutex released) and then starts tray_app.py again, the same way the updater does."""
+    if _self_restart_started[0]:
+        return
+    _self_restart_started[0] = True
+    _exit_note(f"self-restart: {why}")
+    try:
+        import crashguard
+        crashguard._write_state(exit_reason=f"self-restart: {why}", doctor=True)
+    except Exception:
+        pass
+    try:
+        app_dir = str(Path(__file__).resolve().parent)
+        pyw = os.path.join(app_dir, ".venv", "Scripts", "pythonw.exe")
+        if not os.path.exists(pyw):
+            pyw = sys.executable
+        tray_py = os.path.join(app_dir, "tray_app.py")
+        ps = (
+            f"$p={os.getpid()}; for($i=0;$i -lt 60 -and (Get-Process -Id $p -ErrorAction SilentlyContinue);$i++)"
+            "{ Start-Sleep -Milliseconds 500 }; Start-Sleep -Milliseconds 800; "
+            f"Start-Process -FilePath '{pyw}' -ArgumentList '\"{tray_py}\"' -WorkingDirectory '{app_dir}'"
+        )
+        subprocess.Popen(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", ps],
+            creationflags=0x08000000 | 0x00000200, close_fds=True,
+        )
+    except Exception as e:
+        _crash_log(f"[{time.strftime('%H:%M:%S')}] self-restart spawn failed: {e!r}\n")
+        return
+    threading.Timer(1.5, lambda: os._exit(0)).start()
+
+
 def _install_exception_hooks():
     """Record uncaught Python/threading exceptions into crash.log with immediate flush."""
     import traceback
@@ -465,7 +503,10 @@ def _allow_local_mic(win: webview.Window):
                                     _ensure_server()
                                     wv.EnsureCoreWebView2Async(None)
                                 except Exception as ex:
+                                    # a WebView2 control whose browser process exited can't be re-initialised;
+                                    # restart the app instead of leaving a dead popup (which then closed the app)
                                     _crash_log(f"[{time.strftime('%H:%M:%S')}] POPUP reinit error: {ex!r}\n")
+                                    _self_restart("popup WebView2 browser process crashed")
                             _run_on_ui(win, _reinit_wv)
                             return
                         core.Reload()
@@ -861,6 +902,7 @@ def main():
         crash_event = crashguard.begin_session(server.log)
     except Exception as _e:
         server.log("crashguard gagal:", repr(_e))
+    server.RESTART_HOOK = _self_restart  # /ext/action restart_app -> clean relaunch
 
     _ensure_stdio()
     eng = wvengine.WebViewEngine(HERE / "extension" / "content.js", ICON_ICO, server.log, server)
@@ -1165,6 +1207,7 @@ def main():
     def on_closed():
         if not quitting[0]:
             _exit_note("main window closed while quitting=False")
+            _self_restart("main window closed unexpectedly")
 
     win.events.before_show += lambda: (_set_opacity(win, 0.0) if (start_hidden and not visible_flag[0]) else None, _prestyle_window(win), _allow_local_mic(win))
     win.events.closing += on_closing
