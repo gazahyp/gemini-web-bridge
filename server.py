@@ -1046,10 +1046,96 @@ _REQ_STREAM_SINK: contextvars.ContextVar[tuple | None] = contextvars.ContextVar(
 _REQ_BASE_URL: contextvars.ContextVar[str] = contextvars.ContextVar("gwb_req_base_url", default="")
 
 
+_TOOL_FENCE_RE = re.compile(
+    r"```[ \t]*(?:tool_call|tool_code|tool_use|function_call)\b[^\n`]*\n[\s\S]*?```|"
+    r"```[ \t]*(?:json|cuplikan|snippet)?[ \t]*\n\s*\[?\s*\{\s*\"(?:name|tool)\"\s*:\s*\"[\w.:-]+\"\s*,\s*\"(?:arguments|args|parameters)\"[\s\S]*?```",
+    re.I,
+)
+_TOOL_FENCE_OPEN_RE = re.compile(r"```[ \t]*(?:tool_call|tool_code|tool_use|function_call)\b[\s\S]*$", re.I)
+_TOOL_XML_RE = re.compile(r"<(tool_call|function_call|tool_use|invoke)\b[^>]*>[\s\S]*?</\1>", re.I)
+_TOOL_JSON_LINE_RE = re.compile(r"^\s*\{\s*\"(?:name|tool)\"\s*:\s*\"[\w.:-]+\"\s*,\s*\"(?:arguments|args|parameters)\"[\s\S]*?\}\s*$", re.M)
+_ROLE_TAG_RE = re.compile(r"^\s*\[(?:TOOL RESULT[^\]]*|USER|ASSISTANT|SYSTEM)\]\s*$\n?", re.M | re.I)
+
+
+def _strip_tool_markup(text: str) -> str:
+    """Remove raw tool-call blocks/JSON and internal role tags so chat text stays readable."""
+    if not text or not any(k in text for k in ("```", "<", "\"name\"", "\"tool\"", "[TOOL", "[USER", "[ASSISTANT", "[SYSTEM")):
+        return text
+    t = _TOOL_FENCE_RE.sub("", text)
+    t = _TOOL_XML_RE.sub("", t)
+    t = _TOOL_JSON_LINE_RE.sub("", t)
+    t = _ROLE_TAG_RE.sub("", t)
+    t = _TOOL_FENCE_OPEN_RE.sub("", t)
+    t = re.sub(r"\n{3,}", "\n\n", t)
+    return t
+
+
+def _clean_visible_text(text: str | None, calls: list | None = None) -> str:
+    """Final assistant text without leftover tool-call markup; keeps the original if nothing readable remains."""
+    if not text:
+        return text or ""
+    cleaned = _strip_tool_markup(text).strip()
+    if cleaned or calls:
+        return cleaned
+    return text
+
+
+_TOOL_VERBS = (
+    (("read_file", "read", "obsidian_read", "skill_read"), "Membaca"),
+    (("edit_file", "edit", "multiedit", "patch", "apply_patch", "str_replace"), "Mengedit"),
+    (("write_file", "write", "obsidian_write"), "Menulis"),
+    (("run_cmd", "run_command", "bash", "shell", "terminal", "python"), "Menjalankan perintah"),
+    (("list_dir", "list", "ls"), "Melihat isi folder"),
+    (("search_files", "grep", "glob", "obsidian_search", "skill_search"), "Mencari"),
+    (("web_search", "search_web"), "Mencari di web"),
+    (("web_fetch", "webfetch"), "Membuka halaman web"),
+    (("screenshot",), "Mengambil tangkapan layar"),
+    (("bridge_status", "read_device"), "Memeriksa status perangkat"),
+)
+
+
+def _friendly_tool_step(name: str, summary: str = "", ok: bool = True) -> str:
+    """Plain-language progress line for a tool step (no backticks, ids, timings or full paths)."""
+    nl = str(name or "").lower()
+    base = re.sub(r"^(?:gemini_web_bridge_|mcp_\w+?_)?gwb_", "", nl)
+    verb = ""
+    for keys, v in _TOOL_VERBS:
+        if base in keys or any(base.endswith("_" + k) for k in keys):
+            verb = v
+            break
+    if not verb:
+        verb = "Menjalankan " + (base.replace("_", " ").strip() or "alat")
+    target = ""
+    s = str(summary or "").strip().strip("\"'")
+    if s and verb not in ("Menjalankan perintah", "Memeriksa status perangkat", "Mengambil tangkapan layar"):
+        target = re.split(r"[\\/]", s.split("  ")[0])[-1][:60]
+    line = f"{verb} {target}".strip() + "…"
+    return line if ok else line[:-1] + " (gagal)"
+
+
 def _push_stream_reasoning(sink, text: str, stage_key: str = ""):
     """Thread-safe push of live progress/thinking delta into active OpenAI SSE reasoning stream."""
     if not sink or not text:
         return
+    if not stage_key:
+        try:
+            meta0 = sink[2]
+        except Exception:
+            meta0 = {}
+        if meta0.get("in_tool_fence"):
+            # inside a tool_call block that started in an earlier chunk: drop until its closing fence
+            close = text.find("```")
+            if close < 0:
+                return
+            meta0["in_tool_fence"] = False
+            text = text[close + 3:]
+        m_open = re.search(r"```[ \t]*(?:tool_call|tool_code|tool_use|function_call)\b", text, re.I)
+        if m_open and "```" not in text[m_open.end():]:
+            meta0["in_tool_fence"] = True
+            text = text[:m_open.start()]
+        text = _strip_tool_markup(text)
+        if not text.strip():
+            return
     try:
         loop, q, meta = sink
         norm_t = " ".join(text.split())
@@ -3476,9 +3562,7 @@ def _log_tool_exec(acct: int, name: str, args: dict, out: dict, ms: float):
     log(f"{who} tool {name} {'ok' if ok else 'ERR'} ({ms:.0f}ms) {summary[:100]}")
     sink = _REQ_STREAM_SINK.get() or S.stream_sinks.get(int(acct))
     if sink:
-        det = f" {summary[:80]}" if summary else ""
-        st_txt = "ok" if ok else f"gagal: {err[:60]}"
-        _push_stream_reasoning(sink, f"• Tool `{name}`{det} → {st_txt} ({ms:.0f}ms)\n", stage_key=f"tool:{time.monotonic_ns()}")
+        _push_stream_reasoning(sink, _friendly_tool_step(name, summary, ok) + "\n", stage_key=f"tool:{time.monotonic_ns()}")
 
 
 def _humanize_tool_summary(delta: list[dict]) -> tuple[str, bool]:
@@ -6785,6 +6869,7 @@ async def _chat(body: dict, model: str, req: Request | None = None):
                 disc_task.cancel()
         if calls and tools:
             calls = _normalize_client_call_args(calls, tools)
+        text = _clean_visible_text(text, calls)
         if not calls and body.get("stop"):
             text = _apply_stop_sequences(text, body.get("stop"))
         finish = "tool_calls" if calls else "stop"
@@ -6881,6 +6966,7 @@ async def _chat(body: dict, model: str, req: Request | None = None):
 
         if calls and tools:
             calls = _normalize_client_call_args(calls, tools)
+        text = _clean_visible_text(text, calls)
         if not calls and body.get("stop"):
             text = _apply_stop_sequences(text, body.get("stop"))
         finish = "tool_calls" if calls else "stop"
