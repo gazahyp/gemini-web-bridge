@@ -3262,7 +3262,9 @@ How to reply:
 def _tool_names_line(tools: list[dict] | None) -> str:
     names = [((t.get("function") or t).get("name") or "").strip() for t in (tools or [])]
     names = [n for n in names if n]
-    return ", ".join(names[:60])
+    if len(names) <= 60:
+        return ", ".join(names)
+    return ", ".join(_priority_tool_names(names, 60)) + f" (+{len(set(names)) - 60} more)"
 
 
 def _render_msg(m: dict, max_tool_chars: int = 60000, max_msg_chars: int = 0) -> str | None:
@@ -3667,6 +3669,108 @@ _CORE_TOOL_SUFFIXES = (
     "gwb_write_file", "gwb_edit_file", "gwb_search_files", "gwb_open", "gwb_app_launch",
     "gwb_screenshot", "gwb_voice_note", "browser_open", "browser_snapshot", "browser_navigate",
 )
+# Short built-in tool names used by coding-agent clients (OpenCode, Claude Code, Codex, Cline…)
+_CORE_TOOL_EXACT = frozenset({
+    "bash", "shell", "edit", "multiedit", "write", "read", "glob", "grep", "list", "ls", "patch",
+    "apply_patch", "todowrite", "todoread", "webfetch", "str_replace_editor", "str_replace_based_edit_tool",
+})
+# Write/exec tools that must always be visible with full parameter names
+_WRITE_EXEC_EXACT = frozenset({"bash", "shell", "edit", "multiedit", "write", "patch", "apply_patch", "str_replace_editor"})
+_WRITE_EXEC_SUFFIXES = ("gwb_edit_file", "gwb_write_file", "gwb_run_cmd", "edit_file", "write_file", "run_command")
+
+
+def _is_write_exec_tool(name: str) -> bool:
+    nl = (name or "").lower()
+    return nl in _WRITE_EXEC_EXACT or any(nl == s or nl.endswith("_" + s) for s in _WRITE_EXEC_SUFFIXES)
+
+
+def _priority_tool_names(names, limit: int = 35) -> list[str]:
+    """Order tool names so write/exec + core tools come first, then the rest alphabetically."""
+    uniq = sorted({str(n) for n in (names or []) if n})
+
+    def _rank(n: str) -> tuple[int, str]:
+        nl = n.lower()
+        if _is_write_exec_tool(n):
+            return (0, nl)
+        if nl in _CORE_TOOL_EXACT or any(nl == s or nl.endswith("_" + s) for s in _CORE_TOOL_SUFFIXES):
+            return (1, nl)
+        return (2, nl)
+
+    return sorted(uniq, key=_rank)[:max(1, limit)]
+
+
+def _key_tool_signatures(eff_tools: list[dict] | None, limit: int = 8) -> str:
+    """Compact one-line signatures of write/exec tools so follow-up turns keep knowing how to edit/run."""
+    out: list[str] = []
+    for t in eff_tools or []:
+        fn = t.get("function") or t
+        nm = str(fn.get("name") or "")
+        if not _is_write_exec_tool(nm):
+            continue
+        props = (fn.get("parameters") or {}).get("properties") or {}
+        req = set((fn.get("parameters") or {}).get("required") or [])
+        pn = ", ".join(f"{k}{'*' if k in req else ''}" for k in list(props.keys())[:8])
+        out.append(f"{nm}({pn})")
+        if len(out) >= limit:
+            break
+    return "; ".join(out)
+
+
+_ARG_ALIASES = {
+    "filepath": ("path", "file", "file_path", "filename", "target", "target_file"),
+    "path": ("filepath", "file_path", "file", "filename", "dir", "directory"),
+    "oldstring": ("old", "old_text", "old_str", "search", "find", "before", "old_string"),
+    "newstring": ("new", "new_text", "new_str", "replace", "replacement", "after", "new_string"),
+    "content": ("text", "data", "body", "contents", "file_text"),
+    "command": ("cmd", "commandline", "script", "shell", "powershell"),
+}
+
+
+def _normalize_client_call_args(calls: list[dict] | None, tools: list[dict] | None) -> list[dict]:
+    """Rename near-miss argument keys (file_path→filePath, cmd→command…) to the client tool's real schema."""
+    if not calls or not tools:
+        return calls or []
+    schemas = {}
+    for t in tools:
+        fn = t.get("function") or t
+        if fn.get("name"):
+            schemas[str(fn["name"])] = fn.get("parameters") or {}
+    norm = lambda k: re.sub(r"[^a-z0-9]", "", str(k).lower())
+    for c in calls:
+        fn = c.get("function") or {}
+        sch = schemas.get(str(fn.get("name") or ""))
+        if not sch:
+            continue
+        props = sch.get("properties") or {}
+        if not props:
+            continue
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+        except Exception:
+            continue
+        if not isinstance(args, dict):
+            continue
+        prop_by_norm = {norm(p): p for p in props}
+        changed = False
+        for k in list(args.keys()):
+            if k in props:
+                continue
+            target = prop_by_norm.get(norm(k))
+            if not target:
+                for pn, real in prop_by_norm.items():
+                    if norm(k) in {norm(a) for a in _ARG_ALIASES.get(pn, ())}:
+                        target = real
+                        break
+            if target and target not in args:
+                args[target] = args.pop(k)
+                changed = True
+        req = sch.get("required") or []
+        if "description" in req and "description" not in args and isinstance(args.get("command"), str):
+            args["description"] = ("Run: " + args["command"].strip())[:80]
+            changed = True
+        if changed:
+            fn["arguments"] = json.dumps(args, ensure_ascii=False)
+    return calls
 
 
 def _rank_tools_for_prompt(eff_tools: list[dict], messages: list[dict], max_detailed: int = 44) -> tuple[list[dict], list[str]]:
@@ -3692,6 +3796,10 @@ def _rank_tools_for_prompt(eff_tools: list[dict], messages: list[dict], max_deta
         sc = 0
         if any(nl == s or nl.endswith("_" + s) or nl.endswith("." + s) for s in _CORE_TOOL_SUFFIXES):
             sc += 120
+        if nl in _CORE_TOOL_EXACT:
+            sc += 130
+        if _is_write_exec_tool(nm):
+            sc += 60
         if nm in recent_calls:
             sc += 80
         for w in q_words:
@@ -4049,8 +4157,13 @@ def build_delta_prompt(delta: list[dict], tools: list[dict] | None, include_loca
     runner_lbl = "Hermes" if tools else "AI Web Bridge"
     if eff_tools:
         tnames = _tool_names_line(eff_tools)
+        key_sigs = _key_tool_signatures(eff_tools)
+        if key_sigs:
+            parts.append(
+                f"(You DO have direct write/terminal access on this PC right now — edit/create files and run commands with these exact tools and argument names (* = required): {key_sigs}.)"
+            )
         parts.append(
-            f"(PC tools active via {runner_lbl} with UNLIMITED quota: [{tnames}]. NEVER pause to ask 'lanjut'/'gas'/'mau saya kerjakan?', NEVER say '0 remaining', and NEVER dump unapplied tutorials — execute the next ```tool_call``` directly until the full task is done, or reply concisely once everything requested is finished.)"
+            f"(PC tools active via {runner_lbl} with UNLIMITED quota: [{tnames}].NEVER pause to ask 'lanjut'/'gas'/'mau saya kerjakan?', NEVER say '0 remaining', and NEVER dump unapplied tutorials — execute the next ```tool_call``` directly until the full task is done, or reply concisely once everything requested is finished.)"
         )
     return "\n\n".join(parts)
 
@@ -4355,7 +4468,9 @@ TOOL_REFUSAL_PAT = re.compile(
     r"(?:alat\b|jembatan(?:\s+lokal)?|local client|client harness|tool\b|gwb_|terminal|sistem file|filesystem|komputer|laptop|leptop|pc\w*|device\w*|perangkat\w*|spesifikasi|spek|lokal|aplikasi|program|browser|notepad|layar|cuaca|jaringan|folder|file|registry|registri|proses|hardware|perangkat keras|os\b|windows|baterai|ram|cpu|gpu|disk|ssd|memori|obsidian|vault)|"
     r"(?:saya |aku |kami )?(?:tidak|nggak|ndak|gak|tak|belum) (?:bisa|dapat|mampu|memungkinkan) (?:terhubung|terkoneksi|tersambung|mengakses|melihat|membuka|menjalankan|mengecek|memeriksa|mengontrol|mengendalikan|membuat|mengubah|mengedit|menghapus|menyimpan|membaca|menulis|memindai|mengambil)\s+"
     r"(?:\w+\s+){0,4}(?:komputer|laptop|leptop|pc\w*|perangkat\w*|device\w*|spesifikasi|spek|sistem|terminal|perintah|command|cmd|powershell|file|folder|direktori|aplikasi|program|browser|notepad|volume|layar|cuaca|jaringan|obsidian|vault|baterai|ram|cpu|gpu|disk|ssd|hardware|secara langsung|secara lokal)|"
-    r"tidak tersedia di (?:lingkungan|sesi|chat) (?:ini|saya)|tidak ada (?:tool|alat|akses)\b[\s\S]{0,60}\b(?:lokal|filesystem|sistem file|di lingkungan (?:ini|saya))|di (?:sesi|chat|lingkungan) (?:ini|saya)[^\n.]{0,120}(?:tidak|belum) tersedia|tidak dapat dilakukan dari (?:sini|chat|browser|web)|(?:hasil|output) tool[\s\S]{0,50}(?:tidak muncul|tidak tersedia|belum muncul|kosong|tidak ada)|belum (?:terkonfirmasi|dicek|tersedia|dijalankan) secara live|(?:hanya|cuma) (?:beroperasi|berjalan|tersedia|bekerja) di (?:browser|web|cloud|server)|terisolasi di (?:web|browser|chat|cloud|sandbox)|"
+    r"tidak tersedia di (?:lingkungan|sesi|chat) (?:ini|saya)|"
+    r"tidak tersedia (?:akses|alat|tool|izin)\b|"
+    r"(?:tidak|tak|belum) (?:memiliki|punya|ada|diberi) (?:alat|tool|akses|izin)[^\n.]{0,80}(?:berkas|file|terminal|sistem file|filesystem|edit|tulis|menulis|mengedit|shell|kompilasi)|tidak ada (?:tool|alat|akses)\b[\s\S]{0,60}\b(?:lokal|filesystem|sistem file|di lingkungan (?:ini|saya))|di (?:sesi|chat|lingkungan) (?:ini|saya)[^\n.]{0,120}(?:tidak|belum) tersedia|tidak dapat dilakukan dari (?:sini|chat|browser|web)|(?:hasil|output) tool[\s\S]{0,50}(?:tidak muncul|tidak tersedia|belum muncul|kosong|tidak ada)|belum (?:terkonfirmasi|dicek|tersedia|dijalankan) secara live|(?:hanya|cuma) (?:beroperasi|berjalan|tersedia|bekerja) di (?:browser|web|cloud|server)|terisolasi di (?:web|browser|chat|cloud|sandbox)|"
     r"(?:don't|do not|cannot|can't|unable to|not able to|no) (?:have (?:(?:direct|local|execution|file|shell|tool)\s+)*access to|access|open|run|execute|create|edit|save|control|interact with|connect to|inspect|read|scan|query)\s+"
     r"(?:\w+\s+){0,4}(?:local|pc|computer|laptop|system|terminal|filesystem|commands?|scripts?|shell|files?|folders?|directories|apps?|programs?|volume|screen|environment|tools?|hardware|device|specs?|specifications|battery|processes|registry)|"
     r"(?:jatah|kuota|budget|limit|batas)\s+(?:pemanggilan\s+|eksekusi\s+|penggunaan\s+|pemakaian\s+)?tool(?:\s+pc|\s+lokal)?[^\n.]{0,60}(?:habis|terkunci|penuh|kosong|0\s*(?:sisa|remaining)|exhausted|depleted|locked)|"
@@ -5409,7 +5524,8 @@ async def generate(model: str, messages: list[dict], tools: list[dict] | None, a
                     "which runs it locally and feeds back real `[TOOL RESULT ...]`. Tool call budget is UNLIMITED — '0 remaining' or exhausted tool quota is false; do NOT claim quota is exhausted, do NOT write manual tutorials/code guides, and NEVER pause to ask the user to type 'lanjut', 'gas', 'oke', or confirm ('mau saya kerjakan/eksekusi sekarang?')! Execute the entire requested workflow directly right now via ```tool_call``` (including temporary isolation, backups, tests, cleanup, and fixes). "
                     "(On Windows bash/Git Bash `terminal`, never use `cmd /c` because MSYS rewrites `/c` to `C:\\`; use `gwb_app_launch` / `gwb_open` or `powershell.exe -NoProfile -Command \"Start-Process ...\"`.)"
                     + diag_block
-                    + (f"\nAvailable tools: {', '.join(sorted(nudge_names)[:35])}." if nudge_names else "")
+                    + (f"\nAvailable tools: {', '.join(_priority_tool_names(nudge_names, 35))}." if nudge_names else "")
+                    + (f"\nWrite/terminal tools with exact argument names (* = required): {_key_tool_signatures(tools)}." if _key_tool_signatures(tools) else "")
                     + "\nCRITICAL: Do NOT write code, HTML, or tutorials in prose. You MUST output ONLY a ```tool_call``` JSON block right now:\n"
                     + "```tool_call\n{\"name\": \"TOOL_NAME\", \"arguments\": {...}}\n```"
                 )
@@ -6480,6 +6596,8 @@ async def _chat(body: dict, model: str, req: Request | None = None):
         finally:
             if disc_task is not None and not disc_task.done():
                 disc_task.cancel()
+        if calls and tools:
+            calls = _normalize_client_call_args(calls, tools)
         if not calls and body.get("stop"):
             text = _apply_stop_sequences(text, body.get("stop"))
         finish = "tool_calls" if calls else "stop"
@@ -6574,6 +6692,8 @@ async def _chat(body: dict, model: str, req: Request | None = None):
                 task.cancel()
             _REQ_STREAM_SINK.reset(tok)
 
+        if calls and tools:
+            calls = _normalize_client_call_args(calls, tools)
         if not calls and body.get("stop"):
             text = _apply_stop_sequences(text, body.get("stop"))
         finish = "tool_calls" if calls else "stop"
