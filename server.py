@@ -2285,6 +2285,15 @@ async def ext_action(req: Request):
         res = await asyncio.to_thread(updater.check_update, True)
         return {"ok": True, "update": res}
     if act == "apply_update":
+        if not bool(data.get("force")) and _bridge_busy():
+            # an agent task is in progress (tool hops leave short idle gaps): install once it settles
+            if not getattr(S, "update_deferred", False):
+                S.update_deferred = True
+                asyncio.create_task(_apply_update_when_idle())
+                log("updater: tugas agen masih berjalan -> pemasangan ditunda sampai bridge senggang")
+            st = updater.get_status()
+            st["stage"] = "Menunggu tugas aktif selesai sebelum memasang update…"
+            return {"ok": True, "deferred": True, "update": st}
         return await asyncio.to_thread(updater.apply_update)
     if act == "sync_hermes":
         res = await sync_hermes(force=True)
@@ -3714,6 +3723,32 @@ def _key_tool_signatures(eff_tools: list[dict] | None, limit: int = 8) -> str:
         if len(out) >= limit:
             break
     return "; ".join(out)
+
+
+_BUSY_QUIET_S = 45.0
+
+
+def _bridge_busy(quiet_s: float = _BUSY_QUIET_S) -> bool:
+    """True while a job runs on any provider, or activity happened in the last `quiet_s` seconds."""
+    if S.running or getattr(S, "gpt_running", None) or getattr(S, "claude_running", None) or getattr(S, "tab_jobs", None):
+        return True
+    try:
+        if S.queue.qsize() > 0:
+            return True
+    except Exception:
+        pass
+    return (time.time() - float(getattr(S, "last_activity", 0) or 0)) < quiet_s
+
+
+async def _apply_update_when_idle(max_wait_s: float = 600.0):
+    t0 = time.time()
+    try:
+        while _bridge_busy() and (time.time() - t0) < max_wait_s:
+            await asyncio.sleep(5.0)
+        log(f"updater: bridge senggang setelah {time.time() - t0:.0f}s -> pasang update")
+        await asyncio.to_thread(updater.apply_update)
+    finally:
+        S.update_deferred = False
 
 
 def _honest_harness_note(tools: list[dict] | None, first_turn: bool = True, names=None) -> str:
@@ -6183,7 +6218,24 @@ async def generate_resilient(
     if web_prov:
         pfx = WEB_PROVIDERS[web_prov]["pfx"]
         try:
-            return await _generate_web(web_prov, model, messages, tools, allow_local=allow_local, allow_tools=allow_tools)
+            web_out = await _generate_web(web_prov, model, messages, tools, allow_local=allow_local, allow_tools=allow_tools)
+            w_txt, w_calls = web_out
+            if (allow_cross_fallback and tools and allow_tools and not w_calls and not strict and not pinned_acct
+                    and _is_any_refusal(w_txt or "", w_calls, []) and _provider_ready_for_fallback("gemini")):
+                # web model still refuses to use the client's tools after the bridge's clarification:
+                # hand the same request to Gemini, whose tool loop is proven, instead of returning a refusal
+                fb_model = _fallback_model_for("gemini", model)
+                S.fallback_count = int(getattr(S, "fallback_count", 0)) + 1
+                log(f"auto-fallback: {web_prov} menolak memakai tool -> pindah ke gemini ({fb_model})")
+                _push_stream_reasoning(_REQ_STREAM_SINK.get(), f"{web_prov} menolak memakai tool, beralih otomatis ke Gemini…\n", "fallback")
+                try:
+                    fb_out = await generate_resilient(fb_model, messages, tools, allow_local=allow_local, force_local=force_local,
+                                                      allow_tools=allow_tools, allow_cross_fallback=False)
+                    if fb_out and (fb_out[1] or not _is_any_refusal(fb_out[0] or "", fb_out[1], [])):
+                        return fb_out
+                except Exception as fb_exc:
+                    log(f"auto-fallback gemini juga gagal: {str(fb_exc)[:90]}")
+            return web_out
         except BaseException as exc:
             # tool loop aborted: don't leave the account looking busy forever
             progress, running = getattr(S, f"{pfx}_progress"), getattr(S, f"{pfx}_running")
